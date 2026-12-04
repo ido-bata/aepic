@@ -18,6 +18,8 @@ jobs:
       - uses: jdx/mise-action@v2
       - name: Install locked toolchain
         run: mise install --locked
+      - name: Add Rust components (rustup does not apply rust-toolchain.toml components under mise)
+        run: rustup component add rustfmt clippy
       - name: Fast validation (SDK-independent)
         run: mise run validate:fast
       - name: Integration validation
