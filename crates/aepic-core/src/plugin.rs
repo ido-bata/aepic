@@ -1,0 +1,252 @@
+//! Plugin registration: menu command, command/update-menu hooks, and the
+//! create-panel hook hand-off to aepic-panel.
+//!
+//! Follows the AEGP_PanelSuite contract proven by the SDK's Panelator
+//! sample: a Window-menu command toggles panel visibility, the command
+//! hook performs the toggle, the update-menu hook maintains enable state
+//! and checkmark, and the create-panel hook (implemented by aepic-panel)
+//! receives the parent `NSView` container.
+
+use std::ffi::{CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+use aepic_sys::*;
+
+use crate::ae::Ae;
+use crate::error::{check_aerr, AeError, Result};
+use crate::ffi::log_line;
+
+/// Opaque plugin state shared with AE through `AEGP_GlobalRefcon`.
+///
+/// Allocated once at entry, freed by the death hook. `!Send` by virtue of
+/// the raw pointers inside `Ae`.
+pub struct PluginState {
+    ae: Ae,
+    command: AEGP_Command,
+    /// Panel match name (Window-menu identity), kept alive for hook calls.
+    match_name: CString,
+}
+
+impl PluginState {
+    /// Borrow the plugin state AE passes back as the global refcon.
+    ///
+    /// # Safety
+    /// `ptr` must be a live `PluginState` previously returned by
+    /// [`entry_point`], on the AE main thread.
+    pub unsafe fn from_global_refcon(ptr: AEGP_GlobalRefcon) -> &'static PluginState {
+        &*(ptr as *const PluginState)
+    }
+
+    pub fn ae(&self) -> &Ae {
+        &self.ae
+    }
+
+    fn match_name(&self) -> &CStr {
+        &self.match_name
+    }
+}
+
+/// Everything `entry_point` needs from the panel crate.
+pub struct PanelSpec {
+    /// Menu command text and panel match name (e.g. "Aepic Spike A").
+    pub name: &'static str,
+    /// Panel-side create-panel hook (aepic-panel's NSView embedding).
+    pub create_panel_hook: AEGP_CreatePanelHook,
+    /// Refcon handed to `create_panel_hook` (may be null).
+    pub create_panel_refcon: AEGP_CreatePanelRefcon,
+    /// `in_paint_backgroundB` for `AEGP_RegisterCreatePanelHook`.
+    pub paint_background: bool,
+}
+
+/// Plugin entry point body. Called from aepic-panel's exported
+/// `EntryPointFunc`; returns `A_Err` (0 on success).
+///
+/// # Safety
+/// `spbasic` must be the `SPBasicSuite` AE passed to the plugin entry;
+/// `global_refconP` must be AE's out-pointer. Runs on the AE main thread.
+pub unsafe fn entry_point(
+    spbasic: *const SPBasicSuite,
+    _driver_major_version_l: A_long,
+    _driver_minor_version_l: A_long,
+    plugin_id: AEGP_PluginID,
+    global_refcon_p: *mut AEGP_GlobalRefcon,
+    panel: PanelSpec,
+) -> A_Err {
+    match catch_unwind(AssertUnwindSafe(|| {
+        entry_point_inner(spbasic, plugin_id, global_refcon_p, panel)
+    })) {
+        Ok(Ok(())) => 0,
+        Ok(Err(e)) => {
+            log_line(&format!("aepic: plugin init failed: {e}"));
+            if e.code != 0 {
+                e.code
+            } else {
+                -1
+            }
+        }
+        Err(_) => {
+            log_line("aepic: plugin init panicked");
+            -1
+        }
+    }
+}
+
+unsafe fn entry_point_inner(
+    spbasic: *const SPBasicSuite,
+    plugin_id: AEGP_PluginID,
+    global_refcon_p: *mut AEGP_GlobalRefcon,
+    panel: PanelSpec,
+) -> Result<()> {
+    if global_refcon_p.is_null() {
+        return Err(AeError::local("null global_refcon_p"));
+    }
+
+    let ae = Ae::new(spbasic, plugin_id)?;
+    let command = ae.add_window_command(panel.name)?;
+
+    // Menu command -> toggle panel visibility.
+    let register = ae.register();
+    let register_command_hook = register
+        .AEGP_RegisterCommandHook
+        .ok_or_else(|| AeError::local("AEGP_RegisterCommandHook missing"))?;
+    let register_update_menu_hook = register
+        .AEGP_RegisterUpdateMenuHook
+        .ok_or_else(|| AeError::local("AEGP_RegisterUpdateMenuHook missing"))?;
+    let register_death_hook = register
+        .AEGP_RegisterDeathHook
+        .ok_or_else(|| AeError::local("AEGP_RegisterDeathHook missing"))?;
+
+    let match_name =
+        CString::new(panel.name).map_err(|_| AeError::local("match name contains NUL"))?;
+
+    let state = Box::new(PluginState {
+        ae,
+        command,
+        match_name,
+    });
+    let state_ptr = Box::into_raw(state);
+    let global_refcon = state_ptr as AEGP_GlobalRefcon;
+
+    // Command hook fires when our Window-menu command is invoked.
+    check_aerr(
+        "AEGP_RegisterCommandHook",
+        register_command_hook(
+            plugin_id,
+            AEGP_HP_BeforeAE as AEGP_HookPriority,
+            command,
+            Some(command_hook),
+            std::ptr::null_mut(),
+        ),
+    )?;
+
+    check_aerr(
+        "AEGP_RegisterUpdateMenuHook",
+        register_update_menu_hook(plugin_id, Some(update_menu_hook), std::ptr::null_mut()),
+    )?;
+
+    check_aerr(
+        "AEGP_RegisterDeathHook",
+        register_death_hook(plugin_id, Some(death_hook), state_ptr as AEGP_DeathRefcon),
+    )?;
+
+    // Panel creation is delegated to aepic-panel; the global refcon lets the
+    // hook reach `PluginState` (and thus `Ae`) when needed.
+    let ae = &(*state_ptr).ae;
+    ae.register_create_panel_hook(
+        panel.name,
+        panel.create_panel_hook,
+        state_ptr as AEGP_CreatePanelRefcon,
+    )?;
+
+    *global_refcon_p = global_refcon;
+    log_line(&format!("aepic: plugin '{}' registered", panel.name));
+    Ok(())
+}
+
+/// Window-menu command dispatch: toggle our panel's visibility.
+#[allow(non_snake_case)]
+unsafe extern "C" fn command_hook(
+    plugin_refconP: AEGP_GlobalRefcon,
+    _refconP: AEGP_CommandRefcon,
+    command: AEGP_Command,
+    _hook_priority: AEGP_HookPriority,
+    _already_handledB: A_Boolean,
+    handledPB: *mut A_Boolean,
+) -> A_Err {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+        let state = PluginState::from_global_refcon(plugin_refconP);
+        if command == state.command {
+            state
+                .ae
+                .toggle_panel(state.match_name().to_str().unwrap_or(""))?;
+            if !handledPB.is_null() {
+                *handledPB = 1;
+            }
+        }
+        Ok(())
+    }));
+    match result {
+        Ok(Ok(())) => 0,
+        Ok(Err(e)) => {
+            log_line(&format!("aepic: command hook failed: {e}"));
+            if e.code != 0 {
+                e.code
+            } else {
+                -1
+            }
+        }
+        Err(_) => {
+            log_line("aepic: command hook panicked");
+            -1
+        }
+    }
+}
+
+/// UpdateMenuHook: keep the menu command enabled and reflect panel state
+/// with a checkmark, mirroring the Panelator sample.
+#[allow(non_snake_case)]
+unsafe extern "C" fn update_menu_hook(
+    plugin_refconP: AEGP_GlobalRefcon,
+    _refconP: AEGP_UpdateMenuRefcon,
+    _active_window: AEGP_WindowType,
+) -> A_Err {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+        let state = PluginState::from_global_refcon(plugin_refconP);
+        state.ae.set_command_enabled(state.command, true)?;
+        let (shown, front) = state
+            .ae
+            .panel_visibility(state.match_name().to_str().unwrap_or(""))?;
+        state.ae.check_mark_command(state.command, shown && front)?;
+        Ok(())
+    }));
+    match result {
+        Ok(Ok(())) => 0,
+        Ok(Err(e)) => {
+            log_line(&format!("aepic: update menu hook failed: {e}"));
+            if e.code != 0 {
+                e.code
+            } else {
+                -1
+            }
+        }
+        Err(_) => {
+            log_line("aepic: update menu hook panicked");
+            -1
+        }
+    }
+}
+
+/// DeathHook: free `PluginState` (and release the acquired suites) when AE
+/// unloads the plugin.
+#[allow(non_snake_case)]
+unsafe extern "C" fn death_hook(
+    _plugin_refconP: AEGP_GlobalRefcon,
+    refconP: AEGP_DeathRefcon,
+) -> A_Err {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !refconP.is_null() {
+            drop(Box::from_raw(refconP as *mut PluginState));
+        }
+    }));
+    0
+}

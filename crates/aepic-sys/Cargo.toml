@@ -1,0 +1,12 @@
+[package]
+name = "aepic-sys"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "FFI bindings to the local Adobe After Effects SDK (never bundled)"
+
+[dependencies]
+
+[build-dependencies]
+bindgen = "0.72"

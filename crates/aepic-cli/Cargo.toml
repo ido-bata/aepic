@@ -11,3 +11,4 @@ name = "aepic"
 path = "src/main.rs"
 
 [dependencies]
+aepic-build = { path = "../aepic-build" }
