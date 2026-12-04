@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - name: Install locked toolchain
+        run: mise install --locked
+      - name: Fast validation (SDK-independent)
+        run: mise run validate:fast
+      - name: Integration validation
+        run: mise run validate:integration
+      - name: Verify vendored skills restore from lock
+        run: bunx skills install --frozen-lockfile --dry-run

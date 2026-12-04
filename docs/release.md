@@ -1,0 +1,33 @@
+# Release plan
+
+## 現在の release
+
+- **v0.1.0** — macOS Apple Silicon 優先の PoC。統合線は `release-0-1-0`。
+- release PR: `release-0-1-0 -> main`。`main` への merge には explicit user authorization が必要。
+- GitHub Milestone `v0.1.0` が release に含める Issue の portfolio view。
+
+## スコープ（PoC 完成条件）
+
+元設計書 §8 の到達点をそのまま維持する:
+
+1. **Spike A** — SDK 解決 + 最小パネル（AEGP_PanelSuite、ヌルレイヤー生成）
+2. **Spike B** — CPUI 埋め込み結合（描画・入力・ショートカット透過）
+3. **Spike C** — TS ブリッジ + 自動 E2E（3 導線の貫通）
+4. **テンプレート & CLI** — `aepic new` → `aepic build --link` → `aepic test` の再現
+
+依存関係と受入条件は各 Issue / [docs/specs/](specs/) が正本。Issue dependency graph が canonical であり、本書は計画の概観を保持する。
+
+## リリース手順（release candidate）
+
+1. scope と current SHA を freeze し、候補外 ticket の landing を保留する。
+2. 対象 SHA で `mise run validate:release` と、該当する実機検証（AE 実機 E2E、署名・配置確認）を実行する。未実施項目は成功扱いせず記録する。
+3. release PR を `release-0-1-0 -> main` で Ready にし、explicit user authorization を得て merge commit で merge する。
+4. publication invariant: version tag / GitHub Release 等「何が存在すれば released か」を project-local contract として定義し、provider から再取得して検証する。merge 成功をもって release 完了としない。
+
+## Planning tooling の deviation
+
+標準 profile は release planning に Linear を使うが、本リポジトリは public OSS であり、外部の個人・組織 planning 基盤を必須条件にしない（foundation の OSS 初期条件）。release goal / health / portfolio は GitHub Milestone と [docs/release.md](release.md) で代替し、同等の visibility を GitHub Issue dependency graph と組み合わせて担保する。判断の記録は [ADR-0006](adr/ADR-0006.md)。
+
+## Post-v0.1.0 の拡張候補
+
+元設計書の拡張マイルストーン（日本語 IME、Universal Binary、署名・公証、Windows 対応、ホットリロード）は backlog Issue として登録し、v0.1.0 の完了後に優先度を再評価する。

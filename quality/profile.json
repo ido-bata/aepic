@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "profile": "aepic foundation",
+  "updated": "2026-12-04",
+  "source_revision": "release-0-1-0 bootstrap",
+  "stack": {
+    "language": "rust",
+    "rust_channel": "1.90.0 (rust-toolchain.toml / mise.toml)",
+    "package_manager_js": "bun",
+    "app_type": "native plugin framework + CLI (cdylib target later; current: CLI only)",
+    "target_platforms": ["macOS arm64 (PoC)", "macOS x86_64 (post-PoC)", "Windows (post-PoC)"],
+    "external_systems": ["Adobe After Effects (host)", "local AE SDK (user-provided, never bundled)", "ae-a8n / ae-devtools (real-device E2E, post-Spike-C)"]
+  },
+  "official_guidance_sources": [
+    "Rust 1.90 cargo fmt/clippy/test",
+    "mise toolchain pinning",
+    "aude-skills v0.15.3 quality-gate skill"
+  ],
+  "test_taxonomy": {
+    "unit": "SDK-independent Rust logic under crates/*/src and tests/ (cargo test); L1 in product terms",
+    "contract": "aepic.toml schema / generated TS-Rust boundary contracts (planned, Spike C)",
+    "integration": "plugin bundle assembly, PiPL generation, TS->ES3 bridge output validation (planned)",
+    "e2e": "L2: real After Effects via ae-a8n + ae-devtools (Spike C onward; macOS + AE required)",
+    "smoke": "aepic doctor environment checks; .plugin load smoke on real AE (Spike A onward)",
+    "manual_visual": "CPUI panel rendering/input verification on real AE (Spike B; GUI, candidate-SHA bound)"
+  },
+  "change_type_to_verification": {
+    "docs_only": ["validate:fast:repo"],
+    "sdk_independent_rust": ["validate:fast", "validate:integration"],
+    "sdk_dependent_rust": ["validate:fast", "validate:integration", "L2 real-AE verification on candidate SHA"],
+    "template_or_cli_surface": ["validate:fast", "validate:integration", "fresh-project bootstrap drill"],
+    "ci_or_quality_config": ["validate:fast", "re-run affected workflow on PR"],
+    "frozen_release_candidate": ["validate:release", "L2 E2E suite", "signature/install-path verification"]
+  },
+  "gates": {
+    "worker": "mise run validate:fast",
+    "ticket_integration": "mise run validate:integration on clean candidate; current-SHA evidence only",
+    "stack_reconciliation": "re-run affected verification when predecessor SHA changes; no stale green reuse",
+    "release": "mise run validate:release on frozen release-0-1-0 SHA + applicable real-device checks; unexecuted items reported explicitly"
+  },
+  "entry_points": {
+    "validate:fast": "mise run validate:fast",
+    "validate:integration": "mise run validate:integration",
+    "validate:release": "mise run validate:release",
+    "doctor": "cargo run -p aepic-cli -- doctor"
+  },
+  "ci": {
+    "provider": "github-actions",
+    "workflow": ".github/workflows/ci.yml",
+    "triggers": {
+      "pull_request": "validate:fast + validate:integration (SDK-independent scope)",
+      "push_main": "post-merge validate:fast (light health; no deploy)"
+    },
+    "runner": "ubuntu-latest for repo/rust checks; macOS runner reserved for future native-signing checks",
+    "notes": "SDK/AE-dependent verification never runs in generic CI; it is candidate-SHA bound local/release evidence. No fixed required status check names are assumed by branch protection."
+  },
+  "coverage_policy": "not yet defined; revisit when aepic-core logic lands",
+  "artifacts": {
+    "temporary": ".tmp/ (gitignored)",
+    "reports": "CI job logs; structured test reports arrive with `aepic test` (Spike C)"
+  },
+  "failure_policy": "any failing applicable check blocks landing; skipped/neutral/unrelated checks do not count as validation evidence; unperformed verification is reported, never counted as pass"
+}

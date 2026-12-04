@@ -1,0 +1,33 @@
+# Dependencies
+/target/
+node_modules/
+
+# Rust
+**/*.rs.bk
+Cargo.lock.bak
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# aepic local state
+.worktree.env
+.config/aepic.local.toml
+
+# Temporary investigation / verification artifacts (see docs/development.md)
+.tmp/
+
+# External reference checkouts
+.reference/
+
+# Env: actual values are never committed; only *.example files are
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Test / coverage output
+coverage/
+*.profraw

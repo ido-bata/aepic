@@ -1,0 +1,39 @@
+# aepic development toolchain.
+# Canonical bootstrap: `mise install` (or `mise install --locked` once mise.lock is committed).
+# Run project commands through `mise run <task>` / `mise exec -- ...`.
+
+[tools]
+rust = "1.90.0"
+bun = "1.4.5"
+
+[tasks.setup]
+description = "Install the pinned toolchain and dependencies"
+run = "mise install"
+
+[tasks."validate:fast"]
+description = "Fast deterministic checks for worker/ticket feedback (SDK-independent surface)"
+run = "mise run validate:fast:rust && mise run validate:fast:repo"
+
+[tasks."validate:fast:rust"]
+description = "cargo fmt/clippy/test for crates that build without the AE SDK"
+run = "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
+
+[tasks."validate:fast:repo"]
+description = "Repository hygiene checks: skills lock, ignored artifacts, license boundary scan"
+run = "bun scripts/check-skills-lock.mts && bun scripts/check-public-boundary.mts"
+
+[tasks."validate:integration"]
+description = "Ticket integration gate: fast checks plus release-shaped build of SDK-independent crates"
+run = "mise run validate:fast && cargo build --workspace --release"
+
+[tasks."validate:release"]
+description = "Release gate for the frozen release-0-1-0 candidate. SDK/AE-dependent verification is added by the release tickets; unexecuted items must be reported, not skipped silently."
+run = "mise run validate:integration"
+
+[tasks."worktree:setup"]
+description = "Prepare this worktree; every worktree frontend calls this"
+run = "bash scripts/worktree/setup.sh"
+
+[tasks."worktree:teardown"]
+description = "Release out-of-tree resources before this worktree is removed"
+run = "bash scripts/worktree/teardown.sh"
