@@ -38,7 +38,7 @@
 | 環境診断 | `cargo run -p aepic-cli -- doctor` | AE 2026 検出、SDK 未検出を正しく報告（exit 1、想定どおり） |
 | worktree lifecycle | `mise run worktree:setup` / `teardown`（一時 worktree） | `.worktree.env` に branch 由来 PORT を生成、teardown 完走、worktree 削除済み |
 | CI | GitHub Actions `ci` workflow | PR #10 で green。bootstrap push 時の初回 run は rustfmt/clippy 未導入で failure → Issue #9 / PR #10 で修復済み |
-| 公開境界 | `bun scripts/check-public-boundary.mts` | 90 tracked files 走査、SDK 資産・秘密・個人パスの混入なし |
+| 公開境界 | `bun scripts/check/public-boundary.mts` | 90 tracked files 走査、SDK 資産・秘密・個人パスの混入なし |
 
 ## 設定実測
 
@@ -53,5 +53,5 @@
 - **未実施（環境制約）**: AE 実機での SDK 解決・パネルロード・L2 E2E。ローカルに AE SDK が未導入のため `aepic doctor` が SDK NOT FOUND を報告。AE 本体（2026）は検出済み。SDK 入手後に Spike A で実施
 - **Deviation**: release planning を Linear ではなく GitHub Milestone + docs/release.md で代替（public OSS が個人 planning 基盤を必須条件にしないため。ADR-0006）
 - **Deviation/制約**: GitHub ruleset は PR head branch pattern を直接制約できないため、`main` への release 以外の経路の排除は merge executor / 運用規約（AGENTS.md・github-delivery Skill）側の preflight に依存する。`base == main` かつ `head == current release-*` でない PR は merge を拒否する規約を正本化済み
-- **既知の制約**: `skills-lock.json` の `computedHash` 再計算照合は `check-skills-lock.mts` では構造・存在検査まで。完全な hash 照合は `bunx skills install --frozen-lockfile`（CI で実行）に依存
+- **既知の制約**: `skills-lock.json` の `computedHash` 再計算照合は `check/skills-lock.mts` では構造・存在検査まで。完全な hash 照合は `bunx skills install --frozen-lockfile`（CI で実行）に依存
 - **ライセンス調査の残件**: `MIT OR Apache-2.0` は依存候補（cpui/gpui 系 Apache-2.0、objc2/bindgen MIT OR Apache-2.0、types-for-adobe 要確認）との整合で採用。CPUI 系の最終選定と `types-for-adobe` の license 確認は Spike B/C の Issue に検証項目として記録

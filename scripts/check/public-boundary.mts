@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const root = new URL("..", import.meta.url).pathname;
+const root = new URL("../..", import.meta.url).pathname;
 
 const UNIVERSAL_PATTERNS: { name: string; re: RegExp }[] = [
   { name: "private key", re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },

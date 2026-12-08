@@ -5,7 +5,7 @@
 ## プロジェクトの目的と境界
 
 - `aepic` は、After Effects 向け AEGP＋ドッキングパネル型プラグインを bolt-cep 相当の DX で開発するための Rust フレームワーク兼テンプレート基盤（Public OSS、`ido-bata/aepic`）。
-- v0.1.0 は macOS Apple Silicon 優先の PoC。エフェクトプラグイン（PF）は対象外。詳細は [docs/design/aepic-design-v0.1.md](docs/design/aepic-design-v0.1.md)（要求の原文保存）と [docs/specs/](docs/specs/)（受入条件の正本）。
+- v0.1.0 は macOS Apple Silicon 優先の PoC。エフェクトプラグイン（PF）は対象外。詳細は [docs/aepic-design-v0.1.md](docs/aepic-design-v0.1.md)（要求の原文保存）と [docs/specs/](docs/specs/)（受入条件の正本）。
 - Adobe AE SDK のヘッダ・生成済み FFI バインディングはリポジトリ・テンプレート・配布物に**同梱しない**。各利用者のローカル SDK を `aepic doctor` / `AESDK_ROOT` / `~/.config/aepic/config.toml` で解決する。
 
 ## 正本の所在

@@ -1,6 +1,6 @@
 # Architecture
 
-現時点の aepic は開発基盤段階であり、製品クレート（`aepic-sys` / `aepic-core` / `aepic-panel` / `aepic-build`）は未実装である。本書は確定した境界と、Spike で検証する仮説を分離して記述する。要求の原文は [design/aepic-design-v0.1.md](design/aepic-design-v0.1.md)、受入条件は [specs/](specs/)、判断の経緯は [adr/](adr/) を参照。
+現時点の aepic は開発基盤段階であり、製品クレート（`aepic-sys` / `aepic-core` / `aepic-panel` / `aepic-build`）は未実装である。本書は確定した境界と、Spike で検証する仮説を分離して記述する。要求の原文は [aepic-design-v0.1.md](aepic-design-v0.1.md)、受入条件は [specs/](specs/)、判断の経緯は [adr/](adr/) を参照。
 
 ## クレート構成（目標）
 
@@ -45,7 +45,7 @@ SDK / AE を持たない参加者でも L1 と repo 検査は完結する。未�
 リポジトリに含めてよいもの / いけないもの:
 
 - 含めない: Adobe SDK 資産、生成済み FFI バインディング、秘密情報、個人環境の絶対パス、非公開サービスへの依存。
-- `scripts/check-public-boundary.mts` が tracked file を走査し、SDK 資産名・秘密情報パターン・個人絶対パスの混入を検査する（[ADR-0001](adr/ADR-0001.md)）。
+- `scripts/check/public-boundary.mts` が tracked file を走査し、SDK 資産名・秘密情報パターン・個人絶対パスの混入を検査する（[ADR-0001](adr/ADR-0001.md)）。
 
 ## 未検証の技術仮説（Spike へ紐付け）
 
@@ -54,5 +54,5 @@ SDK / AE を持たない参加者でも L1 と repo 検査は完結する。未�
 - `AEGP_PanelSuite` の実際の SDK 契約（Spike A、[specs/spike-a](specs/spike-a-sdk-resolution-and-minimal-panel.md)）
 - 親 `NSView` の所有権・ライフサイクル、CPUI の埋め込み・描画・入力 API（Spike B、[specs/spike-b](specs/spike-b-cpui-embedding.md)）
 - PiPL/署名/配置経路、AEGP のスレッド制約・メモリ解放（Spike A/C）
-- TS の ES3 変換と型境界、`ae-a8n`/`ae-devtools` による実機検証範囲（Spike C、[specs/spike-c](specs/spike-c-ts-bridge-and-e2e.md)）
+- TS の ES3 変換と型境界、`ae-a8n`/`ae-devtools` による実機検証範囲（Spike C、[specs/spike-c](specs/spike-c-ts-bridge-and-end-to-end.md)）
 - 性能値・所要時間に関する全ての記述
