@@ -14,7 +14,7 @@ A Rust framework and template foundation for building **Adobe After Effects AEGP
 ## Platform support
 
 - **v0.1.0 (PoC):** macOS, Apple Silicon first
-- Windows, Universal Binary, notarization, hot reload: post-PoC (see roadmap in the [design document](docs/design/aepic-design-v0.1.md))
+- Windows, Universal Binary, notarization, hot reload: post-PoC (see roadmap in the [design document](docs/aepic-design-v0.1.md))
 - Effect plugins (PF / pixel processing): explicitly out of scope
 
 ## Quick start (contributors)
@@ -38,7 +38,7 @@ cargo run -p aepic-cli -- doctor   # or: `aepic doctor` once installed
 - [Release plan](docs/release.md) — v0.1.0 scope, release-0-1-0 integration line
 - [Specs](docs/specs/) — requirements for Spike A/B/C and the template/CLI milestone
 - [ADRs](docs/adr/) — architecture and process decisions
-- [Original design document](docs/design/aepic-design-v0.1.md) — preserved requirements source (Japanese)
+- [Original design document](docs/aepic-design-v0.1.md) — preserved requirements source (Japanese)
 
 ## Contributing
 

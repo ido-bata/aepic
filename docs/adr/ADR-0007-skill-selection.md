@@ -32,5 +32,5 @@ aude-skills の skill-selection に従い、project の能力判定（`catalog/c
 ## Consequences
 
 - Skill の追加・更新は `bunx skills update` → diff を PR review。直接編集しない。
-- `skills-lock.json` の `computedHash` と vendored file の一致は `bun scripts/check-skills-lock.mts`（構造・存在検査）と、必要に応じ `bunx skills install --frozen-lockfile` で確認する。
+- `skills-lock.json` の `computedHash` と vendored file の一致は `bun scripts/check/skills-lock.mts`（構造・存在検査）と、必要に応じ `bunx skills install --frozen-lockfile` で確認する。
 - 上記以外の能力が必要になった場合は skill-selection の手順で再評価し、本 ADR を更新する。
