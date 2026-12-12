@@ -45,7 +45,13 @@ enum
 };
 
 typedef int32_t AEGP_PluginID;
-typedef uint32_t AEGP_HookPriority;
+
+enum
+{
+    AEGP_HP_BeforeAE = 0x1,
+    AEGP_HP_AfterAE = 0x2
+};
+typedef unsigned long AEGP_HookPriority;
 typedef A_long AEGP_Command;
 typedef A_LegacyEnumType AEGP_WindowType;
 typedef A_LegacyEnumType AEGP_MenuID;
