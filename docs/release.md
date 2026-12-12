@@ -13,7 +13,7 @@
 1. **Spike A** — SDK 解決 + 最小パネル（AEGP_PanelSuite、ヌルレイヤー生成）
 2. **Spike B** — CPUI 埋め込み結合（描画・入力・ショートカット透過）
 3. **Spike C** — TS ブリッジ + 自動 E2E（3 導線の貫通）
-4. **テンプレート & CLI** — `aepic new` → `aepic build --link` → `aepic test` の再現
+4. **テンプレート & CLI** — `aepic new` → `aepic build --install` → `aepic test` の再現
 
 依存関係と受入条件は各 Issue / [docs/specs/](specs/) が正本。Issue dependency graph が canonical であり、本書は計画の概観を保持する。
 

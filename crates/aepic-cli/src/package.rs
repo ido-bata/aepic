@@ -1,5 +1,5 @@
 //! `aepic package`: assemble a built cdylib into a signed `.bundle`
-//! plugin and optionally link it into the user-level AE plug-in dir.
+//! plugin and optionally copy it into the user-level AE plug-in dir.
 //!
 //! Spike A path; the full `aepic build` orchestration lands with the
 //! template work (docs/specs/template-and-cli.md).
@@ -20,7 +20,7 @@ Options:
                    rejected by AE's plugin loader)
   --name <name>    Plugin display name (PiPL name / Window menu entry)
   --out <dir>      Output directory (default: dist)
-  --install        Symlink the bundle into the user AE plug-in directory
+  --install        Copy the bundle into the user AE plug-in directory
   --plugins-dir <dir>  Override the AE plug-in directory for --install
 ";
 
@@ -92,7 +92,7 @@ pub fn run(args: &[String]) -> ExitCode {
                     .or_else(bundle::default_plugins_dir)
                     .expect("no home directory for default plug-in path");
                 match bundle::install(&bundle_path, &dir) {
-                    Ok(link) => println!("installed {}", link.display()),
+                    Ok(dest) => println!("installed {}", dest.display()),
                     Err(e) => {
                         eprintln!("error: install failed: {e}");
                         return ExitCode::FAILURE;

@@ -6,14 +6,14 @@ Target release: v0.1.0 (`release-0-1-0`)
 
 ## 目的
 
-`aepic new` / `aepic build --link` / `aepic test` とプロジェクトテンプレートを切り出し、新規ディレクトリから 3 コマンドで初期プラグインの起動と E2E 成功を再現できる状態にする。
+`aepic new` / `aepic build --install` / `aepic test` とプロジェクトテンプレートを切り出し、新規ディレクトリから 3 コマンドで初期プラグインの起動と E2E 成功を再現できる状態にする。
 
 ## User stories / acceptance
 
 - US1: `aepic new <name>` が `aepic.toml`・`AGENTS.md`・`Cargo.toml`・`build.rs`・`src/`（lib/ui/actions/logic/generated）・`scripts/`・`tests/` を持つプロジェクトを生成し、セットアップ直後がビルド可能な初期状態になる。
-- US2: `aepic build --link` が TS 検証・ES3 変換・スタブ生成・PiPL 生成・`cargo build`・`.plugin` 組立・ad-hoc 署名・開発用プラグインディレクトリへのリンクまでを 1 コマンドで行う。
+- US2: `aepic build --install` が TS 検証・ES3 変換・スタブ生成・PiPL 生成・`cargo build`・`.bundle` 組立・ad-hoc 署名・開発用プラグインディレクトリ（user-level MediaCore）への実コピー install までを 1 コマンドで行う（AE 2027 は symlinked bundle を無視するためコピー必須。ADR-0009）。
 - US3: `aepic test --unit` / `--e2e` が生成プロジェクトで動作し、導線 A/B/C のスモークが通る。
-- US4: テンプレート同梱の `AGENTS.md` が、編集可/不可ファイル・AEGP 優先と TS 逃がしの判断基準・検証手順（`test --unit` → `build --link` → `test --e2e`）を明記し、会話履歴なしの AI/開発者が実装を開始できる。
+- US4: テンプレート同梱の `AGENTS.md` が、編集可/不可ファイル・AEGP 優先と TS 逃がしの判断基準・検証手順（`test --unit` → `build --install` → `test --e2e`）を明記し、会話履歴なしの AI/開発者が実装を開始できる。
 
 ## `aepic.toml` 最小スキーマ（元設計書 §5.2 を正本として採用）
 
@@ -39,7 +39,7 @@ ae_plugins_dir = "auto"
 
 ## Scope / non-scope
 
-- In: `aepic-cli` の `new`/`build`/`test` 完成、テンプレート一式、`.plugin` バンドル仕様（Info.plist/PkgInfo/MacOS/Resources.rsrc）、署名・配置リンク。
+- In: `aepic-cli` の `new`/`build`/`test` 完成、テンプレート一式、`.bundle` プラグイン仕様（Info.plist/PkgInfo/MacOS/Resources.rsrc）、署名・実コピー配置。
 - Out: `aepic package`（署名・公証の本格化）、Windows 配置、ホットリロード、パブリッシュ用クレート公開の自動化。
 
 ## 依存

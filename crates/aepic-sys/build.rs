@@ -6,7 +6,7 @@
 //                        declaring only the FFI surface aepic-core consumes.
 //                        This keeps SDK-less environments (CI, contributors)
 //                        able to `cargo build --workspace`; the shim is never
-//                        loaded into After Effects because no .plugin can be
+//                        loaded into After Effects because no .bundle can be
 //                        produced without the SDK.
 //
 // SDK resolution mirrors ADR-0003 and shares src/sdk_resolve.rs with the
