@@ -1,0 +1,664 @@
+//! `AepicPanelView`: the `NSView` subclass AE's create-panel hook installs,
+//! hosting a [`PanelBackend`] — today the CPUI adapter — inside the panel.
+//!
+//! Responsibilities kept here, out of the CPUI host:
+//!
+//! - AppKit event → backend input translation (pointer, buttons, scroll,
+//!   keys, modifiers), with y-axis flip into CPUI's top-left space.
+//! - Shortcut passthrough (spec US3): while no text widget has focus the
+//!   view is not first responder, so Space / Cmd+Z reach AE untouched;
+//!   while editing, keys go to CPUI and the previous first responder is
+//!   restored afterwards.
+//! - Frame presentation: `FrameImage` pixels → `CGImage` →
+//!   `CALayer.contents`, plus cursor, clipboard and timed-wake handling.
+//! - On-demand rendering only: frames run on input events, geometry
+//!   changes and scheduled wakes — never on a display link.
+
+use std::cell::{Cell, RefCell};
+use std::time::Instant;
+
+use aepic_core::ffi;
+use cpui::{App, Key, KeyCode, Mods, Shortcut};
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{
+    define_class, msg_send, sel, AnyThread, ClassType, DefinedClass, MainThreadMarker,
+    MainThreadOnly,
+};
+use objc2_app_kit::{
+    NSAutoresizingMaskOptions, NSColor, NSEvent, NSEventModifierFlags, NSResponder, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
+};
+use objc2_core_foundation::{CFData, CFRetained};
+use objc2_core_graphics::{
+    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
+    CGImageByteOrderInfo,
+};
+use objc2_foundation::NSObjectProtocol;
+
+use crate::cpui_host::{CpuiHost, FrameImage, FrameOutcome, KeyInput};
+
+/// Platform-side contract the view drives; implemented by [`CpuiHost`].
+pub trait PanelBackend: 'static {
+    /// Logical size in points and backing scale factor.
+    fn resize(&mut self, width: f32, height: f32, scale: f32);
+    fn pointer(&mut self, point: Option<(f32, f32)>);
+    fn primary_button(&mut self, down: bool);
+    fn secondary_button(&mut self, down: bool);
+    fn middle_button(&mut self, down: bool);
+    fn scroll(&mut self, dx: f32, dy: f32, precise: bool);
+    fn key(&mut self, input: KeyInput);
+    fn modifiers(&mut self, shift: bool, command: bool);
+    fn frame(&mut self) -> FrameOutcome;
+    fn ime_active(&self) -> bool;
+}
+
+impl<A: App> PanelBackend for CpuiHost<A> {
+    fn resize(&mut self, width: f32, height: f32, scale: f32) {
+        CpuiHost::resize(self, width, height, scale);
+    }
+    fn pointer(&mut self, point: Option<(f32, f32)>) {
+        CpuiHost::pointer(self, point);
+    }
+    fn primary_button(&mut self, down: bool) {
+        CpuiHost::primary_button(self, down);
+    }
+    fn secondary_button(&mut self, down: bool) {
+        CpuiHost::secondary_button(self, down);
+    }
+    fn middle_button(&mut self, down: bool) {
+        CpuiHost::middle_button(self, down);
+    }
+    fn scroll(&mut self, dx: f32, dy: f32, precise: bool) {
+        CpuiHost::scroll(self, dx, dy, precise);
+    }
+    fn key(&mut self, input: KeyInput) {
+        CpuiHost::key(self, input);
+    }
+    fn modifiers(&mut self, shift: bool, command: bool) {
+        CpuiHost::modifiers(self, shift, command);
+    }
+    fn frame(&mut self) -> FrameOutcome {
+        CpuiHost::frame(self)
+    }
+    fn ime_active(&self) -> bool {
+        CpuiHost::ime_active(self)
+    }
+}
+
+struct PanelViewIvars {
+    backend: RefCell<Option<Box<dyn PanelBackend>>>,
+    /// First responder to restore when text focus ends.
+    saved_first_responder: RefCell<Option<Retained<NSResponder>>>,
+    /// Whether the view currently holds first responder for text input.
+    text_focus: Cell<bool>,
+    /// Earliest scheduled timed redraw.
+    wake_deadline: Cell<Option<Instant>>,
+    /// Last geometry pushed to the backend: (width, height, scale).
+    geometry: Cell<(f32, f32, f32)>,
+}
+
+define_class!(
+    // SAFETY: NSView subclassing has no extra requirements here; all AE and
+    // CPUI objects are touched on the main thread only, and `ivars` holds
+    // Rust-owned values that outlive the view.
+    #[unsafe(super = NSView)]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = PanelViewIvars]
+    struct AepicPanelView;
+
+    // SAFETY: NSObjectProtocol has no safety requirements.
+    unsafe impl NSObjectProtocol for AepicPanelView {}
+
+    impl AepicPanelView {
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        #[unsafe(method(layout))]
+        fn layout(&self) {
+            // SAFETY: `layout` has no parameters and always succeeds.
+            let _: () = unsafe { msg_send![super(self), layout] };
+            self.sync_geometry();
+        }
+
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: objc2_foundation::NSSize) {
+            // SAFETY: `setFrameSize:` takes an NSSize and returns void.
+            let _: () = unsafe { msg_send![super(self), setFrameSize: size] };
+            self.sync_geometry();
+        }
+
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn view_did_change_backing_properties(&self) {
+            // SAFETY: no parameters, returns void.
+            let _: () = unsafe { msg_send![super(self), viewDidChangeBackingProperties] };
+            self.sync_geometry();
+        }
+
+        #[unsafe(method(updateTrackingAreas))]
+        fn update_tracking_areas(&self) {
+            // SAFETY: no parameters, returns void.
+            let _: () = unsafe { msg_send![super(self), updateTrackingAreas] };
+            for area in self.trackingAreas().iter() {
+                self.removeTrackingArea(&area);
+            }
+            let options = NSTrackingAreaOptions::MouseEnteredAndExited
+                | NSTrackingAreaOptions::MouseMoved
+                | NSTrackingAreaOptions::ActiveAlways
+                | NSTrackingAreaOptions::InVisibleRect;
+            let area = unsafe {
+                NSTrackingArea::initWithRect_options_owner_userInfo(
+                    NSTrackingArea::alloc(),
+                    self.bounds(),
+                    options,
+                    Some(self.as_any_object()),
+                    None,
+                )
+            };
+            self.addTrackingArea(&area);
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            self.pointer_event(event);
+            self.with_backend(|b| b.primary_button(true));
+            self.render_frame();
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            self.pointer_event(event);
+            self.with_backend(|b| b.primary_button(false));
+            self.render_frame();
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            self.pointer_event(event);
+            self.render_frame();
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            self.pointer_event(event);
+            self.render_frame();
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, event: &NSEvent) {
+            self.pointer_event(event);
+            self.render_frame();
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            self.with_backend(|b| b.pointer(None));
+            self.render_frame();
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, event: &NSEvent) {
+            self.pointer_event(event);
+            self.with_backend(|b| b.secondary_button(true));
+            self.render_frame();
+        }
+
+        #[unsafe(method(rightMouseUp:))]
+        fn right_mouse_up(&self, event: &NSEvent) {
+            self.pointer_event(event);
+            self.with_backend(|b| b.secondary_button(false));
+            self.render_frame();
+        }
+
+        #[unsafe(method(rightMouseDragged:))]
+        fn right_mouse_dragged(&self, event: &NSEvent) {
+            self.pointer_event(event);
+            self.render_frame();
+        }
+
+        #[unsafe(method(otherMouseDown:))]
+        fn other_mouse_down(&self, event: &NSEvent) {
+            self.pointer_event(event);
+            self.with_backend(|b| b.middle_button(true));
+            self.render_frame();
+        }
+
+        #[unsafe(method(otherMouseUp:))]
+        fn other_mouse_up(&self, event: &NSEvent) {
+            self.pointer_event(event);
+            self.with_backend(|b| b.middle_button(false));
+            self.render_frame();
+        }
+
+        #[unsafe(method(otherMouseDragged:))]
+        fn other_mouse_dragged(&self, event: &NSEvent) {
+            self.pointer_event(event);
+            self.render_frame();
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            self.sync_modifiers(event);
+            // AppKit reports positive deltas for scroll-up; CPUI wants
+            // positive downwards, so negate both axes.
+            let precise = event.hasPreciseScrollingDeltas();
+            let dx = -event.scrollingDeltaX() as f32;
+            let dy = -event.scrollingDeltaY() as f32;
+            self.with_backend(|b| b.scroll(dx, dy, precise));
+            self.render_frame();
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            self.dispatch_key_down(event);
+        }
+
+        #[unsafe(method(keyUp:))]
+        fn key_up(&self, _event: &NSEvent) {
+            // CPUI's Input is press-based; releases carry no state.
+        }
+
+        #[unsafe(method(flagsChanged:))]
+        fn flags_changed(&self, event: &NSEvent) {
+            self.sync_modifiers(event);
+            self.render_frame();
+        }
+
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
+            if !self.backend_ime_active() {
+                // SAFETY: `nextResponder` returns nil or a live responder.
+                return unsafe { self.nextResponder() }
+                    .is_some_and(|next| next.performKeyEquivalent(event))
+                    .into();
+            }
+            self.sync_modifiers(event);
+            if let Some(input) = key_input(event) {
+                self.with_backend(|b| b.key(input));
+                self.render_frame();
+            }
+            true
+        }
+
+        #[unsafe(method(tick:))]
+        fn tick(&self, _timer: &objc2_foundation::NSTimer) {
+            self.render_frame();
+        }
+
+    }
+);
+
+impl AepicPanelView {
+    /// Builds the view around `backend` (a [`CpuiHost`] in practice).
+    pub fn new(mtm: MainThreadMarker, backend: Box<dyn PanelBackend>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(PanelViewIvars {
+            backend: RefCell::new(Some(backend)),
+            saved_first_responder: RefCell::new(None),
+            text_focus: Cell::new(false),
+            wake_deadline: Cell::new(None),
+            geometry: Cell::new((0.0, 0.0, 1.0)),
+        });
+        // SAFETY: NSView's `init` signature is correct.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn with_backend<R>(&self, f: impl FnOnce(&mut dyn PanelBackend) -> R) -> Option<R> {
+        let mut slot = self.ivars().backend.borrow_mut();
+        slot.as_mut().map(|b| f(&mut **b))
+    }
+
+    fn backend_ime_active(&self) -> bool {
+        self.with_backend(|b| b.ime_active()).unwrap_or(false)
+    }
+
+    /// Pushes the view's current bounds and backing scale to the backend.
+    pub(crate) fn sync_geometry(&self) {
+        let bounds = self.bounds();
+        let scale = self.window().map(|w| w.backingScaleFactor()).unwrap_or(1.0) as f32;
+        let geometry = (bounds.size.width as f32, bounds.size.height as f32, scale);
+        if self.ivars().geometry.get() == geometry {
+            return;
+        }
+        self.ivars().geometry.set(geometry);
+        self.with_backend(|b| b.resize(geometry.0, geometry.1, geometry.2));
+        self.render_frame();
+    }
+
+    /// Shared `keyDown:` decision: editing keys go to CPUI, everything
+    /// else is forwarded down the responder chain (spec US3).
+    fn dispatch_key_down(&self, event: &NSEvent) {
+        self.sync_modifiers(event);
+        if !self.backend_ime_active() {
+            self.forward_key(event);
+            return;
+        }
+        if let Some(input) = key_input(event) {
+            self.with_backend(|b| b.key(input));
+            self.render_frame();
+        }
+    }
+
+    /// Runs frames until the outcome settles, applying each result.
+    fn render_frame(&self) {
+        for _ in 0..8 {
+            let Some(outcome) = self.with_backend(|b| b.frame()) else {
+                return;
+            };
+            let repaint = outcome.repaint;
+            self.apply_outcome(outcome);
+            if !repaint {
+                return;
+            }
+        }
+    }
+
+    fn apply_outcome(&self, outcome: FrameOutcome) {
+        if let Some(image) = outcome.image {
+            self.present_image(&image);
+        }
+        self.apply_cursor(outcome.cursor);
+        if let Some(text) = outcome.clipboard {
+            write_clipboard(&text);
+        }
+        self.update_first_responder(outcome.ime_active);
+        match outcome.wake {
+            Some(at) => self.schedule_wake(at),
+            None => self.ivars().wake_deadline.set(None),
+        }
+        if outcome.quit {
+            ffi::log_line("aepic: cpui app requested quit (ignored in panel)");
+        }
+    }
+
+    /// Uploads `0xAARRGGBB` pixels as a `CGImage` into the layer.
+    fn present_image(&self, image: &FrameImage) {
+        let Some(cg_image) = cg_image_from_frame(image) else {
+            return;
+        };
+        if let Some(layer) = self.layer() {
+            // SAFETY: `CGImage` is toll-free bridged; the pointer is a valid
+            // Objective-C object for the duration of the call, and
+            // `setContents` retains it.
+            let object = unsafe { &*(CFRetained::as_ptr(&cg_image).as_ptr() as *const AnyObject) };
+            unsafe { layer.setContents(Some(object)) };
+        }
+    }
+
+    fn apply_cursor(&self, cursor: cpui::CursorIcon) {
+        use cpui::CursorIcon as C;
+        let ns_cursor = match cursor {
+            C::Pointer => Some(objc2_app_kit::NSCursor::pointingHandCursor()),
+            C::Text | C::VerticalText => Some(objc2_app_kit::NSCursor::IBeamCursor()),
+            C::Wait | C::Progress => Some(objc2_app_kit::NSCursor::operationNotAllowedCursor()),
+            _ => None,
+        };
+        if let Some(cursor) = ns_cursor {
+            cursor.set();
+        }
+    }
+
+    /// Hands first responder to this view while a text widget has CPUI
+    /// focus, and restores the previous responder when it lets go — the
+    /// mechanism behind spec US3's shortcut passthrough.
+    fn update_first_responder(&self, ime_active: bool) {
+        if self.ivars().text_focus.replace(ime_active) == ime_active {
+            return;
+        }
+        let Some(window) = self.window() else {
+            return;
+        };
+        if ime_active {
+            let current = window.firstResponder();
+            let is_self = current
+                .as_deref()
+                .is_some_and(|r| std::ptr::eq(r, self.responder()));
+            if !is_self {
+                if self.ivars().saved_first_responder.borrow().is_none() {
+                    *self.ivars().saved_first_responder.borrow_mut() = current;
+                }
+                window.makeFirstResponder(Some(self.responder()));
+            }
+        } else {
+            let saved = self.ivars().saved_first_responder.borrow_mut().take();
+            if let Some(saved) = saved {
+                if !window.makeFirstResponder(Some(&*saved)) {
+                    window.makeFirstResponder(None);
+                }
+            }
+        }
+    }
+
+    /// This view as an `NSResponder` (for first-responder calls).
+    fn responder(&self) -> &NSResponder {
+        self.as_super()
+    }
+
+    /// This view as `AnyObject` (for APIs typed on the root class).
+    fn as_any_object(&self) -> &AnyObject {
+        // SAFETY: upcasting along the class hierarchy never changes the
+        // object pointer.
+        unsafe { &*(self.as_super() as *const NSView as *const AnyObject) }
+    }
+
+    /// Schedules the one-shot `tick:` that runs the next timed frame.
+    fn schedule_wake(&self, at: Instant) {
+        let deadline = self.ivars().wake_deadline.get();
+        if deadline == Some(at) {
+            return;
+        }
+        self.ivars().wake_deadline.set(Some(at));
+        let delay = at
+            .saturating_duration_since(Instant::now())
+            .as_secs_f64()
+            .max(0.01);
+        unsafe {
+            objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                delay,
+                self.as_any_object(),
+                sel!(tick:),
+                None,
+                false,
+            );
+        }
+    }
+
+    /// NSEvent window point → CPUI logical point (top-left origin, y down).
+    fn pointer_event(&self, event: &NSEvent) {
+        self.sync_modifiers(event);
+        let point = event.locationInWindow();
+        // `convertPoint:fromView:` with a nil view converts window
+        // coordinates into this view's (bottom-left origin, points).
+        let local = self.convertPoint_fromView(point, None);
+        let bounds = self.bounds();
+        let cpui_point = (local.x as f32, (bounds.size.height - local.y) as f32);
+        self.with_backend(|b| b.pointer(Some(cpui_point)));
+    }
+
+    /// Forwards a key event down the responder chain when CPUI has no
+    /// text focus — the other half of spec US3.
+    fn forward_key(&self, event: &NSEvent) {
+        // SAFETY: `nextResponder` returns nil or a live responder; calling
+        // `keyDown:` on it is standard responder-chain forwarding.
+        if let Some(next) = unsafe { self.nextResponder() } {
+            next.keyDown(event);
+        }
+    }
+
+    /// Mirrors the event's modifier state into the backend before input.
+    fn sync_modifiers(&self, event: &NSEvent) {
+        let flags = event.modifierFlags();
+        let shift = flags.contains(NSEventModifierFlags::Shift);
+        let command = flags.contains(NSEventModifierFlags::Command);
+        self.with_backend(|b| b.modifiers(shift, command));
+    }
+}
+
+/// Installs a panel view hosting `backend` into AE's container view and
+/// draws the first frame. Called from the create-panel hook on the AE main
+/// thread; the container retains the view.
+pub fn install_panel(container: &NSView, mtm: MainThreadMarker, backend: Box<dyn PanelBackend>) {
+    let view = AepicPanelView::new(mtm, backend);
+    let nsview = view.as_super();
+    let bounds = container.bounds();
+    nsview.setFrame(bounds);
+    nsview.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    // The CPUI frame presents through `layer.contents`; a fallback dark
+    // background covers the gap before the first frame lands.
+    nsview.setWantsLayer(true);
+    if let Some(layer) = nsview.layer() {
+        // Matches `Theme::dark().background` (0x18181b): the CPUI target is
+        // transparent, so this is the color unpainted pixels composite onto.
+        let color = NSColor::colorWithSRGBRed_green_blue_alpha(
+            24.0 / 255.0,
+            24.0 / 255.0,
+            27.0 / 255.0,
+            1.0,
+        );
+        layer.setBackgroundColor(Some(&color.CGColor()));
+    }
+
+    container.addSubview(nsview);
+    // The window (and its backing scale) is known only after the view is
+    // in the hierarchy; push the real geometry and draw the first frame.
+    view.sync_geometry();
+
+    // Keep the panel reachable on every Space so it stays visible
+    // regardless of which desktop After Effects was launched on.
+    if let Some(window) = nsview.window() {
+        let behavior = window.collectionBehavior() | NSWindowCollectionBehavior::CanJoinAllSpaces;
+        window.setCollectionBehavior(behavior);
+    }
+}
+
+/// Builds a `CGImage` view of the frame's `0xAARRGGBB` pixels.
+///
+/// Little-endian memory of `0xAARRGGBB` is `B,G,R,A` bytes, which is
+/// exactly `kCGImageByteOrder32Little | kCGImageAlphaPremultipliedFirst`.
+fn cg_image_from_frame(image: &FrameImage) -> Option<CFRetained<CGImage>> {
+    let len = image.pixels.len().checked_mul(4)?;
+    // SAFETY: `pixels` is a live `Vec<u32>`; the byte view covers it exactly.
+    let bytes = unsafe { std::slice::from_raw_parts(image.pixels.as_ptr().cast::<u8>(), len) };
+    let data = CFData::from_bytes(bytes);
+    let provider = CGDataProvider::with_cf_data(Some(data.as_ref()))?;
+    let space = CGColorSpace::new_device_rgb()?;
+    let info = CGBitmapInfo(
+        CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0,
+    );
+    // SAFETY: all arguments are valid for the duration of the call.
+    unsafe {
+        CGImage::new(
+            image.width as usize,
+            image.height as usize,
+            8,
+            32,
+            image.width as usize * 4,
+            Some(space.as_ref()),
+            info,
+            Some(provider.as_ref()),
+            std::ptr::null(),
+            true,
+            CGColorRenderingIntent::RenderingIntentDefault,
+        )
+    }
+}
+
+/// Writes text to the general pasteboard (CPUI copy/cut output).
+fn write_clipboard(text: &str) {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+    use objc2_foundation::NSString;
+
+    let board = NSPasteboard::generalPasteboard();
+    board.clearContents();
+    let string = NSString::from_str(text);
+    // SAFETY: `NSPasteboardTypeString` is a valid static NSString pointer.
+    unsafe { board.setString_forType(&string, NSPasteboardTypeString) };
+}
+
+/// Maps an `NSEvent` key press to CPUI input, mirroring the semantics of
+/// cpui's own winit `View::key` (which we bypass): every press produces a
+/// `Shortcut` record; plain characters additionally carry their committed
+/// text (the host resolves editing keys and paste chords).
+fn key_input(event: &NSEvent) -> Option<KeyInput> {
+    let flags = event.modifierFlags();
+    let mods = Mods {
+        cmd: flags.contains(NSEventModifierFlags::Command),
+        ctrl: flags.contains(NSEventModifierFlags::Control),
+        alt: flags.contains(NSEventModifierFlags::Option),
+        shift: flags.contains(NSEventModifierFlags::Shift),
+    };
+    let key = match named_key(event.keyCode()) {
+        Some(key) => KeyCode::Named(key),
+        None => KeyCode::Char(shortcut_char(event)?),
+    };
+    let shortcut = Shortcut { mods, key };
+    // Characters without Command/Control type text (`types_text` in cpui);
+    // the host ignores `text` when the chord resolves to an editing key.
+    let text = match key {
+        KeyCode::Char(_) if !mods.cmd && !mods.ctrl => event_characters(event),
+        _ => None,
+    };
+    Some(KeyInput { shortcut, text })
+}
+
+/// `NSEvent` virtual keycode → CPUI named key.
+fn named_key(key_code: u16) -> Option<Key> {
+    Some(match key_code {
+        36 | 76 => Key::Enter, // Return, keypad Enter
+        48 => Key::Tab,
+        49 => Key::Space,
+        51 => Key::Backspace, // Delete (backspace)
+        117 => Key::Delete,   // Forward Delete
+        115 => Key::Home,
+        119 => Key::End,
+        116 => Key::PageUp,
+        121 => Key::PageDown,
+        53 => Key::Escape,
+        123 => Key::Left,
+        124 => Key::Right,
+        125 => Key::Down,
+        126 => Key::Up,
+        122 => Key::F1,
+        120 => Key::F2,
+        99 => Key::F3,
+        118 => Key::F4,
+        96 => Key::F5,
+        97 => Key::F6,
+        98 => Key::F7,
+        100 => Key::F8,
+        101 => Key::F9,
+        109 => Key::F10,
+        103 => Key::F11,
+        111 => Key::F12,
+        _ => return None,
+    })
+}
+
+/// The unmodified character a key stands for, lowercased — used for the
+/// `Shortcut` record (Cmd+Shift+S must still name `s`).
+fn shortcut_char(event: &NSEvent) -> Option<char> {
+    let text = event.charactersIgnoringModifiers()?;
+    text.to_string()
+        .chars()
+        .next()
+        .map(|c| c.to_ascii_lowercase())
+}
+
+/// The committed text for plain character keys (`characters` applies
+/// Shift/Option, so `A` types `A` and Option chords type their glyphs).
+fn event_characters(event: &NSEvent) -> Option<String> {
+    let text = event.characters()?;
+    let s = text.to_string();
+    if s.chars().any(char::is_control) {
+        return None;
+    }
+    Some(s)
+}

@@ -1,7 +1,7 @@
-# ADR-0005: UI ライブラリ（CPUI 系）の採用は Spike B で確定する
+# ADR-0005: UI ライブラリは DEEIX-AI/cpui（0.1.x 系）を採用する
 
-- Status: accepted（仮採用・検証条件付き）
-- Date: 2026-12-04
+- Status: accepted（Spike B で確定）
+- Date: 2026-12-04（2026-12-13 改訂: Spike B 実機検証の結果を反映）
 
 ## Context
 
@@ -9,15 +9,20 @@
 
 ## Decision
 
-UI ライブラリの最終選定は Spike B の検証結果で確定する。現時点では「immediate-mode・CPU 合成で GPU コンテキストと競合しない」という要件を満たす CPUI 系を第一候補とし、以下を採用条件とする:
+Spike B（Issue #2、AE 2027 / macOS Apple Silicon 実機）で `cpui` / `cpui-render` **0.1.4**（`github.com/DEEIX-AI/cpui`、Apache-2.0）を採用すると確定した。採用条件はいずれも実機で確認済み:
 
-- license が `MIT OR Apache-2.0` と互換
-- オフスクリーン描画結果（`IOSurface`/ピクセルバッファ）と入力注入口を、patch/fork 最小限で露出できる
-- AE の Cocoa メインランループと共存できる
+- license は Apache-2.0 でプロジェクトの `MIT OR Apache-2.0` と互換
+- `Offscreen`（`new_transparent`）＋ `Context::frame` の公開 API だけでオフスクリーン描画と入力注入口が成立し、**patch/fork は不要**
+- 描画結果は `0xAARRGGBB` ピクセル → `CGImage` → `CALayer.contents` 転送で AE パネル内に表示できた
+- キーイベントは IME 非活性時に `nextResponder` へ転送され、Cmd+Z が AE 本体の undo として作用することを実機確認した（Space を含む他キーも同一経路）
 
-patch/fork が必要な場合はその範囲と保守方針を Issue/ADR に記録する。Spike B で成立しない場合は代替（自前の薄い描画層等）を `design-refinement` で再検討し、決定を本 ADR の改訂または後続 ADR で記録する。
+実装上の注意点（`aepic-panel` に実装済み）:
+
+- `Offscreen::new` は白背景の renderer を作り `Context` が背景を一度しか同期しないため、リサイズ後のターゲットが白く残る。`Offscreen::new_transparent` を使い、未描画ピクセルは `NSView` layer の背景色（`Theme::dark().background` 相当）に合成する。
+- `cpui` は 0.1.x の初期リリースで API が流動的。更新時は `Cargo.lock` の版固定と `aepic-panel` のコンパイルで検知する。
+- Zed 系 `gpui` ではなく独立系 `cpui`（DEEIX-AI）を選んだ。`gpui` は Zed エディタ本体との結合が強く、`App` trait + `Context`/`Offscreen` という本用途に必要な境界が `cpui` 側でそのまま公開されていたため。
 
 ## Consequences
 
-- `aepic-panel` の公開 API は UI ライブラリ確定まで仮とし、テンプレートの `ui.rs` が特定実装へ依存しない抽象を優先する。
-- ライセンス調査は Spike B の完了条件に含める（依存追加時の確認義務、[ADR-0001](ADR-0001-license-and-public-boundary.md)）。
+- `aepic-panel` は `cpui` 0.1.x の `App` / `Context` / `Offscreen` API に依存する。テンプレートの `ui.rs` はこの境界（`PanelBackend` 相当）を介して UI を差し替え可能に保つ。
+- ライセンス調査は Spike B で完了（Apache-2.0、[ADR-0001](ADR-0001-license-and-public-boundary.md) と互換）。

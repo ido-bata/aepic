@@ -23,7 +23,10 @@ aepic-core = { path = "../aepic-core" }
 # crate is cfg'd to macOS in src/lib.rs so SDK-independent Linux CI keeps
 # building the workspace.
 [target.'cfg(target_os = "macos")'.dependencies]
+cpui = "0.1.0"
 objc2 = "0.6.5"
 objc2-app-kit = "0.3.2"
+objc2-core-foundation = { version = "0.3.2", features = ["CFData"] }
+objc2-core-graphics = { version = "0.3.2", features = ["CGImage", "CGColorSpace", "CGDataProvider"] }
 objc2-foundation = "0.3.2"
 objc2-quartz-core = { version = "0.3.2", features = ["objc2-core-graphics"] }
