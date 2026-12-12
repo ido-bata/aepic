@@ -1,4 +1,4 @@
-//! aepic build pipeline: PiPL resource generation, `.plugin` bundle
+//! aepic build pipeline: PiPL resource generation, `.bundle` plugin
 //! assembly, ad-hoc signing, and installation into After Effects.
 
 pub mod bundle;

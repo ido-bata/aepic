@@ -169,20 +169,92 @@ pub fn default_plugins_dir() -> Option<PathBuf> {
     dirs_home().map(|h| h.join("Library/Application Support/Adobe/Common/Plug-ins/7.0/MediaCore"))
 }
 
-/// Symlink `bundle` into `plugins_dir` so After Effects discovers it.
-/// Replaces an existing link of the same name. The link target is always
-/// absolute so the link survives cwd changes.
+/// Copy `bundle` into `plugins_dir` so After Effects discovers it.
+///
+/// AE 2027 silently ignores symlinked bundles (verified on real host,
+/// Issue #1), so installation is a real directory copy. An existing
+/// destination of the same name — file, symlink, or directory — is
+/// replaced.
 pub fn install(bundle: &Path, plugins_dir: &Path) -> Result<PathBuf, BundleError> {
     fs::create_dir_all(plugins_dir)?;
-    let target = fs::canonicalize(bundle)?;
-    let link = plugins_dir.join(target.file_name().unwrap());
-    if link.symlink_metadata().is_ok() {
-        fs::remove_file(&link)?;
+    let name = bundle.file_name().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "bundle path has no file name")
+    })?;
+    let dest = plugins_dir.join(name);
+    if let Ok(meta) = dest.symlink_metadata() {
+        if meta.is_dir() && !meta.file_type().is_symlink() {
+            fs::remove_dir_all(&dest)?;
+        } else {
+            fs::remove_file(&dest)?;
+        }
     }
-    std::os::unix::fs::symlink(&target, &link)?;
-    Ok(link)
+    copy_dir_all(bundle, &dest)?;
+    Ok(dest)
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&entry.path(), &to)?;
+        } else {
+            // `fs::copy` follows symlinks, which is what we want for any
+            // link inside the bundle; permissions are preserved.
+            fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
 }
 
 fn dirs_home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("aepic-bundle-test-{}-{}", std::process::id(), tag));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn install_copies_real_directory() {
+        let root = temp_dir("install");
+        let src = root.join("src").join("Demo.bundle");
+        fs::create_dir_all(src.join("Contents/MacOS")).unwrap();
+        fs::write(src.join("Contents/Info.plist"), "plist").unwrap();
+        fs::write(src.join("Contents/MacOS/demo"), "macho").unwrap();
+
+        let plugins = root.join("plugins");
+        let dest = install(&src, &plugins).unwrap();
+
+        assert_eq!(dest, plugins.join("Demo.bundle"));
+        assert!(dest.is_dir());
+        assert!(!dest.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(
+            fs::read_to_string(dest.join("Contents/Info.plist")).unwrap(),
+            "plist"
+        );
+        assert_eq!(
+            fs::read_to_string(dest.join("Contents/MacOS/demo")).unwrap(),
+            "macho"
+        );
+
+        // Re-installing over the copy replaces it.
+        fs::write(src.join("Contents/Info.plist"), "plist-v2").unwrap();
+        install(&src, &plugins).unwrap();
+        assert_eq!(
+            fs::read_to_string(dest.join("Contents/Info.plist")).unwrap(),
+            "plist-v2"
+        );
+
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

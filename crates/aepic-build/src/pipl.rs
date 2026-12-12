@@ -1,9 +1,9 @@
 //! Pure-Rust generator for the macOS `.rsrc` resource fork that After
-//! Effects reads from `Contents/Resources/<exe>.rsrc` inside a `.plugin`
-//! bundle.
+//! Effects reads from `Contents/Resources/<exe>.rsrc` inside a `.bundle`
+//! plugin.
 //!
 //! The byte layout was verified against `Rez` output for the SDK's own
-//! `*_PiPL.r` files and against a shipping Adobe `.plugin`. All integers
+//! `*_PiPL.r` files and against shipping Adobe AEGP bundles. All integers
 //! are big-endian; resource-map counts are stored minus one.
 
 use std::fmt;

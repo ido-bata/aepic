@@ -12,7 +12,7 @@
 | `aepic-core` | AEGP 安全ラッパー（RAII、Undo グループ、メインスレッドディスパッチャ、`catch_unwind`、TS 実行ブリッジ） | プラグイン開発者・AI |
 | `aepic-panel` | `AEGP_PanelSuite` 連携、OS ウィンドウ埋め込み、CPUI 描画・入力仲介 | プラグイン開発者・AI |
 | `aepic-build` | `build.rs` 用ビルドエンジン（`aepic.toml`、PiPL `.rsrc` 生成、TS 型検査・ES3 変換・Rust スタブ生成） | プラグインの `build.rs` |
-| `aepic-cli` | `doctor` / `new` / `build --link` / `test`。SDK 診断・テンプレート展開・`.plugin` 組立・署名・配置・L1/L2 実行 | 開発者・CI・AI |
+| `aepic-cli` | `doctor` / `new` / `build --install` / `test`。SDK 診断・テンプレート展開・`.bundle` 組立・署名・配置・L1/L2 実行 | 開発者・CI・AI |
 
 現時点で存在するのは `aepic-cli` のみで、実装済みコマンドは `doctor`（SDK・AE・tooling の診断）だけである。`new` / `build` / `test` は Spike C / テンプレート化の Issue で実装する。
 
