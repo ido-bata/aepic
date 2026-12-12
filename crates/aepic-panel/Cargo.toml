@@ -1,0 +1,29 @@
+[package]
+name = "aepic-panel"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "AEGP panel registration and OS view embedding for aepic plugins"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# Link the cdylib as a Mach-O bundle for After Effects (`ld -bundle`).
+# Off by default so test binaries stay executables; the packaging flow
+# (`aepic build` / `aepic package`) enables it.
+plugin-bundle = []
+
+[dependencies]
+aepic-sys = { path = "../aepic-sys" }
+aepic-core = { path = "../aepic-core" }
+
+# Objective-C runtime crates only compile on Apple platforms; the whole
+# crate is cfg'd to macOS in src/lib.rs so SDK-independent Linux CI keeps
+# building the workspace.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-quartz-core = { version = "0.3.2", features = ["objc2-core-graphics"] }

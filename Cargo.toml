@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/aepic-cli"]
+members = [
+    "crates/aepic-cli",
+    "crates/aepic-build",
+    "crates/aepic-sys",
+    "crates/aepic-core",
+    "crates/aepic-panel",
+]
 
 [workspace.package]
 edition = "2021"
