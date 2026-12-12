@@ -54,5 +54,5 @@ SDK / AE を持たない参加者でも L1 と repo 検査は完結する。未�
 - `AEGP_PanelSuite` の実際の SDK 契約（Spike A、[specs/spike-a](specs/spike-a-sdk-resolution-and-minimal-panel.md)）
 - 親 `NSView` の所有権・ライフサイクル、CPUI の埋め込み・描画・入力 API（Spike B、[specs/spike-b](specs/spike-b-cpui-embedding.md)）
 - PiPL/署名/配置経路、AEGP のスレッド制約・メモリ解放（Spike A/C）
-- TS の ES3 変換と型境界、`ae-a8n`/`ae-devtools` による実機検証範囲（Spike C、[specs/spike-c](specs/spike-c-ts-bridge-and-real-ae.md)）
+- TS の ES3 変換と型境界、`ae-a8n`/`ae-devtools` による実機検証範囲（Spike C、[specs/spike-c](specs/spike-c-ts-bridge-and-end-to-end.md)）
 - 性能値・所要時間に関する全ての記述
