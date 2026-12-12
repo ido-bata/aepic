@@ -11,6 +11,11 @@
 //! discovers the plugin through `PluginDataEntryFunction3`, so the identity
 //! PiPL normally carried in `.rsrc` is also reported from these exports.
 
+// The panel embeds an AppKit view, so the whole crate only exists on macOS.
+// Off-Apple targets compile to an empty cdylib, keeping SDK-independent CI
+// (Linux) able to build the workspace.
+#![cfg(target_os = "macos")]
+
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 

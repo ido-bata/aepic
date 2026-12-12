@@ -18,6 +18,11 @@ plugin-bundle = []
 [dependencies]
 aepic-sys = { path = "../aepic-sys" }
 aepic-core = { path = "../aepic-core" }
+
+# Objective-C runtime crates only compile on Apple platforms; the whole
+# crate is cfg'd to macOS in src/lib.rs so SDK-independent Linux CI keeps
+# building the workspace.
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
 objc2-app-kit = "0.3.2"
 objc2-foundation = "0.3.2"
