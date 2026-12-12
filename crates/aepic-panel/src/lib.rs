@@ -1,9 +1,11 @@
 //! aepic-panel — AEGP_PanelSuite registration and macOS view embedding.
 //!
-//! Spike A scope: a dockable panel with a solid background and a flyout
-//! menu item that creates a null layer through AEGP. The CPUI rendering
-//! surface (custom `NSView` subclass, `CALayer`/`IOSurface` transfer,
-//! input routing) arrives in Spike B; this crate is where it will live.
+//! Spike B scope: the panel's `NSView` hosts a CPUI-rendered interface via
+//! [`panel_view::AepicPanelView`] and [`cpui_host::CpuiHost`]. The Spike
+//! proof UI ([`panel_app::PanelApp`]) binds a text input to the created
+//! layer's name and keeps the null-layer action reachable from a CPUI
+//! button, while the Window-menu command and flyout item still drive the
+//! same AEGP path.
 //!
 //! The PiPL resource names `AEGPEntryPointFunc` as the entry (the convention
 //! of shipping third-party AEGP plugins); it forwards to `EntryPointFunc`,
@@ -16,56 +18,21 @@
 // (Linux) able to build the workspace.
 #![cfg(target_os = "macos")]
 
+mod cpui_host;
+mod panel_app;
+mod panel_view;
+
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use aepic_core::plugin::{entry_point, PanelCommand, PanelSpec, PluginState};
 use aepic_core::{actions, ffi};
 use aepic_sys::*;
-use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, sel, ClassType, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSButton, NSColor, NSView};
-use objc2_foundation::{ns_string, NSObjectProtocol, NSPoint, NSRect, NSSize};
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSView;
+use panel_app::PanelApp;
+use panel_view::{install_panel, PanelBackend};
 
-static PANEL_REFCON: AtomicUsize = AtomicUsize::new(0);
-
-#[derive(Default)]
-struct PanelViewIvars;
-
-define_class!(
-    // SAFETY: NSView has no subclassing requirements for this use; the class
-    // does not implement Drop and only touches AE objects on the main thread.
-    #[unsafe(super = NSView)]
-    #[thread_kind = MainThreadOnly]
-    #[ivars = PanelViewIvars]
-    struct AepicPanelView;
-
-    // SAFETY: NSObjectProtocol has no safety requirements.
-    unsafe impl NSObjectProtocol for AepicPanelView {}
-
-    impl AepicPanelView {
-        #[unsafe(method(createNullLayer:))]
-        fn create_null_layer(&self, _sender: Option<&AnyObject>) {
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                let raw = PANEL_REFCON.load(Ordering::SeqCst);
-                if raw == 0 {
-                    return Err(aepic_core::AeError::local("null panel refcon"));
-                }
-                create_null_layer(raw as AEGP_GlobalRefcon)
-            }));
-            match result {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    ffi::log_error("button action", &e);
-                }
-                Err(_) => {
-                    ffi::log_line("aepic: button action panicked");
-                }
-            }
-        }
-    }
-);
+use cpui_host::CpuiHost;
 
 /// Shared Spike-A proof action: one null layer in the active comp, through
 /// the same AEGP path for the panel button and the Window-menu command.
@@ -90,14 +57,6 @@ static PANEL_COMMANDS: &[PanelCommand] = &[PanelCommand {
     name: "Create Null Layer",
     handler: create_null_layer_command,
 }];
-
-impl AepicPanelView {
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(PanelViewIvars);
-        // SAFETY: NSView's `init` signature is correct.
-        unsafe { msg_send![super(this), init] }
-    }
-}
 
 /// Panel/menu identity. Must match the PiPL `Name` for the plugin bundle.
 pub const PLUGIN_NAME: &str = "Aepic Spike A";
@@ -356,52 +315,37 @@ fn create_panel_hook_inner(
     let mtm = MainThreadMarker::new()
         .ok_or_else(|| aepic_core::AeError::local("create panel hook off main thread"))?;
 
-    // Solid background proves the panel is rendering inside AE's dock.
-    // The container hands us a live view but no layout pass runs for us:
-    // pin the subview to the container's bounds so it actually covers it.
-    PANEL_REFCON.store(refcon_p as usize, Ordering::SeqCst);
-    let view = AepicPanelView::new(mtm);
-    let nsview = view.as_super();
+    // The container hands us a live view but no layout pass runs for us;
+    // `install_panel` pins the subview to the container's bounds.
     let bounds = container_view.bounds();
-    nsview.setFrame(bounds);
-    nsview.setAutoresizingMask(
-        objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
-            | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+    let (width, height) = (
+        if bounds.size.width > 0.0 {
+            bounds.size.width as f32
+        } else {
+            240.0
+        },
+        if bounds.size.height > 0.0 {
+            bounds.size.height as f32
+        } else {
+            160.0
+        },
     );
-    nsview.setWantsLayer(true);
-    if let Some(layer) = nsview.layer() {
-        let color = NSColor::colorWithSRGBRed_green_blue_alpha(0.16, 0.16, 0.19, 1.0);
-        layer.setBackgroundColor(Some(&color.CGColor()));
-    }
 
-    // Minimal clickable UI: one button that runs the Spike-A proof action
-    // through the same AEGP path as the flyout command.
-    let button = unsafe {
-        NSButton::buttonWithTitle_target_action(
-            ns_string!("Create Null Layer"),
-            Some(view.as_super()),
-            Some(sel!(createNullLayer:)),
-            mtm,
-        )
+    // Host the Spike-B CPUI interface. `refcon_p` is the PluginState
+    // pointer registered as the create-panel refcon at init.
+    let backend: Box<dyn PanelBackend> = match CpuiHost::new(
+        PanelApp::new(refcon_p as AEGP_GlobalRefcon),
+        width,
+        height,
+        1.0,
+    ) {
+        Ok(host) => Box::new(host),
+        Err(e) => {
+            ffi::log_error("cpui host init", &aepic_core::AeError::local(e.to_string()));
+            return Err(aepic_core::AeError::local("cpui host init failed"));
+        }
     };
-    button.setFrame(NSRect::new(
-        NSPoint::new(16.0, bounds.size.height - 44.0),
-        NSSize::new(160.0, 28.0),
-    ));
-    nsview.addSubview(&button);
-
-    container_view.addSubview(nsview);
-
-    // Keep the panel reachable on every Space so it stays drivable (and
-    // visible) regardless of which desktop After Effects was launched on.
-    if let Some(window) = nsview.window() {
-        let behavior = window.collectionBehavior()
-            | objc2_app_kit::NSWindowCollectionBehavior::CanJoinAllSpaces;
-        window.setCollectionBehavior(behavior);
-        ffi::log_line("aepic: panel window joined all spaces");
-    } else {
-        ffi::log_line("aepic: panel window not yet available for space behavior");
-    }
+    install_panel(container_view, mtm, backend);
 
     if out_function_table.is_null() || out_refcon.is_null() {
         return Err(aepic_core::AeError::local("null panel out-params"));
