@@ -1,5 +1,5 @@
-//! `aepic package`: assemble a built cdylib into a signed `.plugin`
-//! bundle and optionally link it into the user-level AE plug-in dir.
+//! `aepic package`: assemble a built cdylib into a signed `.bundle`
+//! plugin and optionally link it into the user-level AE plug-in dir.
 //!
 //! Spike A path; the full `aepic build` orchestration lands with the
 //! template work (docs/specs/template-and-cli.md).
@@ -14,7 +14,10 @@ const USAGE: &str = "\
 Usage: aepic package --bin <cdylib> --name <display name> [options]
 
 Options:
-  --bin <path>     Mach-O bundle produced by `cargo build -p aepic-panel`
+  --bin <path>     Mach-O bundle produced by
+                   `cargo build -p aepic-panel --features plugin-bundle`
+                   (the feature links `ld -bundle`; a plain dylib is
+                   rejected by AE's plugin loader)
   --name <name>    Plugin display name (PiPL name / Window menu entry)
   --out <dir>      Output directory (default: dist)
   --install        Symlink the bundle into the user AE plug-in directory
@@ -70,8 +73,14 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 
     let bundle_spec = BundleSpec::new(&name);
+    // AE 2027 discovers AEGP plugins through `PluginDataEntryFunction3`
+    // exports and invokes the PiPL entry point by the name shipping AEGP
+    // plugins use (e.g. MochaAEAEGP's `AEGPEntryPointFunc`); a bare
+    // `EntryPointFunc` PiPL alone did not load on AE 2027. The panel crate
+    // exports both names.
     let pipl_spec = PiplSpec {
-        name: bundle_spec.display_name.clone(),
+        name: name.clone(),
+        entry_point: "AEGPEntryPointFunc".to_string(),
         ..Default::default()
     };
 

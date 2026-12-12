@@ -9,7 +9,7 @@
 use std::fmt;
 
 /// PiPL resource ID used by every Adobe sample plugin.
-pub const PIPL_RESOURCE_ID: u16 = 16000;
+pub const PIPL_RESOURCE_ID: u16 = 16001;
 
 const RESOURCE_TYPE: &[u8; 4] = b"PiPL";
 const KIND_AEGP: &[u8; 4] = b"AEgx";

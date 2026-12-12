@@ -1,9 +1,17 @@
-//! `.plugin` bundle assembly, ad-hoc signing, and installation.
+//! macOS plugin-bundle assembly, ad-hoc signing, and installation.
+//!
+//! AEGP plugins are `.bundle` packages on macOS (the shape of every
+//! shipping AEGP, e.g. the SDK Panelator and MochaAEAEGP); AE 2026/2027
+//! loaders do not recognize a `.plugin`-suffixed AEGP bundle
+//! ("No loaders recognized this plugin" in Plugin Loading.log). The
+//! Mach-O itself is linked by `aepic-panel`'s build script with
+//! `-Wl,-bundle`, so the assembled file is already a valid bundle and
+//! only needs copying, resources, and a signature.
 //!
 //! Layout (verified against shipping Adobe plugins):
 //!
 //! ```text
-//! <Name>.plugin/
+//! <Name>.bundle/
 //!   Contents/
 //!     Info.plist
 //!     PkgInfo                  # "AEgxFXTC"
@@ -21,12 +29,12 @@ use crate::pipl::{self, PiplSpec};
 
 #[derive(Debug, Clone)]
 pub struct BundleSpec {
-    /// Bundle directory name, e.g. `Aepic Spike A.plugin`.
+    /// Bundle directory name, e.g. `Aepic Spike A.bundle`.
     pub bundle_name: String,
     /// Executable file name inside `Contents/MacOS/`.
     pub executable_name: String,
     /// `CFBundleIdentifier`, e.g. `com.aepic.spike-a`.
-    pub identifier: String,
+    pub id: String,
     /// `CFBundleName` / display name; also feeds the PiPL `name` property.
     pub display_name: String,
     /// `CFBundleVersion` / `CFBundleShortVersionString`.
@@ -41,9 +49,9 @@ impl BundleSpec {
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect::<String>();
         Self {
-            bundle_name: format!("{display_name}.plugin"),
+            bundle_name: format!("{display_name}.bundle"),
             executable_name: "aepic_panel".to_string(),
-            identifier: format!("com.aepic.{ident}"),
+            id: format!("com.aepic.{ident}"),
             display_name: display_name.to_string(),
             version: "0.1.0".to_string(),
         }
@@ -136,7 +144,7 @@ fn info_plist(spec: &BundleSpec) -> String {
          \t<array>\n\t\t<string>MacOSX</string>\n\t</array>\n\
          </dict>\n</plist>\n",
         exe = spec.executable_name,
-        id = spec.identifier,
+        id = spec.id,
         name = spec.display_name,
         ver = spec.version,
     )

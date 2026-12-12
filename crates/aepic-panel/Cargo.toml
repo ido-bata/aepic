@@ -9,6 +9,12 @@ description = "AEGP panel registration and OS view embedding for aepic plugins"
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+# Link the cdylib as a Mach-O bundle for After Effects (`ld -bundle`).
+# Off by default so test binaries stay executables; the packaging flow
+# (`aepic build` / `aepic package`) enables it.
+plugin-bundle = []
+
 [dependencies]
 aepic-sys = { path = "../aepic-sys" }
 aepic-core = { path = "../aepic-core" }

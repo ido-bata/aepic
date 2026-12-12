@@ -23,6 +23,8 @@ use crate::ffi::log_line;
 pub struct PluginState {
     ae: Ae,
     command: AEGP_Command,
+    /// Extra commands with their AE-assigned command ids, in spec order.
+    commands: Vec<(AEGP_Command, &'static PanelCommand)>,
     /// Panel match name (Window-menu identity), kept alive for hook calls.
     match_name: CString,
 }
@@ -46,6 +48,17 @@ impl PluginState {
     }
 }
 
+/// Extra Window-menu command a panel exposes besides the visibility toggle.
+///
+/// `handler` runs on the AE main thread with the plugin's global refcon,
+/// like the built-in hooks.
+pub struct PanelCommand {
+    /// Menu item text.
+    pub name: &'static str,
+    /// Command body; return `Ok(())` on success.
+    pub handler: unsafe fn(AEGP_GlobalRefcon) -> Result<()>,
+}
+
 /// Everything `entry_point` needs from the panel crate.
 pub struct PanelSpec {
     /// Menu command text and panel match name (e.g. "Aepic Spike A").
@@ -56,6 +69,8 @@ pub struct PanelSpec {
     pub create_panel_refcon: AEGP_CreatePanelRefcon,
     /// `in_paint_backgroundB` for `AEGP_RegisterCreatePanelHook`.
     pub paint_background: bool,
+    /// Additional Window-menu commands dispatched to `handler`.
+    pub commands: &'static [PanelCommand],
 }
 
 /// Plugin entry point body. Called from aepic-panel's exported
@@ -103,6 +118,10 @@ unsafe fn entry_point_inner(
 
     let ae = Ae::new(spbasic, plugin_id)?;
     let command = ae.add_window_command(panel.name)?;
+    let mut commands = Vec::with_capacity(panel.commands.len());
+    for spec in panel.commands {
+        commands.push((ae.add_window_command(spec.name)?, spec));
+    }
 
     // Menu command -> toggle panel visibility.
     let register = ae.register();
@@ -119,15 +138,20 @@ unsafe fn entry_point_inner(
     let match_name =
         CString::new(panel.name).map_err(|_| AeError::local("match name contains NUL"))?;
 
+    let extra_command_ids: Vec<AEGP_Command> = commands.iter().map(|c| c.0).collect();
+
     let state = Box::new(PluginState {
         ae,
         command,
+        commands,
         match_name,
     });
     let state_ptr = Box::into_raw(state);
     let global_refcon = state_ptr as AEGP_GlobalRefcon;
 
-    // Command hook fires when our Window-menu command is invoked.
+    // Command hook fires when our Window-menu command is invoked. The hook
+    // is registered per command id, so every PanelSpec command needs its
+    // own registration (see Panelator's per-command RegisterCommandHook).
     check_aerr(
         "AEGP_RegisterCommandHook",
         register_command_hook(
@@ -138,7 +162,18 @@ unsafe fn entry_point_inner(
             std::ptr::null_mut(),
         ),
     )?;
-
+    for extra_command in &extra_command_ids {
+        check_aerr(
+            "AEGP_RegisterCommandHook",
+            register_command_hook(
+                plugin_id,
+                AEGP_HP_BeforeAE as AEGP_HookPriority,
+                *extra_command,
+                Some(command_hook),
+                std::ptr::null_mut(),
+            ),
+        )?;
+    }
     check_aerr(
         "AEGP_RegisterUpdateMenuHook",
         register_update_menu_hook(plugin_id, Some(update_menu_hook), std::ptr::null_mut()),
@@ -182,6 +217,11 @@ unsafe extern "C" fn command_hook(
             if !handledPB.is_null() {
                 *handledPB = 1;
             }
+        } else if let Some((_, spec)) = state.commands.iter().find(|(id, _)| *id == command) {
+            (spec.handler)(plugin_refconP)?;
+            if !handledPB.is_null() {
+                *handledPB = 1;
+            }
         }
         Ok(())
     }));
@@ -213,6 +253,9 @@ unsafe extern "C" fn update_menu_hook(
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
         let state = PluginState::from_global_refcon(plugin_refconP);
         state.ae.set_command_enabled(state.command, true)?;
+        for (command, _) in &state.commands {
+            state.ae.set_command_enabled(*command, true)?;
+        }
         let (shown, front) = state
             .ae
             .panel_visibility(state.match_name().to_str().unwrap_or(""))?;

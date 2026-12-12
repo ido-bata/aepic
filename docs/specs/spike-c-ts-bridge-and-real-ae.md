@@ -2,7 +2,7 @@
 
 Status: accepted (foundation)。Tracking Issue: [#3](https://github.com/ido-bata/aepic/issues/3)。
 Target release: v0.1.0 (`release-0-1-0`)
-出典: 元設計書 §8 Spike C。要求原文は [../design/aepic-design-v0.1.md](../design/aepic-design-v0.1.md)。
+出典: 元設計書 §8 Spike C。要求原文は [../aepic-design-v0.1.md](../aepic-design-v0.1.md)。
 
 ## 目的
 

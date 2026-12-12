@@ -11,7 +11,7 @@
 
 - aepic 自身は `MIT OR Apache-2.0` デュアルライセンスとする（`LICENSE-MIT` / `LICENSE-APACHE`）。
 - Adobe SDK 資産と bindgen 生成物は一切コミットしない。SDK は利用者ローカルから `AESDK_ROOT` / `~/.config/aepic/config.toml` / 自動検出で解決する（[ADR-0003](ADR-0003.md)）。
-- 公開境界を機械的に検査する `scripts/check-public-boundary.mts` を `validate:fast:repo` に組み込み、SDK 資産・生成物・秘密情報・個人絶対パスの混入を拒否する。
+- 公開境界を機械的に検査する `scripts/check/public-boundary.mts` を `validate:fast:repo` に組み込み、SDK 資産・生成物・秘密情報・個人絶対パスの混入を拒否する。
 
 ## Consequences
 
