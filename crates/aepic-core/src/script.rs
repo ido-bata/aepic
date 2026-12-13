@@ -40,15 +40,15 @@ fn read_mem_handle(ae: &Ae, handle: AEGP_MemHandle) -> Result<Vec<u8>> {
     if handle.is_null() {
         return Ok(Vec::new());
     }
-    let bytes = crate::mem::read_mem_bytes(ae, handle)?;
-    let mem = ae.memory();
-    let free = mem
-        .AEGP_FreeMemHandle
-        .ok_or_else(|| AeError::local("AEGP_FreeMemHandle missing"))?;
-    unsafe {
-        let _ = free(handle);
+    // Read first, then free on every path — an early `?` on the read
+    // would leak the handle.
+    let bytes = crate::mem::read_mem_bytes(ae, handle);
+    if let Some(free) = ae.memory().AEGP_FreeMemHandle {
+        unsafe {
+            let _ = free(handle);
+        }
     }
-    Ok(bytes)
+    bytes
 }
 
 /// Execute `script` (UTF-8) inside AE's scripting engine.
