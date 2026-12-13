@@ -37,6 +37,25 @@ target = "es3"
 ae_plugins_dir = "auto"
 ```
 
+## `aepic.toml` 消費契約（v0.1.0）
+
+`aepic.toml` が plugin identity・panel・scripts の**唯一の設定源**である。CLI（`aepic build` / `aepic test`）と生成プラグインの `build.rs` が同一の validator（`aepic_build::project`）で読み、未対応の値・未知のキー・不正な名前は build 時に明示的なエラーで拒否する。plugin の Rust ソースに identity の第二のコピーを置かない。
+
+| キー | 消費先 | 制約 |
+| --- | --- | --- |
+| `plugin.name` | PiPL `name`、bundle 表示名、`CFBundleName` | 1–255 bytes、制御文字不可 |
+| `plugin.match_name` | AEGP match name（panel 登録・表示切替・`$$$/AE/AEGP/Name/` リソース） | `[A-Za-z0-9_]+`、1–255 chars |
+| `plugin.identifier` | `CFBundleIdentifier` | reverse-DNS 形式（`.` を含む `[A-Za-z0-9._-]`） |
+| `plugin.version` | `CFBundleVersion` / `CFBundleShortVersionString` | `x.y.z` 形式 |
+| `panel.title` | Window メニューコマンド名・パネル内ヘッダ（`generated::config::PANEL_TITLE`）。AE ドックタブの表示名は host 管理であり本設定では変えられない | 省略時は `plugin.name`。1–255 bytes |
+| `panel.menu` | AE メニュー配置 | v0.1.0 は `"Window"` のみ受理 |
+| `panel.default_size` | パネル初期サイズ・`GetSnapSizes` の snap size | `[w, h]`、各 1–4096 |
+| `scripts.entry` | TS ブリッジパイプラインの entry | project 相対 `.ts` パス、`..` 不可、ファイル実在必須 |
+| `scripts.target` | ExtendScript ターゲット | v0.1.0 は `"es3"` のみ受理 |
+| `dev.ae_plugins_dir` | `--install` 先の上書き | `"auto"` またはパス（project 相対は project dir 基準） |
+
+`build.rs` は `aepic.toml` を検証して `src/generated/config.rs` を生成する。`aepic.toml` を変更して `cargo build` / `aepic build` すれば identity・panel 設定・bundle metadata がまとめて更新される。
+
 ## Scope / non-scope
 
 - In: `aepic-cli` の `new`/`build`/`test` 完成、テンプレート一式、`.bundle` プラグイン仕様（Info.plist/PkgInfo/MacOS/Resources.rsrc）、署名・実コピー配置。

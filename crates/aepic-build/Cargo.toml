@@ -9,3 +9,4 @@ description = "aepic plugin build pipeline: PiPL resources, .bundle plugin assem
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "0.8"

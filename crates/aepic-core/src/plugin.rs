@@ -61,8 +61,12 @@ pub struct PanelCommand {
 
 /// Everything `entry_point` needs from the panel crate.
 pub struct PanelSpec {
-    /// Menu command text and panel match name (e.g. "Aepic Spike A").
+    /// Window-menu command text and panel display name.
     pub name: &'static str,
+    /// AEGP match name for panel registration, visibility toggles, and
+    /// the `$$$/AE/AEGP/Name/` resource pairing (`aepic.toml`
+    /// `plugin.match_name`).
+    pub match_name: &'static str,
     /// Panel-side create-panel hook (aepic-panel's NSView embedding).
     pub create_panel_hook: AEGP_CreatePanelHook,
     /// Refcon handed to `create_panel_hook` (may be null).
@@ -136,7 +140,7 @@ unsafe fn entry_point_inner(
         .ok_or_else(|| AeError::local("AEGP_RegisterDeathHook missing"))?;
 
     let match_name =
-        CString::new(panel.name).map_err(|_| AeError::local("match name contains NUL"))?;
+        CString::new(panel.match_name).map_err(|_| AeError::local("match name contains NUL"))?;
 
     let extra_command_ids: Vec<AEGP_Command> = commands.iter().map(|c| c.0).collect();
 
@@ -188,7 +192,7 @@ unsafe fn entry_point_inner(
     // hook reach `PluginState` (and thus `Ae`) when needed.
     let ae = &(*state_ptr).ae;
     ae.register_create_panel_hook(
-        panel.name,
+        panel.match_name,
         panel.create_panel_hook,
         state_ptr as AEGP_CreatePanelRefcon,
     )?;
