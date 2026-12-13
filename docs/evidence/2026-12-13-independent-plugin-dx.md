@@ -32,11 +32,27 @@
 - **選択レイヤー列挙 API が存在しなかった**: `AEGP_GetNewCollectionFromCompSelection` + `AEGP_CollectionSuite2` を `Ae` に追加し `Comp::selected_layers` を公開（本ブランチの commit `645fc7c`）。これが無いと「選択レイヤーの一括操作」という代表シナリオが安全 API で書けなかった。
 - ExtendScript 側の選択 API は `layer.selected` のみで AEGP には存在しない → route C（typed TS）で `selectLayersByName` を実装し route B と組み合わせた。これは SDK の実態であり framework の欠陥ではないが、API matrix への記載が必要。
 
+## E2E smoke の構成（実 AE 検証待ち）
+
+`tests/smoke.mjs` を plugin 固有に書き換え済み（e2e build も compile 確認済み）。
+assertion は falsifiable に AE 側 DOM（`add_solid` / `layer_opacity` /
+`layer_opacity_keyframes` / `comp_layer_names`）で観測し、plugin 側の
+AEGP 呼び出し結果を独立 API surface で裏付ける:
+
+- fixture: `new_comp` + solid 3 枚 → `comp_layer_names` で確認
+- route B: `select_layers`（ExtendScript `layer.selected`）→ `rename_selected`
+  / `set_opacity` → DOM で renamed/opacity を確認（未選択 layer は不変）
+- route C: `ramp_times` の typed `number[]` 戻り値 → `add_opacity_ramp` で
+  実 keyframe 挿入 → `layer_opacity_keyframes` で確認
+- Undo: `key_os z cmd`（OS-level CGEvent）1 回で ramp 全体が revert される
+  ことを keyframe 数の減少で確認
+- `session_begin`/`session_end` でユーザーの project を保護
+
 ## 実 AE 検証の状況
 
-- bundle の build・install・単体テストは完了。
-- 実 AE E2E（`aepic test --e2e`）は、検証中に発生した AE クラッシュ後の plugin scanner 障害（全 AEGP plugin が `No loaders recognized`）により未実施。再起動後に実施予定。
-- 確認予定の項目: 選択一括 rename / opacity / ramp keyframe の実 AE 上の成果、Undo group の単一 step 化、background duplicate の UI 非ブロック、異常系（未選択時の 0 件処理）。
+- bundle の build・install・e2e feature build・単体テストは完了。
+- 実 AE E2E（`aepic test --e2e`）は、検証中に発生した AE クラッシュ後の plugin scanner 障害（全 AEGP plugin が `No loaders recognized`）により未実施。**Mac の再起動待ち**。再起動後に `aepic test --e2e` で上記 smoke を実行する。
+- 併せて #33 の crash fix（`Box<Ae>` による dispatcher 安定化、`Utf16Z` 修正、executor の `catch_unwind`）も同じ実行で検証される。
 
 ## bolt-cep 相当 DX との対応
 
