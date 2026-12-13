@@ -32,6 +32,24 @@ pub fn result_path() -> PathBuf {
     PathBuf::from(p)
 }
 
+/// Readiness marker; `<trigger>.ready`. The plugin touches it once the
+/// e2e panel is polling, so `aepic test` can wait for AE + plugin load
+/// instead of timing out on a still-launching or dialog-blocked AE.
+pub fn ready_path() -> PathBuf {
+    let mut p = trigger_path().into_os_string();
+    p.push(".ready");
+    PathBuf::from(p)
+}
+
+/// Marks the protocol ready. Called on every poll tick; writes only
+/// while the marker is absent so the file survives trigger clears.
+pub fn mark_ready() {
+    let path = ready_path();
+    if !path.exists() {
+        let _ = std::fs::write(&path, b"ready\n");
+    }
+}
+
 /// Reads pending trigger commands and clears the trigger file.
 /// Returns `None` when no commands are pending.
 pub fn take_commands() -> Option<Vec<String>> {

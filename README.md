@@ -9,13 +9,27 @@ A Rust framework and template foundation for building **Adobe After Effects AEGP
 
 ## Status
 
-**Pre-release foundation.** The repository currently provides the development foundation: tooling, documentation, specs, and the first SDK-independent CLI command (`aepic doctor`). Product features — plugin scaffolding, panel runtime, and the TS bridge — are planned for v0.1.0 and tracked in [Issues](https://github.com/ido-bata/aepic/issues). Do not expect `aepic new` / `aepic build` / `aepic test` to work yet.
+**v0.1.0 release candidate.** `aepic new` / `aepic build --install` / `aepic test` scaffold, build, install, and verify a working AE panel plugin end to end on macOS Apple Silicon. Windows, notarization, and hot reload are post-PoC (see the [design document](docs/aepic-design-v0.1.md)).
 
 ## Platform support
 
 - **v0.1.0 (PoC):** macOS, Apple Silicon first
 - Windows, Universal Binary, notarization, hot reload: post-PoC (see roadmap in the [design document](docs/aepic-design-v0.1.md))
 - Effect plugins (PF / pixel processing): explicitly out of scope
+
+## Quick start (plugin developers)
+
+Prerequisites: Rust, [Bun](https://bun.sh/) or Node.js, the `aepic` CLI, a local **Adobe After Effects SDK** (`aepic doctor` resolves it — never bundled), and After Effects installed.
+
+```sh
+aepic new my-plugin          # scaffold from the bundled template
+cd my-plugin
+bun install                  # provides tsc / esbuild / types-for-adobe
+aepic build --install        # TS check → ES3 bundle → stubs → .bundle → MediaCore
+aepic test --e2e             # launches AE in the background, runs tests/smoke.mjs
+```
+
+The generated project carries its own `AGENTS.md` explaining the editable surface, the three integration routes (CPUI state / direct AEGP / typed ExtendScript bridge), and the verification commands. `aepic test --e2e` builds with the `e2e` feature — a test-only boundary that must never ship in a release build.
 
 ## Quick start (contributors)
 

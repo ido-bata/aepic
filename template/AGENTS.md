@@ -9,11 +9,12 @@ optional typed ExtendScript helpers.
 | Path | Editable? | Purpose |
 | --- | --- | --- |
 | `aepic.toml` | yes | plugin identity, panel, scripts entry, dev paths |
-| `src/app.rs` | yes | CPUI UI — the three integration routes live here |
+| `src/ui.rs` | yes | CPUI UI — the three integration routes live here |
 | `src/actions.rs` | yes | AEGP operations (route B: direct AE API) |
 | `src/logic.rs` | yes | pure helpers; unit tests at the bottom |
-| `scripts/ae.ts` | yes | typed ExtendScript exports (route C: TS bridge) |
+| `scripts/ae.ts` (+ `scripts/*.ts`) | yes | typed ExtendScript exports (route C: TS bridge) |
 | `src/lib.rs` | boilerplate | plugin entry + PiPL discovery exports |
+| `build.rs` | boilerplate | runs the TS pipeline; add link args here if needed |
 | `src/generated/` | generated | do not edit; produced by `build.rs` |
 | `tests/smoke.mjs` | yes | E2E assertions over the file protocol |
 
@@ -23,13 +24,17 @@ optional typed ExtendScript helpers.
   E2E via the `state` protocol command.
 - **Route B — AEGP direct**: prefer `aepic_core` for anything AE's API
   expresses. Add operations in `actions.rs`.
-- **Route C — TS bridge**: use `scripts/ae.ts` only for
+- **Route C — TS bridge**: use `scripts/*.ts` only for
   ExtendScript-only capabilities. Every export must take and return
   JSON-serializable values; `build.rs` typechecks (`tsc --noEmit`),
-  bundles to a single ES5/ES3-safe file, and generates
-  `src/generated/scripts.rs` stubs. **Write ES5-style TypeScript**
-  (`var`, `function`; no `const`/`let`/arrow/classes/template literals) —
-  ExtendScript cannot parse them and the bundler does not downlevel.
+  transpiles each file to ES5 and concatenates them into one
+  ExtendScript-safe bundle, and generates `src/generated/scripts.rs`
+  stubs. **Write ES5-style TypeScript** (`var`, `function`; no
+  `const`/`let`/arrow/classes/template literals) — ExtendScript cannot
+  parse them and the pipeline does not downlevel. Files share one
+  global scope: `import` lines are stripped, `export function` /
+  `export var` become callable `__aepic.<name>` bridge functions, and
+  `export {}` / `export default` are rejected.
   Call them as `generated::scripts::<name>(&ScriptContext::new(state.ae()), ...)`.
 
 ## Verification
@@ -53,8 +58,8 @@ append to `<trigger>.result` as `ok <payload>` / `err <message>`:
 
 - `click <x> <y>` — primary-button click at logical panel coords
 - `key <name> [mods] [text]` — e.g. `key z cmd`, `key a hello`
-- `state` — the JSON snapshot published by `app.rs`'s harness module
-- `invoke <name> [json]` — named invokers registered in `app.rs`
+- `state` — the JSON snapshot published by `ui.rs`'s harness module
+- `invoke <name> [json]` — named invokers registered in `ui.rs`
 
 Plugin state/invokers are registered through `aepic_core::harness`
-(see the `harness` module in `src/app.rs`).
+(see the `harness` module in `src/ui.rs`).

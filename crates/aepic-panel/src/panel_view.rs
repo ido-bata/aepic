@@ -452,6 +452,7 @@ impl AepicPanelView {
     /// the result file. Runs on the AE main thread via `pollTrigger:`.
     #[cfg(feature = "e2e")]
     fn e2e_poll(&self) {
+        crate::harness::mark_ready();
         let Some(commands) = crate::harness::take_commands() else {
             return;
         };

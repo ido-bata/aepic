@@ -57,8 +57,10 @@ enum Mode {
 }
 
 fn unit(cfg: &ProjectConfig) -> ExitCode {
+    // No `plugin-bundle`: its `-Wl,-bundle` link arg would also apply to
+    // the test executable and make it non-runnable.
     match Command::new("cargo")
-        .args(["test", "--features", "plugin-bundle"])
+        .args(["test"])
         .current_dir(&cfg.dir)
         .status()
     {
@@ -95,11 +97,20 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
         }
     }
 
-    // 3. Clear stale protocol files, then run the project's assertions.
+    // 3. Clear stale protocol files, then wait for the e2e plugin to
+    //    signal readiness (panel created + polling). AE launch, plugin
+    //    load, and any startup dialog all happen before this point.
     let trigger = trigger_path();
     let result = result_path();
+    let ready = ready_path();
     let _ = std::fs::remove_file(&trigger);
     let _ = std::fs::remove_file(&result);
+    let _ = std::fs::remove_file(&ready);
+    if !wait_ready(&ready, Duration::from_secs(120)) {
+        eprintln!("error: e2e plugin did not become ready within 120s");
+        eprintln!("       AE may still be launching, showing a startup dialog, or running a non-e2e build");
+        return ExitCode::FAILURE;
+    }
 
     let script = cfg.dir.join("tests/smoke.mjs");
     if !script.is_file() {
@@ -197,15 +208,20 @@ fn result_path() -> PathBuf {
     PathBuf::from(p)
 }
 
-/// Wait helper kept for future in-process protocol steps.
-#[allow(dead_code)]
-fn wait_for<F: FnMut() -> bool>(timeout: Duration, mut f: F) -> bool {
+/// `<trigger>.ready` — written by the e2e plugin once its panel polls.
+fn ready_path() -> PathBuf {
+    let mut p = trigger_path().into_os_string();
+    p.push(".ready");
+    PathBuf::from(p)
+}
+
+fn wait_ready(path: &Path, timeout: Duration) -> bool {
     let start = Instant::now();
     while start.elapsed() < timeout {
-        if f() {
+        if path.exists() {
             return true;
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(500));
     }
     false
 }
