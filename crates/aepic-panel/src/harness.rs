@@ -220,7 +220,11 @@ pub fn poll() {
     EXECUTOR.with(|slot| {
         if let Some(exec) = slot.borrow().as_ref() {
             for command in &commands {
-                let result = exec(command);
+                // `poll` is reached from `extern "C"` callbacks (idle
+                // hook, NSTimer); a plugin panic must not unwind into AE.
+                let result =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exec(command)))
+                        .unwrap_or_else(|_| "err panic in e2e command executor".to_string());
                 append_result(&result);
             }
         }

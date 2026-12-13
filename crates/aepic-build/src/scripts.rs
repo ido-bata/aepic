@@ -30,8 +30,8 @@ pub fn generate(project_dir: &Path, entry: &str) -> Result<(), String> {
     let files = script_files(&project_dir, &entry_path)?;
     let signatures = analyze(&project_dir, &files)?;
     let names: Vec<String> = signatures.iter().map(|s| s.name.clone()).collect();
-    let bundle_path = bundle(&project_dir, &files, &names)?;
-    generate_rust(&project_dir, &signatures, &bundle_path)
+    bundle(&project_dir, &files, &names)?;
+    generate_rust(&project_dir, &signatures)
 }
 
 /// All top-level `*.ts` files in the entry's directory, sorted. They are
@@ -108,8 +108,12 @@ fn bundle(
     for file in files {
         let js = transpile(&esbuild, project_dir, file)?;
         let stripped = strip_module_syntax(&js, file)?;
+        lint_es3(&stripped, file)?;
         out.push_str(&format!("\n// --- {} ---\n{}\n", file.display(), stripped));
     }
+    // The JSON polyfill is framework-owned and ES3-clean by inspection;
+    // linting the concatenation would false-positive on its regex
+    // literals (the scanner cannot distinguish `/` from a regex start).
     let names = export_names
         .iter()
         .map(|n| format!("{n}: {n}"))
@@ -150,23 +154,54 @@ fn transpile(esbuild: &str, project_dir: &Path, file: &Path) -> Result<String, S
 }
 
 /// Removes `import` lines and the `export ` keyword so concatenated
-/// files share one global scope. `export {`/`export default` are
-/// rejected — declare exports inline (`export function`/`export var`).
+/// files share one global scope. Rejected forms:
+/// - `export {}` / `export default` — no module graph exists;
+/// - side-effect `import "..."` — every `scripts/*.ts` file is already
+///   concatenated, so the import would be silently meaningless;
+/// - default/namespace imports (`import x from`, `import * as ns`) —
+///   stripping them leaves unbound identifiers at runtime. Named
+///   imports (`import { a } from`) are allowed: the exported function
+///   becomes a global in the shared scope.
 fn strip_module_syntax(js: &str, file: &Path) -> Result<String, String> {
     let mut out = String::with_capacity(js.len());
     for line in js.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("import ") || trimmed.starts_with("import{") {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("export ") {
-            if rest.starts_with('{') || rest.starts_with("default") {
+        // `import`/`export` keyword followed by a statement boundary —
+        // avoids matching identifiers like `import_x` or `exporter`.
+        let is_import = trimmed.starts_with("import")
+            && trimmed[6..]
+                .starts_with(|c: char| c.is_whitespace() || matches!(c, '{' | '"' | '\'' | '*'));
+        if is_import {
+            let spec = trimmed[6..].trim_start();
+            let allowed = spec.starts_with('{') || spec.starts_with("type ");
+            if !allowed {
                 return Err(format!(
-                    "{}: `export {{}}`/`export default` unsupported — declare `export function`/`export var` inline",
-                    file.display()
+                    "{}: unsupported import form `{}` — named imports and \
+                     `import type` only; files share one global scope",
+                    file.display(),
+                    trimmed
                 ));
             }
-            out.push_str(&line.replacen("export ", "", 1));
+            continue;
+        }
+        let is_export = trimmed.starts_with("export")
+            && trimmed[6..].starts_with(|c: char| c.is_whitespace() || matches!(c, '{' | '*'));
+        if is_export {
+            let rest = trimmed[6..].trim_start();
+            let head = rest.split_whitespace().next().unwrap_or("");
+            if !matches!(head, "function" | "var" | "let" | "const") {
+                return Err(format!(
+                    "{}: unsupported export form `{}` — only inline \
+                     `export function`/`export var` are supported",
+                    file.display(),
+                    trimmed
+                ));
+            }
+            // Drop the `export` keyword plus its trailing whitespace,
+            // preserving the line's indentation.
+            let indent = &line[..line.len() - trimmed.len()];
+            out.push_str(indent);
+            out.push_str(rest);
             out.push('\n');
             continue;
         }
@@ -174,6 +209,263 @@ fn strip_module_syntax(js: &str, file: &Path) -> Result<String, String> {
         out.push('\n');
     }
     Ok(out)
+}
+
+/// ExtendScript is ES3. esbuild `--target=es5` output is checked against
+/// the constructs AE's engine cannot parse or lacks at runtime; any hit
+/// fails the build with the offending file instead of producing a
+/// bundle that dies inside AE.
+fn lint_es3(js: &str, file: &Path) -> Result<(), String> {
+    // Check code only: string literals and comments are blanked so
+    // messages like `"use const here"` do not false-positive.
+    let code = code_only(js);
+    // Substring-level syntax that cannot appear in ES3 output.
+    for pat in ["=>", "`", "?.", "??", "...", "function*"] {
+        if code.contains(pat) {
+            return Err(format!(
+                "{}: `{pat}` is not ES3 — rewrite in ES5 style (`var`, `function`)",
+                file.display()
+            ));
+        }
+    }
+    // Word-level bans: ES5+/ES6 globals missing from ExtendScript.
+    // `JSON` is exempt (the bundle polyfills it).
+    const BANNED: &[&str] = &[
+        "const",
+        "let",
+        "class",
+        "async",
+        "await",
+        "yield",
+        "static",
+        "Object.defineProperty",
+        "Object.defineProperties",
+        "Object.assign",
+        "Object.create",
+        "Object.freeze",
+        "Object.seal",
+        "Object.preventExtensions",
+        "Object.keys",
+        "Object.values",
+        "Object.entries",
+        "Object.getOwnPropertyNames",
+        "Object.getOwnPropertyDescriptor",
+        "Object.getOwnPropertyDescriptors",
+        "Object.getPrototypeOf",
+        "Object.setPrototypeOf",
+        "Object.is",
+        "Object.isFrozen",
+        "Object.isSealed",
+        "Object.isExtensible",
+        "Array.isArray",
+        "Array.from",
+        "Array.of",
+        "Array.prototype.find",
+        "Date.now",
+        "String.fromCodePoint",
+        "String.prototype.codePointAt",
+        "Number.isInteger",
+        "Number.isNaN",
+        "Number.isFinite",
+        "Number.parseInt",
+    ];
+    for word in BANNED {
+        if contains_word(&code, word) {
+            return Err(format!(
+                "{}: `{word}` is not available in ExtendScript (ES3) — \
+                 rewrite without it or add an explicit polyfill",
+                file.display()
+            ));
+        }
+    }
+    // Method-call bans on Array/String prototypes (ES5+). `.indexOf(` is
+    // ES3 on strings and `.includes(` covers the ES2015+ case, so string
+    // search stays expressible.
+    for pat in [
+        ".forEach(",
+        ".map(",
+        ".filter(",
+        ".reduce(",
+        ".reduceRight(",
+        ".every(",
+        ".some(",
+        ".find(",
+        ".findIndex(",
+        ".trim(",
+        ".trimLeft(",
+        ".trimRight(",
+        ".bind(",
+        ".includes(",
+        ".startsWith(",
+        ".endsWith(",
+        ".repeat(",
+        ".padStart(",
+        ".padEnd(",
+        ".fill(",
+        ".copyWithin(",
+        ".keys(",
+        ".values(",
+        ".entries(",
+    ] {
+        if code.contains(pat) {
+            return Err(format!(
+                "{}: `{}` is an ES5+ prototype method missing from \
+                 ExtendScript — rewrite as an ES3 loop",
+                file.display(),
+                pat.trim_end_matches('(')
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Blank out string literals and comments, preserving length and
+/// newlines so offsets stay meaningful. Regex literals are not
+/// distinguished from division — an accepted edge case.
+fn code_only(js: &str) -> String {
+    let b = js.as_bytes();
+    let mut out = js.to_string().into_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'/' if i + 1 < b.len() && b[i + 1] == b'/' => {
+                while i < b.len() && b[i] != b'\n' {
+                    out[i] = b' ';
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < b.len() && b[i + 1] == b'*' => {
+                out[i] = b' ';
+                out[i + 1] = b' ';
+                i += 2;
+                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                    if b[i] != b'\n' {
+                        out[i] = b' ';
+                    }
+                    i += 1;
+                }
+                if i + 1 < b.len() {
+                    out[i] = b' ';
+                    out[i + 1] = b' ';
+                    i += 2;
+                }
+            }
+            b'\'' | b'"' => {
+                let quote = b[i];
+                out[i] = b' ';
+                i += 1;
+                while i < b.len() && b[i] != quote {
+                    if b[i] == b'\\' && i + 1 < b.len() {
+                        out[i] = b' ';
+                        if b[i + 1] != b'\n' {
+                            out[i + 1] = b' ';
+                        }
+                        i += 2;
+                    } else {
+                        if b[i] != b'\n' {
+                            out[i] = b' ';
+                        }
+                        i += 1;
+                    }
+                }
+                if i < b.len() {
+                    out[i] = b' ';
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Whole-word search: `word` must not be adjacent to identifier chars.
+fn contains_word(haystack: &str, word: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let w = word.as_bytes();
+    if w.is_empty() || bytes.len() < w.len() {
+        return false;
+    }
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    for i in 0..=bytes.len() - w.len() {
+        if &bytes[i..i + w.len()] == w {
+            let before = i == 0 || !ident(bytes[i - 1]);
+            let after = i + w.len() == bytes.len() || !ident(bytes[i + w.len()]);
+            if before && after {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Structured type descriptor emitted by `analyzer.js`. `kind` selects
+/// which fields are populated; unknown kinds are rejected at codegen.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TypeKind {
+    String,
+    Number,
+    Boolean,
+    Void,
+    Null,
+    Any,
+    Array,
+    Nullable,
+    Object,
+    Dict,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct TypeDesc {
+    kind: TypeKind,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    of: Option<Box<TypeDesc>>,
+    #[serde(default)]
+    fields: Vec<FieldDesc>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct FieldDesc {
+    name: String,
+    #[serde(rename = "type")]
+    ty: TypeDesc,
+    #[serde(default)]
+    optional: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RawSignature {
+    name: String,
+    params: Vec<RawParam>,
+    returns: TypeDesc,
+}
+
+#[derive(serde::Deserialize)]
+struct RawParam {
+    name: String,
+    #[serde(rename = "type")]
+    ty: TypeDesc,
+}
+
+struct Signature {
+    name: String,
+    params: Vec<(String, TypeDesc)>,
+    returns: TypeDesc,
+}
+
+impl From<RawSignature> for Signature {
+    fn from(r: RawSignature) -> Self {
+        Signature {
+            name: r.name,
+            params: r.params.into_iter().map(|p| (p.name, p.ty)).collect(),
+            returns: r.returns,
+        }
+    }
 }
 
 /// Extract exported signatures via the TS compiler API.
@@ -203,41 +495,11 @@ fn analyze(project_dir: &Path, files: &[PathBuf]) -> Result<Vec<Signature>, Stri
     Ok(raw.into_iter().map(Signature::from).collect())
 }
 
-#[derive(serde::Deserialize)]
-struct RawSignature {
-    name: String,
-    params: Vec<RawParam>,
-    returns: String,
-}
-
-#[derive(serde::Deserialize)]
-struct RawParam {
-    name: String,
-    #[serde(rename = "type")]
-    ty: String,
-}
-
-struct Signature {
-    name: String,
-    params: Vec<(String, String)>,
-    returns: String,
-}
-
-impl From<RawSignature> for Signature {
-    fn from(r: RawSignature) -> Self {
-        Signature {
-            name: r.name,
-            params: r.params.into_iter().map(|p| (p.name, p.ty)).collect(),
-            returns: r.returns,
-        }
-    }
-}
-
 fn snake(name: &str) -> String {
     let mut out = String::new();
     for (i, c) in name.chars().enumerate() {
         if c.is_uppercase() {
-            if i > 0 {
+            if i > 0 && !out.ends_with('_') {
                 out.push('_');
             }
             out.push(c.to_ascii_lowercase());
@@ -252,7 +514,7 @@ fn pascal(name: &str) -> String {
     let mut out = String::new();
     let mut upper = true;
     for c in name.chars() {
-        if c == '_' || c == '-' {
+        if c == '_' || c == '-' || c == ' ' {
             upper = true;
         } else if upper {
             out.extend(c.to_uppercase());
@@ -264,85 +526,80 @@ fn pascal(name: &str) -> String {
     out
 }
 
-/// Map a TypeScript type string to a Rust type expression.
-/// Inline object types become generated serde structs; anything
-/// unrecognized degrades to `serde_json::Value` (documented v0.1.0 limit).
-fn rust_type(ts: &str, structs: &mut Vec<(String, String)>) -> String {
-    let t = ts.trim();
-    if let Some(inner) = strip_nullable(t) {
-        return format!("Option<{}>", rust_type(inner, structs));
-    }
-    match t {
-        "string" => "String".into(),
-        "number" => "f64".into(),
-        "boolean" => "bool".into(),
-        "void" | "undefined" | "null" => "()".into(),
-        "any" => "serde_json::Value".into(),
-        _ => {
-            if let Some(inner) = t.strip_suffix("[]") {
-                return format!("Vec<{}>", rust_type(inner.trim(), structs));
-            }
-            if t.starts_with('{') {
-                return inline_struct(t, structs);
-            }
-            "serde_json::Value".into()
-        }
-    }
+/// Rust keywords that need a raw identifier when used as a field/param.
+fn is_rust_keyword(s: &str) -> bool {
+    matches!(
+        s,
+        "as" | "break"
+            | "const"
+            | "continue"
+            | "crate"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "self"
+            | "Self"
+            | "static"
+            | "struct"
+            | "super"
+            | "trait"
+            | "true"
+            | "type"
+            | "unsafe"
+            | "use"
+            | "where"
+            | "while"
+            | "async"
+            | "await"
+            | "dyn"
+            | "abstract"
+            | "become"
+            | "box"
+            | "do"
+            | "final"
+            | "macro"
+            | "override"
+            | "priv"
+            | "typeof"
+            | "unsized"
+            | "virtual"
+            | "yield"
+            | "try"
+    )
 }
 
-fn strip_nullable(t: &str) -> Option<&str> {
-    if t.contains('{') {
-        return None;
+/// Valid Rust identifier, keyword-safe. `self`/`Self`/`super`/`crate`/
+/// `true`/`false` cannot be raw identifiers, so they get a `_` suffix;
+/// other keywords get the `r#` prefix (applied by caller context — the
+/// serde rename keeps the JSON key intact).
+fn rust_ident(name: &str) -> String {
+    let s = snake(name);
+    if matches!(
+        s.as_str(),
+        "self" | "Self" | "super" | "crate" | "true" | "false"
+    ) {
+        return format!("{s}_");
     }
-    let mut inner = None;
-    let mut saw_null = false;
-    for part in t.split('|') {
-        let p = part.trim();
-        if p == "null" || p == "undefined" {
-            saw_null = true;
-            continue;
-        }
-        if inner.replace(p).is_some() {
-            return None;
-        }
-    }
-    if saw_null {
-        inner
+    if is_rust_keyword(&s) {
+        format!("r#{s}")
     } else {
-        None
+        s
     }
-}
-
-/// Parse `{ a: string; b: number | null }` into a serde struct.
-fn inline_struct(t: &str, structs: &mut Vec<(String, String)>) -> String {
-    let inner = t.trim().trim_start_matches('{').trim_end_matches('}');
-    let mut fields = String::new();
-    let mut names = Vec::new();
-    // Fields are separated by `;` or `,` at top level (no nested braces
-    // supported in v0.1.0 — nested objects degrade field-wise to Value).
-    for part in inner.split([';', ',']) {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        let Some((name, ty)) = part.split_once(':') else {
-            continue;
-        };
-        let fname = name.trim().trim_matches('"');
-        let rust = rust_type(ty, structs);
-        let serde_name = if is_ident(fname) {
-            String::new()
-        } else {
-            format!("#[serde(rename = \"{fname}\")]\n    ")
-        };
-        fields.push_str(&format!("    {serde_name}pub {}: {rust},\n", snake(fname)));
-        names.push(pascal(fname));
-    }
-    let struct_name = format!("Ts{}", names.join(""));
-    if !structs.iter().any(|(n, _)| n == &struct_name) {
-        structs.push((struct_name.clone(), fields));
-    }
-    struct_name
 }
 
 fn is_ident(s: &str) -> bool {
@@ -352,67 +609,161 @@ fn is_ident(s: &str) -> bool {
             .all(|(i, c)| c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit()))
 }
 
+/// Sanitize a TS type name into a Rust struct identifier.
+fn struct_ident(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut out = format!("Ts{}", pascal(&cleaned));
+    if out.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        out.insert_str(0, "Ts");
+    }
+    out
+}
+
+/// One generated serde struct awaiting emission.
+#[derive(Debug, PartialEq)]
+struct StructDef {
+    name: String,
+    /// (rust field ident, rust type, serde rename source or None, optional)
+    fields: Vec<(String, String, Option<String>, bool)>,
+}
+
+/// Stateful codegen context: collects struct definitions in first-seen
+/// order and rejects name collisions with different shapes.
+#[derive(Default)]
+struct Gen {
+    structs: Vec<StructDef>,
+}
+
+impl Gen {
+    fn register(&mut self, def: StructDef) -> Result<(), String> {
+        if let Some(existing) = self.structs.iter().find(|s| s.name == def.name) {
+            if *existing != def {
+                return Err(format!(
+                    "type name collision: `{}` maps to two different shapes",
+                    def.name
+                ));
+            }
+            return Ok(());
+        }
+        self.structs.push(def);
+        Ok(())
+    }
+}
+
+fn of(desc: &TypeDesc) -> Result<&TypeDesc, String> {
+    desc.of
+        .as_deref()
+        .ok_or_else(|| format!("type descriptor {:?} missing `of`", desc.kind))
+}
+
+/// Map a structured type descriptor to a Rust type expression,
+/// registering any object shapes as serde structs.
+///
+/// `ctx` names anonymous objects deterministically
+/// (e.g. `newCompopts`, `newComp()`).
+fn rust_type(desc: &TypeDesc, ctx: &str, gen: &mut Gen) -> Result<String, String> {
+    match desc.kind {
+        TypeKind::String => Ok("String".into()),
+        TypeKind::Number => Ok("f64".into()),
+        TypeKind::Boolean => Ok("bool".into()),
+        TypeKind::Void => Ok("()".into()),
+        TypeKind::Null | TypeKind::Any => Ok("serde_json::Value".into()),
+        TypeKind::Nullable => Ok(format!("Option<{}>", rust_type(of(desc)?, ctx, gen)?)),
+        TypeKind::Array => Ok(format!("Vec<{}>", rust_type(of(desc)?, ctx, gen)?)),
+        TypeKind::Dict => Ok(format!(
+            "std::collections::HashMap<String, {}>",
+            rust_type(of(desc)?, ctx, gen)?
+        )),
+        TypeKind::Object => {
+            let name = match &desc.name {
+                Some(n) if is_ident(n) => struct_ident(n),
+                _ => struct_ident(ctx),
+            };
+            // Build fields first so nested types register before we do.
+            let mut fields = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for f in &desc.fields {
+                let rust_field = rust_ident(&f.name);
+                let bare = rust_field.trim_start_matches("r#").to_string();
+                if !seen.insert(bare.clone()) {
+                    return Err(format!("field name collision in `{name}`: `{}`", f.name));
+                }
+                let rust_ty = rust_type(&f.ty, &format!("{ctx}.{}", f.name), gen)?;
+                // serde rename whenever the Rust field name differs from
+                // the JSON key (camelCase -> snake_case, keywords, etc.).
+                let rename = if bare != f.name {
+                    Some(f.name.clone())
+                } else {
+                    None
+                };
+                fields.push((rust_field, rust_ty, rename, f.optional));
+            }
+            gen.register(StructDef {
+                name: name.clone(),
+                fields,
+            })?;
+            Ok(name)
+        }
+        TypeKind::Unknown => Err(format!("unsupported type kind in {ctx}")),
+    }
+}
+
 /// Emit `src/generated/scripts.rs` with one typed function per export.
-fn generate_rust(
-    project_dir: &Path,
-    signatures: &[Signature],
-    bundle_path: &Path,
-) -> Result<(), String> {
-    let bundle_rel = bundle_path
-        .strip_prefix(project_dir)
-        .unwrap_or(bundle_path)
-        .to_string_lossy()
-        .replace('\\', "/");
-    let mut structs = Vec::new();
+/// All serialization and decode failures surface as `ScriptError`;
+/// nothing degrades silently to `null`.
+fn generate_rust(project_dir: &Path, signatures: &[Signature]) -> Result<(), String> {
+    let mut gen = Gen::default();
     let mut fns = String::new();
     for sig in signatures {
-        let rust_name = snake(&sig.name);
-        let ret = rust_type(&sig.returns, &mut structs);
+        let rust_name = rust_ident(&sig.name);
+        let fname = &sig.name;
+        let ret = rust_type(&sig.returns, &format!("{fname}()"), &mut gen)?;
         let mut params = String::new();
         let mut arg_names = Vec::new();
+        let mut seen_params = std::collections::HashSet::new();
         for (i, (pname, pty)) in sig.params.iter().enumerate() {
-            let rust = rust_type(pty, &mut structs);
+            let rust = rust_type(pty, &format!("{fname}({pname})"), &mut gen)?;
             let arg = if is_ident(pname) {
-                snake(pname)
+                rust_ident(pname)
             } else {
                 format!("arg{i}")
             };
+            let bare = arg.trim_start_matches("r#").to_string();
+            if !seen_params.insert(bare) {
+                return Err(format!("parameter name collision in `{fname}`"));
+            }
             params.push_str(&format!(",\n    {arg}: {rust}"));
             arg_names.push(arg);
         }
-        let args_json = if arg_names.is_empty() {
-            "[]".to_string()
-        } else {
-            format!(
-                "[{}]",
-                arg_names
-                    .iter()
-                    .map(|a| format!(
-                        "serde_json::to_value({a}).unwrap_or(serde_json::Value::Null)"
-                    ))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        };
+        let args_elems = arg_names
+            .iter()
+            .map(|a| {
+                format!(
+                    "serde_json::to_value({a}).map_err(|e| err(format!(\"encode `{fname}` argument: {{e}}\")))?"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
         fns.push_str(&format!(
-            "/// `{ts_name}` — generated from scripts entry.\n\
+            "/// `{fname}` — generated from scripts entry.\n\
              pub fn {rust_name}(ctx: &ScriptContext{params}) -> std::result::Result<{ret}, ScriptError> {{\n\
-             \x20   let args = serde_json::json!({args_json});\n\
-             \x20   let script = call_script({name:?}, &args);\n\
+             \x20   let args = serde_json::Value::Array(vec![{args_elems}]);\n\
+             \x20   let script = call_script({fname:?}, &args);\n\
              \x20   let out = aepic_core::script::execute_script(ctx.ae(), &script)?;\n\
-             \x20   let value: serde_json::Value = out\n\
-             \x20       .as_deref()\n\
-             \x20       .and_then(|s| serde_json::from_str(s).ok())\n\
-             \x20       .unwrap_or(serde_json::Value::Null);\n\
-             \x20   serde_json::from_value(value).map_err(|e| ScriptError {{\n\
-             \x20       aegp_code: 0,\n\
-             \x20       script_error: None,\n\
-             \x20       message: format!(\"decode `{ts_name}` result: {{e}}\"),\n\
-             \x20   }})\n\
+             \x20   let text = out.ok_or_else(|| err(\"`{fname}` returned no result\".into()))?;\n\
+             \x20   let value: serde_json::Value = serde_json::from_str(&text)\n\
+             \x20       .map_err(|e| err(format!(\"decode `{fname}` result JSON: {{e}}\")))?;\n\
+             \x20   serde_json::from_value(value).map_err(|e| err(format!(\"decode `{fname}` result: {{e}}\")))\n\
              }}\n\n",
-            ts_name = sig.name,
-            name = sig.name,
-            rust_name = rust_name,
         ));
     }
 
@@ -422,26 +773,315 @@ fn generate_rust(
          use aepic_core::script::{ScriptContext, ScriptError};\n\n\
          /// Embedded ES3 bundle produced by aepic-build.\n\
          const BUNDLE: &str = include_str!(\"scripts.bundle.js\");\n\n\
+         fn err(message: String) -> ScriptError {\n\
+         \x20   ScriptError { aegp_code: 0, script_error: None, message }\n\
+         }\n\n\
          /// Wraps an exported function call into a self-contained script:\n\
          /// evaluates the bundle, invokes `name` with JSON args, and\n\
          /// returns the JSON-serialized result.\n\
          fn call_script(name: &str, args: &serde_json::Value) -> String {\n\
-         \x20   let args_json = serde_json::to_string(args).unwrap_or_else(|_| \"[]\".into());\n\
+         \x20   // U+2028/U+2029 are valid JSON but illegal in ES3 string\n\
+         \x20   // literals; escape them or the generated script breaks.\n\
+         \x20   let args_json = serde_json::to_string(args)\n\
+         \x20       .unwrap_or_else(|_| \"[]\".into())\n\
+         \x20       .replace('\\u{2028}', \"\\\\u2028\")\n\
+         \x20       .replace('\\u{2029}', \"\\\\u2029\");\n\
          \x20   format!(\n\
          \x20       \"{}\\n;(function(){{var r=__aepic[String({:?})].apply(null,{});return JSON.stringify(r===undefined?null:r);}})()\",\n\
          \x20       BUNDLE, name, args_json\n\
          \x20   )\n\
          }\n\n",
     );
-    for (name, fields) in &structs {
+    for s in &gen.structs {
         out.push_str(&format!(
-            "#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]\n\
-             pub struct {name} {{\n{fields}}}\n\n"
+            "#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]\npub struct {} {{\n",
+            s.name
         ));
+        for (field, ty, rename, optional) in &s.fields {
+            if *optional {
+                out.push_str("    #[serde(default)]\n");
+            }
+            if let Some(orig) = rename {
+                out.push_str(&format!("    #[serde(rename = \"{orig}\")]\n"));
+            }
+            out.push_str(&format!("    pub {field}: {ty},\n"));
+        }
+        out.push_str("}\n\n");
     }
     out.push_str(&fns);
     let dest = project_dir.join("src/generated/scripts.rs");
     std::fs::write(&dest, out).map_err(|e| format!("write {}: {e}", dest.display()))?;
-    let _ = bundle_rel;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn desc(json: &str) -> TypeDesc {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn scalar_kinds_map() {
+        let mut gen = Gen::default();
+        assert_eq!(
+            rust_type(&desc(r#"{"kind":"string"}"#), "x", &mut gen).unwrap(),
+            "String"
+        );
+        assert_eq!(
+            rust_type(&desc(r#"{"kind":"number"}"#), "x", &mut gen).unwrap(),
+            "f64"
+        );
+        assert_eq!(
+            rust_type(&desc(r#"{"kind":"boolean"}"#), "x", &mut gen).unwrap(),
+            "bool"
+        );
+        assert_eq!(
+            rust_type(&desc(r#"{"kind":"void"}"#), "x", &mut gen).unwrap(),
+            "()"
+        );
+        assert_eq!(
+            rust_type(&desc(r#"{"kind":"any"}"#), "x", &mut gen).unwrap(),
+            "serde_json::Value"
+        );
+    }
+
+    #[test]
+    fn nullable_and_collections() {
+        let mut gen = Gen::default();
+        assert_eq!(
+            rust_type(
+                &desc(r#"{"kind":"nullable","of":{"kind":"string"}}"#),
+                "x",
+                &mut gen
+            )
+            .unwrap(),
+            "Option<String>"
+        );
+        assert_eq!(
+            rust_type(
+                &desc(r#"{"kind":"array","of":{"kind":"number"}}"#),
+                "x",
+                &mut gen
+            )
+            .unwrap(),
+            "Vec<f64>"
+        );
+        assert_eq!(
+            rust_type(
+                &desc(r#"{"kind":"dict","of":{"kind":"boolean"}}"#),
+                "x",
+                &mut gen
+            )
+            .unwrap(),
+            "std::collections::HashMap<String, bool>"
+        );
+    }
+
+    #[test]
+    fn object_generates_named_struct_with_rename() {
+        let mut gen = Gen::default();
+        let ty = rust_type(
+            &desc(r#"{"kind":"object","name":"LayerInfo","fields":[
+                {"name":"layerName","type":{"kind":"string"},"optional":false},
+                {"name":"inPoint","type":{"kind":"nullable","of":{"kind":"number"}},"optional":true},
+                {"name":"type","type":{"kind":"string"},"optional":false}
+            ]}"#),
+            "fn()",
+            &mut gen,
+        )
+        .unwrap();
+        assert_eq!(ty, "TsLayerInfo");
+        let s = &gen.structs[0];
+        assert_eq!(s.name, "TsLayerInfo");
+        // `r#type` serializes as "type" — serde strips the raw prefix,
+        // so no rename is needed; camelCase fields do get one.
+        let type_field = s.fields.iter().find(|(f, _, _, _)| f == "r#type").unwrap();
+        assert_eq!(type_field.2, None);
+        assert!(s
+            .fields
+            .iter()
+            .any(|(f, _, r, _)| f == "layer_name" && r.as_deref() == Some("layerName")));
+        assert!(s
+            .fields
+            .iter()
+            .any(|(f, t, _, _)| f == "in_point" && t == "Option<f64>"));
+    }
+
+    #[test]
+    fn anonymous_object_uses_context_name() {
+        let mut gen = Gen::default();
+        let ty = rust_type(
+            &desc(r#"{"kind":"object","name":null,"fields":[{"name":"items","type":{"kind":"number"},"optional":false}]}"#),
+            "aeCounts()",
+            &mut gen,
+        )
+        .unwrap();
+        assert_eq!(ty, "TsAeCounts");
+    }
+
+    #[test]
+    fn name_collision_with_different_shape_fails() {
+        let mut gen = Gen::default();
+        rust_type(
+            &desc(r#"{"kind":"object","name":"Foo","fields":[{"name":"a","type":{"kind":"string"},"optional":false}]}"#),
+            "f()",
+            &mut gen,
+        )
+        .unwrap();
+        let err = rust_type(
+            &desc(r#"{"kind":"object","name":"Foo","fields":[{"name":"b","type":{"kind":"number"},"optional":false}]}"#),
+            "g()",
+            &mut gen,
+        )
+        .unwrap_err();
+        assert!(err.contains("collision"));
+    }
+
+    #[test]
+    fn identical_shape_dedupes() {
+        let mut gen = Gen::default();
+        let a = desc(
+            r#"{"kind":"object","name":"Foo","fields":[{"name":"a","type":{"kind":"string"},"optional":false}]}"#,
+        );
+        rust_type(&a, "f()", &mut gen).unwrap();
+        rust_type(&a, "g()", &mut gen).unwrap();
+        assert_eq!(gen.structs.len(), 1);
+    }
+
+    #[test]
+    fn field_collision_after_snake_case_fails() {
+        let mut gen = Gen::default();
+        let err = rust_type(
+            &desc(
+                r#"{"kind":"object","name":null,"fields":[
+                {"name":"fooBar","type":{"kind":"string"},"optional":false},
+                {"name":"foo_bar","type":{"kind":"string"},"optional":false}
+            ]}"#,
+            ),
+            "f()",
+            &mut gen,
+        )
+        .unwrap_err();
+        assert!(err.contains("collision"));
+    }
+
+    #[test]
+    fn optional_flag_is_captured() {
+        let mut gen = Gen::default();
+        rust_type(
+            &desc(
+                r#"{"kind":"object","name":"Opt","fields":[
+                {"name":"maybe","type":{"kind":"string"},"optional":true},
+                {"name":"req","type":{"kind":"string"},"optional":false}
+            ]}"#,
+            ),
+            "f()",
+            &mut gen,
+        )
+        .unwrap();
+        let s = &gen.structs[0];
+        assert!(s.fields.iter().any(|(f, _, _, o)| f == "maybe" && *o));
+        assert!(s.fields.iter().any(|(f, _, _, o)| f == "req" && !*o));
+    }
+
+    #[test]
+    fn rust_ident_keyword_fallbacks() {
+        // `self`/`crate`/`true` etc. cannot be raw identifiers.
+        assert_eq!(rust_ident("self"), "self_");
+        assert_eq!(rust_ident("crate"), "crate_");
+        assert_eq!(rust_ident("type"), "r#type");
+        assert_eq!(rust_ident("fooBar"), "foo_bar");
+    }
+
+    #[test]
+    fn unknown_kind_fails() {
+        let mut gen = Gen::default();
+        assert!(rust_type(&desc(r#"{"kind":"mystery"}"#), "x", &mut gen).is_err());
+    }
+
+    #[test]
+    fn nested_object_and_array() {
+        let mut gen = Gen::default();
+        let ty = rust_type(
+            &desc(r#"{"kind":"array","of":{"kind":"object","name":"Pt","fields":[{"name":"x","type":{"kind":"number"},"optional":false}]}}"#),
+            "f()",
+            &mut gen,
+        )
+        .unwrap();
+        assert_eq!(ty, "Vec<TsPt>");
+        assert_eq!(gen.structs.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod lint_tests {
+    use super::*;
+
+    #[test]
+    fn es3_clean_code_passes() {
+        let js = "var x = 1;\nfunction f(a) { return a + 1; }\n// const let class\nvar s = \"forEach map => `?.`\";\n";
+        assert!(lint_es3(js, Path::new("t.js")).is_ok());
+    }
+
+    #[test]
+    fn rejects_arrow_and_const() {
+        assert!(lint_es3("var f = (a) => a;", Path::new("t.js")).is_err());
+        assert!(lint_es3("const x = 1;", Path::new("t.js")).is_err());
+        assert!(lint_es3("let x = 1;", Path::new("t.js")).is_err());
+    }
+
+    #[test]
+    fn rejects_es5_methods() {
+        assert!(lint_es3("arr.forEach(f);", Path::new("t.js")).is_err());
+        assert!(lint_es3("Object.keys(o);", Path::new("t.js")).is_err());
+        assert!(lint_es3("s.trim();", Path::new("t.js")).is_err());
+        // String.indexOf is ES3 — must not be flagged.
+        assert!(lint_es3("s.indexOf('x');", Path::new("t.js")).is_ok());
+    }
+
+    #[test]
+    fn strings_and_comments_do_not_false_positive() {
+        let js = "// use .map( and const here\nvar s = \".forEach( Object.keys\";\n/* let */ var t = '=>';\n";
+        assert!(lint_es3(js, Path::new("t.js")).is_ok());
+    }
+
+    #[test]
+    fn export_forms() {
+        // Inline value exports lose the keyword and keep the body.
+        let ok = strip_module_syntax(
+            "export function f() {}\nexport var x = 1;\n",
+            Path::new("t.js"),
+        )
+        .unwrap();
+        assert!(ok.contains("function f() {}"));
+        assert!(ok.contains("var x = 1;"));
+        assert!(!ok.contains("export"));
+        // Re-export / default / namespace forms fail loudly instead of
+        // producing a corrupt bundle.
+        for bad in [
+            "export * from './x';",
+            "export { a, b };",
+            "export default function f() {}",
+            "export enum E { A }",
+        ] {
+            assert!(
+                strip_module_syntax(bad, Path::new("t.js")).is_err(),
+                "{bad}"
+            );
+        }
+        // Identifier prefixes must not be mistaken for keywords.
+        let ok = strip_module_syntax("var exporter = 1;\nvar import_x = 2;\n", Path::new("t.js"))
+            .unwrap();
+        assert!(ok.contains("exporter"));
+    }
+
+    #[test]
+    fn contains_word_boundaries() {
+        assert!(contains_word("const x", "const"));
+        assert!(!contains_word("constant", "const"));
+        assert!(!contains_word("myconst", "const"));
+        assert!(contains_word("x = Object.keys(y)", "Object.keys"));
+    }
 }

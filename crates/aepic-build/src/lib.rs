@@ -3,5 +3,6 @@
 
 pub mod bundle;
 pub mod pipl;
+pub mod plugin;
 pub mod project;
 pub mod scripts;

@@ -12,7 +12,7 @@ Target release: v0.1.0 (`release-0-1-0`)
 
 - US1: `aepic new <name>` が `aepic.toml`・`AGENTS.md`・`Cargo.toml`・`build.rs`・`src/`（lib/ui/actions/logic/generated）・`scripts/`・`tests/` を持つプロジェクトを生成し、セットアップ直後がビルド可能な初期状態になる。
 - US2: `aepic build --install` が TS 検証・ES3 変換・スタブ生成・PiPL 生成・`cargo build`・`.bundle` 組立・ad-hoc 署名・開発用プラグインディレクトリ（user-level MediaCore）への実コピー install までを 1 コマンドで行う（AE 2027 は symlinked bundle を無視するためコピー必須。ADR-0009）。
-- US3: `aepic test --unit` / `--e2e` が生成プロジェクトで動作し、導線 A/B/C のスモークが通る。
+- US3: `aepic test`（フラグなし = `--unit`、AE 非依存）/ `--e2e` が生成プロジェクトで動作し、導線 A/B/C のスモークが通る。
 - US4: テンプレート同梱の `AGENTS.md` が、編集可/不可ファイル・AEGP 優先と TS 逃がしの判断基準・検証手順（`test --unit` → `build --install` → `test --e2e`）を明記し、会話履歴なしの AI/開発者が実装を開始できる。
 
 ## `aepic.toml` 最小スキーマ（元設計書 §5.2 を正本として採用）
