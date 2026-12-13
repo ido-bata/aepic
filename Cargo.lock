@@ -147,6 +147,7 @@ version = "0.1.0"
 dependencies = [
  "aepic-build",
  "aepic-core",
+ "aepic-sys",
  "include_dir",
  "objc2-core-graphics",
  "toml",
