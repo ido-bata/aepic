@@ -65,10 +65,26 @@ impl ProjectConfig {
         })
     }
 
-    /// `target/<profile>/lib<crate>.dylib` — the cdylib cargo produces.
+    /// Directory cargo writes build artifacts into: `$CARGO_TARGET_DIR`
+    /// when set (relative paths resolve against the project dir, which is
+    /// the workspace root for scaffolded projects), else `target/`.
+    pub fn target_dir(&self) -> PathBuf {
+        match std::env::var_os("CARGO_TARGET_DIR") {
+            Some(dir) => {
+                let dir = PathBuf::from(dir);
+                if dir.is_absolute() {
+                    dir
+                } else {
+                    self.dir.join(dir)
+                }
+            }
+            None => self.dir.join("target"),
+        }
+    }
+
+    /// `<target>/<profile>/lib<crate>.dylib` — the cdylib cargo produces.
     pub fn cdylib_path(&self, profile: &str) -> PathBuf {
-        self.dir
-            .join("target")
+        self.target_dir()
             .join(profile)
             .join(format!("lib{}.dylib", self.crate_name.replace('-', "_")))
     }
