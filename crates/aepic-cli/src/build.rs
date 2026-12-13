@@ -31,7 +31,13 @@ pub fn run(args: &[String]) -> ExitCode {
             "--release" => release = true,
             "--plugins-dir" => {
                 i += 1;
-                plugins_dir = args.get(i).map(PathBuf::from);
+                match args.get(i) {
+                    Some(v) if !v.starts_with('-') => plugins_dir = Some(PathBuf::from(v)),
+                    _ => {
+                        eprintln!("error: --plugins-dir requires a directory path\n\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
             }
             "-h" | "--help" | "help" => {
                 print!("{USAGE}");
@@ -87,6 +93,22 @@ pub fn installed_exe_path(cfg: &ProjectConfig, plugins_dir: Option<PathBuf>) -> 
     )
 }
 
+/// Maps a semver `x.y.z` (any `-pre`/`+build` suffix ignored) onto the
+/// PiPL `vers` LongInt `major<<16 | minor<<8 | patch`. Components that
+/// cannot be represented fall back to the 1.0.0 default.
+fn pipl_version(version: &str) -> u32 {
+    let core = version.split(['-', '+']).next().unwrap_or("");
+    let mut parts = core.split('.').map(|p| p.parse::<u32>().ok());
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(Some(maj)), Some(Some(min)), Some(Some(pat)))
+            if maj <= 0xffff && min <= 0xff && pat <= 0xff =>
+        {
+            (maj << 16) | (min << 8) | pat
+        }
+        _ => PiplSpec::default().version,
+    }
+}
+
 /// Build + assemble + optionally install; returns the bundle path.
 /// Shared by `aepic build` and `aepic test --e2e`.
 pub fn execute(
@@ -136,6 +158,7 @@ pub fn execute(
     };
     let pipl_spec = PiplSpec {
         name: cfg.plugin_name.clone(),
+        version: pipl_version(&cfg.version),
         entry_point: "AEGPEntryPointFunc".to_string(),
         ..Default::default()
     };
@@ -171,4 +194,20 @@ pub fn execute(
         println!("installed {}", dest.display());
     }
     Ok(bundle_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pipl_version;
+
+    #[test]
+    fn pipl_version_encodes_semver() {
+        assert_eq!(pipl_version("0.1.0"), 0x0000_0100);
+        assert_eq!(pipl_version("1.2.3"), 0x0001_0203);
+        assert_eq!(pipl_version("2.0.0-rc.1"), 0x0002_0000);
+        assert_eq!(pipl_version("1.2.3+build"), 0x0001_0203);
+        // Unrepresentable components fall back to the 1.0.0 default.
+        assert_eq!(pipl_version("1.2.300"), 0x0001_0000);
+        assert_eq!(pipl_version("99999.0.0"), 0x0001_0000);
+    }
 }
