@@ -35,6 +35,8 @@ pub struct PluginState {
     commands: Vec<(AEGP_Command, &'static PanelCommand)>,
     /// Panel match name (Window-menu identity), kept alive for hook calls.
     match_name: CString,
+    /// `PanelSpec::on_idle`, invoked by `dispatch_idle_hook` each cycle.
+    on_idle: Option<fn()>,
 }
 
 impl PluginState {
@@ -110,6 +112,13 @@ pub struct PanelSpec {
     /// the AE main thread. Use it to start worker threads or register
     /// feature state; return `Err` to fail plugin load.
     pub init: Option<fn(&PluginContext<'_>) -> Result<()>>,
+    /// Extra work invoked on every AEGP idle cycle after the dispatch
+    /// queue drains. AEGP permits only one idle hook per plugin, so
+    /// features needing idle-time polling (e.g. the e2e file protocol)
+    /// attach here instead of registering a second `AEGP_IdleHook` —
+    /// a second registration fails AE's plugin verification and pops a
+    /// modal dialog during plugin scan.
+    pub on_idle: Option<fn()>,
 }
 
 /// Plugin entry point body. Called from aepic-panel's exported
@@ -191,6 +200,7 @@ unsafe fn entry_point_inner(
         command,
         commands,
         match_name,
+        on_idle: panel.on_idle,
     });
     let state_ptr = Box::into_raw(state);
     let global_refcon = state_ptr as AEGP_GlobalRefcon;
@@ -400,6 +410,9 @@ unsafe extern "C" fn dispatch_idle_hook(
         if !plugin_refconP.is_null() {
             let state = PluginState::from_global_refcon(plugin_refconP);
             state.dispatcher.drain();
+            if let Some(on_idle) = state.on_idle {
+                let _ = catch_unwind(AssertUnwindSafe(on_idle));
+            }
         }
     }));
     0
