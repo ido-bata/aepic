@@ -449,8 +449,11 @@ typedef struct
     AEGP_StreamVal2 val;
 } AEGP_StreamValue2;
 
-/* AEGP_CollectionSuite2 item model (AE_GeneralPlug.h). */
-typedef enum
+/* AEGP_CollectionSuite2 item model (AE_GeneralPlug.h). The SDK typedefs
+ * the item type to A_LegacyEnumType and declares the values as plain
+ * enumerators; mirror that so SDK and shim bindings agree. */
+typedef A_LegacyEnumType AEGP_CollectionItemType;
+enum
 {
     AEGP_CollectionItemType_NONE = 0,
     AEGP_CollectionItemType_LAYER,
@@ -462,7 +465,7 @@ typedef enum
     AEGP_CollectionItemType_STREAMREF,
     AEGP_CollectionItemType_END,
     AEGP_CollectionItemType_BEGIN = AEGP_CollectionItemType_LAYER
-} AEGP_CollectionItemType;
+};
 
 struct _AEGP_Effect;
 typedef struct _AEGP_Effect **AEGP_EffectRefH;
