@@ -11,8 +11,8 @@ name = "aepic"
 path = "src/main.rs"
 
 [dependencies]
-aepic-build = { path = "../aepic-build" }
-aepic-core = { path = "../aepic-core", features = ["e2e"] }
+aepic-build = { path = "../aepic-build", version = "0.1.0" }
+aepic-core = { path = "../aepic-core", version = "0.1.0", features = ["e2e"] }
 include_dir = "0.7"
 toml = "0.8"
 

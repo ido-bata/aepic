@@ -7,9 +7,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// `template/` at the repo root, embedded so `aepic new` works from any
-/// install location (`cargo install --git`, release tarball, checkout).
-static TEMPLATE: Dir = include_dir!("$CARGO_MANIFEST_DIR/../../template");
+/// `template/` inside this crate, embedded so `aepic new` works from any
+/// install location (crates.io, `cargo install --git`, checkout). It must
+/// live under the crate root or `cargo publish` would not package it.
+static TEMPLATE: Dir = include_dir!("$CARGO_MANIFEST_DIR/template");
 
 const USAGE: &str = "\
 Usage: aepic new <dir> [--name <Display Name>]

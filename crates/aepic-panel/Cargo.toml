@@ -27,8 +27,8 @@ e2e = [
 ]
 
 [dependencies]
-aepic-sys = { path = "../aepic-sys" }
-aepic-core = { path = "../aepic-core" }
+aepic-sys = { path = "../aepic-sys", version = "0.1.0" }
+aepic-core = { path = "../aepic-core", version = "0.1.0" }
 
 # Objective-C runtime crates only compile on Apple platforms; the whole
 # crate is cfg'd to macOS in src/lib.rs so SDK-independent Linux CI keeps
