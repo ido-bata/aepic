@@ -30,8 +30,8 @@ pub fn generate(project_dir: &Path, entry: &str) -> Result<(), String> {
     let files = script_files(&project_dir, &entry_path)?;
     let signatures = analyze(&project_dir, &files)?;
     let names: Vec<String> = signatures.iter().map(|s| s.name.clone()).collect();
-    let bundle_path = bundle(&project_dir, &files, &names)?;
-    generate_rust(&project_dir, &signatures, &bundle_path)
+    bundle(&project_dir, &files, &names)?;
+    generate_rust(&project_dir, &signatures)
 }
 
 /// All top-level `*.ts` files in the entry's directory, sorted. They are
@@ -166,8 +166,13 @@ fn strip_module_syntax(js: &str, file: &Path) -> Result<String, String> {
     let mut out = String::with_capacity(js.len());
     for line in js.lines() {
         let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("import ") {
-            let spec = rest.trim_start();
+        // `import`/`export` keyword followed by a statement boundary —
+        // avoids matching identifiers like `import_x` or `exporter`.
+        let is_import = trimmed.starts_with("import")
+            && trimmed[6..]
+                .starts_with(|c: char| c.is_whitespace() || matches!(c, '{' | '"' | '\'' | '*'));
+        if is_import {
+            let spec = trimmed[6..].trim_start();
             let allowed = spec.starts_with('{') || spec.starts_with("type ");
             if !allowed {
                 return Err(format!(
@@ -179,24 +184,25 @@ fn strip_module_syntax(js: &str, file: &Path) -> Result<String, String> {
             }
             continue;
         }
-        if trimmed.starts_with("import{")
-            || trimmed.starts_with("import\"")
-            || trimmed.starts_with("import'")
-        {
-            return Err(format!(
-                "{}: unsupported import form `{}`",
-                file.display(),
-                trimmed
-            ));
-        }
-        if let Some(rest) = trimmed.strip_prefix("export ") {
-            if rest.starts_with('{') || rest.starts_with("default") {
+        let is_export = trimmed.starts_with("export")
+            && trimmed[6..]
+                .starts_with(|c: char| c.is_whitespace() || matches!(c, '{' | '*'));
+        if is_export {
+            let rest = trimmed[6..].trim_start();
+            let head = rest.split_whitespace().next().unwrap_or("");
+            if !matches!(head, "function" | "var" | "let" | "const") {
                 return Err(format!(
-                    "{}: `export {{}}`/`export default` unsupported — declare `export function`/`export var` inline",
-                    file.display()
+                    "{}: unsupported export form `{}` — only inline \
+                     `export function`/`export var` are supported",
+                    file.display(),
+                    trimmed
                 ));
             }
-            out.push_str(&line.replacen("export ", "", 1));
+            // Drop the `export` keyword plus its trailing whitespace,
+            // preserving the line's indentation.
+            let indent = &line[..line.len() - trimmed.len()];
+            out.push_str(indent);
+            out.push_str(rest);
             out.push('\n');
             continue;
         }
@@ -429,6 +435,8 @@ struct FieldDesc {
     name: String,
     #[serde(rename = "type")]
     ty: TypeDesc,
+    #[serde(default)]
+    optional: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -576,9 +584,15 @@ fn is_rust_keyword(s: &str) -> bool {
     )
 }
 
-/// Valid Rust identifier, keyword-safe (`r#` prefix applied by caller).
+/// Valid Rust identifier, keyword-safe. `self`/`Self`/`super`/`crate`/
+/// `true`/`false` cannot be raw identifiers, so they get a `_` suffix;
+/// other keywords get the `r#` prefix (applied by caller context — the
+/// serde rename keeps the JSON key intact).
 fn rust_ident(name: &str) -> String {
     let s = snake(name);
+    if matches!(s.as_str(), "self" | "Self" | "super" | "crate" | "true" | "false") {
+        return format!("{s}_");
+    }
     if is_rust_keyword(&s) {
         format!("r#{s}")
     } else {
@@ -616,8 +630,8 @@ fn struct_ident(name: &str) -> String {
 #[derive(Debug, PartialEq)]
 struct StructDef {
     name: String,
-    /// (rust field ident, rust type, serde rename source or None)
-    fields: Vec<(String, String, Option<String>)>,
+    /// (rust field ident, rust type, serde rename source or None, optional)
+    fields: Vec<(String, String, Option<String>, bool)>,
 }
 
 /// Stateful codegen context: collects struct definitions in first-seen
@@ -689,7 +703,7 @@ fn rust_type(desc: &TypeDesc, ctx: &str, gen: &mut Gen) -> Result<String, String
                 } else {
                     None
                 };
-                fields.push((rust_field, rust_ty, rename));
+                fields.push((rust_field, rust_ty, rename, f.optional));
             }
             gen.register(StructDef {
                 name: name.clone(),
@@ -704,16 +718,7 @@ fn rust_type(desc: &TypeDesc, ctx: &str, gen: &mut Gen) -> Result<String, String
 /// Emit `src/generated/scripts.rs` with one typed function per export.
 /// All serialization and decode failures surface as `ScriptError`;
 /// nothing degrades silently to `null`.
-fn generate_rust(
-    project_dir: &Path,
-    signatures: &[Signature],
-    bundle_path: &Path,
-) -> Result<(), String> {
-    let bundle_rel = bundle_path
-        .strip_prefix(project_dir)
-        .unwrap_or(bundle_path)
-        .to_string_lossy()
-        .replace('\\', "/");
+fn generate_rust(project_dir: &Path, signatures: &[Signature]) -> Result<(), String> {
     let mut gen = Gen::default();
     let mut fns = String::new();
     for sig in signatures {
@@ -773,7 +778,12 @@ fn generate_rust(
          /// evaluates the bundle, invokes `name` with JSON args, and\n\
          /// returns the JSON-serialized result.\n\
          fn call_script(name: &str, args: &serde_json::Value) -> String {\n\
-         \x20   let args_json = serde_json::to_string(args).unwrap_or_else(|_| \"[]\".into());\n\
+         \x20   // U+2028/U+2029 are valid JSON but illegal in ES3 string\n\
+         \x20   // literals; escape them or the generated script breaks.\n\
+         \x20   let args_json = serde_json::to_string(args)\n\
+         \x20       .unwrap_or_else(|_| \"[]\".into())\n\
+         \x20       .replace('\\u{2028}', \"\\\\u2028\")\n\
+         \x20       .replace('\\u{2029}', \"\\\\u2029\");\n\
          \x20   format!(\n\
          \x20       \"{}\\n;(function(){{var r=__aepic[String({:?})].apply(null,{});return JSON.stringify(r===undefined?null:r);}})()\",\n\
          \x20       BUNDLE, name, args_json\n\
@@ -782,10 +792,13 @@ fn generate_rust(
     );
     for s in &gen.structs {
         out.push_str(&format!(
-            "#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]\npub struct {} {{\n",
+            "#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]\npub struct {} {{\n",
             s.name
         ));
-        for (field, ty, rename) in &s.fields {
+        for (field, ty, rename, optional) in &s.fields {
+            if *optional {
+                out.push_str("    #[serde(default)]\n");
+            }
             if let Some(orig) = rename {
                 out.push_str(&format!("    #[serde(rename = \"{orig}\")]\n"));
             }
@@ -796,7 +809,6 @@ fn generate_rust(
     out.push_str(&fns);
     let dest = project_dir.join("src/generated/scripts.rs");
     std::fs::write(&dest, out).map_err(|e| format!("write {}: {e}", dest.display()))?;
-    let _ = bundle_rel;
     Ok(())
 }
 
@@ -883,16 +895,16 @@ mod tests {
         assert_eq!(s.name, "TsLayerInfo");
         // `r#type` serializes as "type" — serde strips the raw prefix,
         // so no rename is needed; camelCase fields do get one.
-        let type_field = s.fields.iter().find(|(f, _, _)| f == "r#type").unwrap();
+        let type_field = s.fields.iter().find(|(f, _, _, _)| f == "r#type").unwrap();
         assert_eq!(type_field.2, None);
         assert!(s
             .fields
             .iter()
-            .any(|(f, _, r)| f == "layer_name" && r.as_deref() == Some("layerName")));
+            .any(|(f, _, r, _)| f == "layer_name" && r.as_deref() == Some("layerName")));
         assert!(s
             .fields
             .iter()
-            .any(|(f, t, _)| f == "in_point" && t == "Option<f64>"));
+            .any(|(f, t, _, _)| f == "in_point" && t == "Option<f64>"));
     }
 
     #[test]
@@ -954,6 +966,32 @@ mod tests {
     }
 
     #[test]
+    fn optional_flag_is_captured() {
+        let mut gen = Gen::default();
+        rust_type(
+            &desc(r#"{"kind":"object","name":"Opt","fields":[
+                {"name":"maybe","type":{"kind":"string"},"optional":true},
+                {"name":"req","type":{"kind":"string"},"optional":false}
+            ]}"#),
+            "f()",
+            &mut gen,
+        )
+        .unwrap();
+        let s = &gen.structs[0];
+        assert!(s.fields.iter().any(|(f, _, _, o)| f == "maybe" && *o));
+        assert!(s.fields.iter().any(|(f, _, _, o)| f == "req" && !*o));
+    }
+
+    #[test]
+    fn rust_ident_keyword_fallbacks() {
+        // `self`/`crate`/`true` etc. cannot be raw identifiers.
+        assert_eq!(rust_ident("self"), "self_");
+        assert_eq!(rust_ident("crate"), "crate_");
+        assert_eq!(rust_ident("type"), "r#type");
+        assert_eq!(rust_ident("fooBar"), "foo_bar");
+    }
+
+    #[test]
     fn unknown_kind_fails() {
         let mut gen = Gen::default();
         assert!(rust_type(&desc(r#"{"kind":"mystery"}"#), "x", &mut gen).is_err());
@@ -1003,6 +1041,30 @@ mod lint_tests {
     fn strings_and_comments_do_not_false_positive() {
         let js = "// use .map( and const here\nvar s = \".forEach( Object.keys\";\n/* let */ var t = '=>';\n";
         assert!(lint_es3(js, Path::new("t.js")).is_ok());
+    }
+
+    #[test]
+    fn export_forms() {
+        // Inline value exports lose the keyword and keep the body.
+        let ok = strip_module_syntax("export function f() {}\nexport var x = 1;\n", Path::new("t.js"))
+            .unwrap();
+        assert!(ok.contains("function f() {}"));
+        assert!(ok.contains("var x = 1;"));
+        assert!(!ok.contains("export"));
+        // Re-export / default / namespace forms fail loudly instead of
+        // producing a corrupt bundle.
+        for bad in [
+            "export * from './x';",
+            "export { a, b };",
+            "export default function f() {}",
+            "export enum E { A }",
+        ] {
+            assert!(strip_module_syntax(bad, Path::new("t.js")).is_err(), "{bad}");
+        }
+        // Identifier prefixes must not be mistaken for keywords.
+        let ok = strip_module_syntax("var exporter = 1;\nvar import_x = 2;\n", Path::new("t.js"))
+            .unwrap();
+        assert!(ok.contains("exporter"));
     }
 
     #[test]
