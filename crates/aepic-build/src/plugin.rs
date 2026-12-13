@@ -96,3 +96,63 @@ fn collect_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), St
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("aepic-fp-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("scripts/nested")).unwrap();
+        std::fs::write(
+            dir.join("aepic.toml"),
+            "[plugin]\nname = \"T\"\nmatch_name = \"AEpic_T\"\nidentifier = \"com.example.t\"\n\n[scripts]\nentry = \"scripts/ae.ts\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("scripts/ae.ts"), "export function ping() {}").unwrap();
+        std::fs::write(dir.join("scripts/nested/deep.ts"), "export var x = 1").unwrap();
+        dir
+    }
+
+    #[test]
+    fn fingerprint_is_deterministic_and_sensitive() {
+        let dir = fixture("det");
+        let a = inputs_fingerprint(&dir).unwrap();
+        assert_eq!(a, inputs_fingerprint(&dir).unwrap());
+        assert_eq!(a.len(), 16);
+
+        // Script content change → different fingerprint.
+        std::fs::write(dir.join("scripts/ae.ts"), "export function pong() {}").unwrap();
+        assert_ne!(a, inputs_fingerprint(&dir).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fingerprint_covers_nested_files_and_config() {
+        let dir = fixture("cov");
+        let a = inputs_fingerprint(&dir).unwrap();
+
+        // Nested script file is part of the input set.
+        std::fs::write(dir.join("scripts/nested/deep.ts"), "export var x = 2").unwrap();
+        assert_ne!(a, inputs_fingerprint(&dir).unwrap());
+
+        // aepic.toml change → different fingerprint.
+        std::fs::write(dir.join("scripts/nested/deep.ts"), "export var x = 1").unwrap();
+        let b = inputs_fingerprint(&dir).unwrap();
+        assert_eq!(a, b);
+        let toml = std::fs::read_to_string(dir.join("aepic.toml")).unwrap();
+        std::fs::write(dir.join("aepic.toml"), toml.replace("AEpic_T", "AEpic_U")).unwrap();
+        assert_ne!(b, inputs_fingerprint(&dir).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fingerprint_ignores_files_outside_scripts_dir() {
+        let dir = fixture("scope");
+        let a = inputs_fingerprint(&dir).unwrap();
+        std::fs::write(dir.join("README.md"), "unrelated").unwrap();
+        assert_eq!(a, inputs_fingerprint(&dir).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
