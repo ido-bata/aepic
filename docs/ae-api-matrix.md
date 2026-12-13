@@ -24,9 +24,11 @@ script bridge で代替）
 | AEGP_LayerSuite9 | 9 | レイヤー名・flag・時刻・プロパティ |
 | AEGP_StreamSuite7 | 7 | stream 値の get/set |
 | AEGP_KeyframeSuite5 | 5 | キーフレーム列挙・挿入・削除・補間 |
+| AEGP_CollectionSuite2 | 2 | comp 選択レイヤーの列挙 |
 
-Collection suite は現時点で安全 API が必要としないため取得しない
-（必要になった時点で追加する。全 suite を機械的に wrap する方針は取らない）。
+Collection suite は comp 選択（`Comp::selected_layers`）に必要な範囲で
+取得する。mask/effect/stream 等の他 item 種別の反復は必要になった時点で
+追加する（全 suite を機械的に wrap する方針は取らない）。
 
 ## ドメイン別カバー状況
 
@@ -38,6 +40,7 @@ Collection suite は現時点で安全 API が必要としないため取得し�
 | comp 作成 | ✅ | `AeContext::new_comp`（root folder へ `AEGP_CreateComp`） |
 | null layer 作成 | ✅ | `Comp::create_null` |
 | レイヤー | ✅ | `Layer::name` / `set_name` / `index` / `comp` / `flags` / `set_flag` / `shy` / `locked` / `in_point_secs` / `duration_secs` / `delete` / `duplicate` |
+| 選択レイヤー | ✅ | `Comp::selected_layers`（`AEGP_GetNewCollectionFromCompSelection` + Collection suite。読み取りのみ。選択の設定は ExtendScript `layer.selected` 経由） |
 | プロパティ値 | ◐ | `Layer::property_value` / `set_property`（AnchorPoint/Position/Scale/Rotation/Opacity/Audio/Marker の主要 stream のみ） |
 | キーフレーム | ◐ | `set_keyframe` / `delete_keyframe` / `set_keyframe_interpolation` / `property_keyframes`（Linear/Bezier/Hold のみ。 spatial/temporal 分離・roving・easy ease は未対応） |
 | Undo | ✅ | `AeContext::with_undo_group`（名前付き undo group、ネスト対応） |
@@ -66,5 +69,6 @@ Collection suite は現時点で安全 API が必要としないため取得し�
   AEGP suite に存在せず script engine 経由のみ。render/encode は
   AEGP の責務外。
 - **aepic 未対応**（今後の拡張余地）: marker/text/effect/mask の型付き
-  wrapper、空間/時間補間の分離、layer selection（comp 内の選択状態）、
-  collection 系の反復ヘルパー。必要になった能力から順に追加する。
+  wrapper、空間/時間補間の分離、選択レイヤーの設定（AEGP に API がなく
+  script bridge の `layer.selected` で代替）、collection の他 item 種別。
+  必要になった能力から順に追加する。
