@@ -46,11 +46,17 @@ aepic_panel::plugin! {
 
 - `Item::delete` → その item・派生 `Comp`（`as_comp`/`comp.item()` で取得）・配下 `Layer` が全 clone で無効化
 - `Layer::delete` → その layer と全 clone が無効化（兄弟 layer は無効）
-- 有効性ノードは raw handle pointer で intern されるため、同一 AE object を別経路で再解決した handle（例: 2 回の `comp.layer(i)`）にも delete が伝播する。pointer が別 object に再利用された場合は新しい node が割り当てられる
+- 有効性ノードは raw handle pointer で process 内 global registry に intern されるため、同一 AE object を別経路・別 `AeContext` で再解決した handle（例: 2 回の `comp.layer(i)`）にも delete が伝播する。pointer が別 object に再利用された場合は新しい node が割り当てられる
 - 無効化後の操作は SDK に stale handle を渡さず `AEGP handle is no longer valid` を返す
 - shutdown は `PluginState::drop` が field 解放より先に明示実行するため、`death_hook`/`StateGuard`/panic unwind の全経路で `Ae` suite 解放前に dispatcher が止まる
 
-**境界（保証しない範囲）**: AEGP には無効化通知・validity query が存在しないため、AE UI での削除・Undo・ExtendScript・project close は観測できない。それらの後に保持した handle の利用は best-effort（AE が error を返すことが多いが SDK 保証なし）。`call(f)` escape hatch は呼び出し側責任。
+**設計比較と境界（保証しない範囲）**: safe API が無効な SDK pointer を渡さないことを目標に、代替案を検討した:
+
+- *永続 ID による再解決* — 不可。AEGP に ID→handle の逆引き API が存在しない（`AEGP_GetItemID` は取得のみ、`AEGP_RQM_ItemId` は render queue 専用）。Layer には安定 ID がなく index は mutation でずれる。
+- *スコープ付き借用*（dispatch 境界で handle を失効）— plugin が idle callback を跨いで `Project`/`Comp` を保持する通常パターンを拒否するため不採用。
+- *採用案* — containment invalidation 木 + pointer interning。safe API 経由の削除は必ず node を kill し、SDK 呼出前に `ensure_alive` が拒否する。
+
+AEGP には無効化通知・validity query が存在しないため、**safe API を通らない mutation**（AE UI での削除・Undo・ExtendScript・project close）はどの設計でも観測不能であり、それらの後に保持した handle の利用は safe contract の外（`call(f)` escape hatch と同じ caller-beware 領域）とする。
 
 ## Project / Item（`aepic_core::model::project`）
 

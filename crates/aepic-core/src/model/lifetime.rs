@@ -13,13 +13,26 @@
 //!
 //! # Boundary
 //!
-//! AEGP exposes no invalidation notification and no validity query, so
-//! mutations made outside the safe API — deleting in the AE UI, undo,
-//! ExtendScript, or closing the project — cannot be observed. Handles
-//! used after such events are best-effort: AE reports errors for most
-//! stale accesses but the SDK does not guarantee it. The
-//! [`AeContext::call`](crate::AeContext::call) escape hatch is explicitly
-//! caller-beware for the same reason.
+//! AEGP exposes no invalidation notification, no validity query, and no
+//! reverse lookup from a stable ID back to a handle (`AEGP_GetItemID`
+//! exists but there is no `AEGP_GetItemFromItemID`; layers have no
+//! stable ID at all — indices shift on mutation). The alternatives were
+//! weighed against this:
+//!
+//! - *Persistent-ID re-resolution* — infeasible: no re-resolution API,
+//!   and layer identity is not expressible.
+//! - *Scoped borrow* (handles die at each dispatch boundary) — rejects
+//!   the normal plugin pattern of holding `Project`/`Comp` handles
+//!   across idle callbacks.
+//! - *Containment invalidation + pointer interning* (this design) —
+//!   every delete performed through the safe API kills the object's
+//!   node before any descendant handle can reach the SDK.
+//!
+//! Mutations outside the safe API — deleting in the AE UI, undo,
+//! ExtendScript, closing the project — cannot be observed by any AEGP
+//! design. Using a handle after such an event is outside the safe
+//! contract (caller-beware, same class as
+//! [`AeContext::call`](crate::AeContext::call)).
 //!
 //! Nodes are interned by raw handle pointer ([`HandleState::intern`]):
 //! resolving the same AE object twice — `project.item()` then
@@ -186,5 +199,18 @@ mod tests {
         item_a.kill();
         assert!(under_a.ensure_alive().is_err());
         assert!(under_b.ensure_alive().is_ok());
+    }
+
+    #[test]
+    fn intern_under_dead_parent_cannot_resurrect() {
+        let parent = HandleState::root();
+        let child = HandleState::intern(0x4000, Some(&parent));
+        parent.kill();
+        // Re-resolving the same pointer under the same (now dead) parent
+        // must yield a fresh node that is still dead through the parent
+        // chain — interning must not resurrect invalidated objects.
+        let again = HandleState::intern(0x4000, Some(&parent));
+        assert!(again.ensure_alive().is_err());
+        assert!(!Arc::ptr_eq(&child, &again));
     }
 }

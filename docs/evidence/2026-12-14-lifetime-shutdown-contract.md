@@ -22,11 +22,43 @@
 - `Item::delete` → item node を kill → 派生 `Comp`（`as_comp`/`comp.item()`）と
   配下 `Layer` の全 clone が無効化。`Layer::delete` → layer node のみ kill（兄弟は生存）。
 - 無効化後の操作は SDK 呼出前に `AEGP handle is no longer valid` で失敗。
-- 境界: AEGP に invalidation 通知・validity query がないため、AE UI 削除・Undo・
-  ExtendScript・project close は観測不可。これらの後の handle 利用は best-effort
-  （`docs/api-reference.md` の「寿命・停止契約」節に明記）。`call(f)` escape hatch は
-  呼出側責任。再 resolve した別ハンドルとは invalidation chain が繋がらない。
-- 検証: `lifetime.rs` の単体テスト（root/child/parent の伝播・kill 伝播・兄弟非伝播）。
+- 境界: AEGP に invalidation 通知・validity query・ID→handle 逆引きがないため、
+  AE UI 削除・Undo・ExtendScript・project close は観測不可。それらの後の handle
+  利用は safe contract 外（`call(f)` と同じ caller-beware — `docs/api-reference.md`
+  「設計比較と境界」節）。
+- 検証: `lifetime.rs` の単体テスト（root/child/parent の伝播・kill 伝播・兄弟非伝播・
+  intern による同一 pointer 共有・dead node/pointer 再利用時の置換・dead parent 下での
+  復活防止・parent 分離）。
+
+## 設計比較の記録（review 再指摘への対応）
+
+「safe API が無効な SDK pointer を渡さない」ことを目標に代替案を比較した:
+
+- **永続 ID 再解決**: `AEGP_GetItemID` は ID を返すが handle へ戻す API が存在しない
+  （`AEGP_RQM_ItemId` は render queue 専用型）。Layer に安定 ID はなく index は
+  mutation でずれる → **不可**。
+- **スコープ付き借用**: dispatch/idle 境界で handle を失効させる方式は、plugin が
+  callback を跨いで `Project`/`Comp`/`Layer` を保持する通常の利用形態を拒否する
+  → **不採用**。
+- **採用: containment invalidation 木 + pointer interning**: safe API 経由の削除は
+  必ず node を kill し、全 resolution 経路（`project.item()`/`items()`、
+  `comp.layer(i)` の繰返し、`active_comp`/`as_comp`/`comp.item()`/`layer.comp()`）が
+  `HandleState::intern` を通るため、同一 AE object を指す全 handle が一つの node を
+  共有する。SDK 呼出前に `ensure_alive` が祖先 chain を検査して拒否する。
+- **観測不能 mutation の扱い**: 上記比較の通り AEGP には検知手段がなく、どの設計でも
+  保証不能。safe contract の対象を「safe API 経由の mutation が invalidate する
+  handle の利用」に限定し、safe API 外の mutation 後の handle 利用は
+  `call(f)` escape hatch と同じ caller-beware 領域と明記した
+  （`docs/api-reference.md` §寿命・停止契約）。
+
+## shutdown/drop 順の修正（review 再指摘への対応）
+
+`PluginState` は `ae: Box<Ae>` を `dispatcher` より先に宣言しており field drop 順で
+AE suite が dispatcher shutdown より先に解放される経路があった。`PluginState::drop`
+で `dispatcher.shutdown()` を field 解放前に明示実行するよう修正し、
+`death_hook`/`StateGuard`/panic unwind の全経路で「worker wake → enqueue+wake →
+shutdown」の順序が保たれる。生存 `DispatchHandle` clone による shutdown 後
+`AEGP_CauseIdleRoutinesToBeCalled` は `call` の fail-fast で防がれる。
 
 ## AC3: パネル再生成・callback/idle hook の panic・寿命境界
 
