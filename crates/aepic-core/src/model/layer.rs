@@ -42,6 +42,12 @@ impl Layer {
                     f(ae.plugin_id(), self.layer_h(), &mut name_h, &mut source_h),
                 )?
             };
+            // AEGP_GetLayerName returns two owned handles; both must be
+            // freed or every name lookup leaks a mem handle. Guard
+            // against AE aliasing the two outputs into one handle.
+            if source_h != name_h {
+                let _source = unsafe { MemHandle::new(ae, source_h) };
+            }
             let mem = unsafe { MemHandle::new(ae, name_h) };
             mem.read_utf16(ae)
         })

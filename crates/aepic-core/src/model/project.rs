@@ -232,6 +232,9 @@ impl Project {
                     f(self.project_h(), buf.as_mut_ptr()),
                 )?
             };
+            // Guarantee in-bounds NUL termination: if AE fills the whole
+            // buffer, CStr::from_ptr would read past the array.
+            buf[buf.len() - 1] = 0;
             let s = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
                 .to_string_lossy()
                 .into_owned();
