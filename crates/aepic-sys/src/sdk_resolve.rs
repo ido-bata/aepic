@@ -159,6 +159,9 @@ mod tests {
             Some("/opt/sdk # dir")
         );
         let toml = "[sdk]\nafter_effects = '/opt/lit' # note\n";
-        assert_eq!(extract_after_effects_path(toml).as_deref(), Some("/opt/lit"));
+        assert_eq!(
+            extract_after_effects_path(toml).as_deref(),
+            Some("/opt/lit")
+        );
     }
 }

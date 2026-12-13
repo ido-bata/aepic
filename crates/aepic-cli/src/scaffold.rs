@@ -27,7 +27,13 @@ pub fn run(args: &[String]) -> ExitCode {
         match args[i].as_str() {
             "--name" => {
                 i += 1;
-                display = args.get(i).cloned();
+                match args.get(i) {
+                    Some(v) if !v.starts_with('-') => display = Some(v.clone()),
+                    _ => {
+                        eprintln!("error: --name requires a display name\n\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
             }
             "-h" | "--help" | "help" => {
                 print!("{USAGE}");
@@ -65,7 +71,16 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     let slug = slugify(display.as_deref().unwrap_or(&dir_name));
     let plugin_name = display.unwrap_or_else(|| title_case(&slug));
-    let crate_name = slug.replace('_', "-");
+    let mut crate_name = slug.replace('_', "-");
+    // Cargo derives the lib target name from the package name; a leading
+    // digit would produce an invalid Rust identifier.
+    if crate_name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_digit())
+    {
+        crate_name = format!("plugin-{crate_name}");
+    }
     let match_name = format!("AEpic_{}", pascal(&slug));
     let id = format!("com.aepic.{crate_name}");
     // Framework deps in the generated manifest pin the git tag matching

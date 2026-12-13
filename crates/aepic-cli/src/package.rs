@@ -33,23 +33,46 @@ pub fn run(args: &[String]) -> ExitCode {
 
     let mut i = 0;
     while i < args.len() {
+        // Options that take a value reject a missing value or another
+        // flag in its place instead of silently mis-parsing.
+        let value = |i: usize| -> Result<String, ExitCode> {
+            match args.get(i) {
+                Some(v) if !v.starts_with('-') => Ok(v.clone()),
+                _ => {
+                    eprintln!("error: option requires a value\n\n{USAGE}");
+                    Err(ExitCode::from(2))
+                }
+            }
+        };
         match args[i].as_str() {
             "--bin" => {
                 i += 1;
-                bin = args.get(i).map(PathBuf::from);
+                match value(i) {
+                    Ok(v) => bin = Some(PathBuf::from(v)),
+                    Err(c) => return c,
+                }
             }
             "--name" => {
                 i += 1;
-                name = args.get(i).cloned();
+                match value(i) {
+                    Ok(v) => name = Some(v),
+                    Err(c) => return c,
+                }
             }
             "--out" => {
                 i += 1;
-                out = args.get(i).map(PathBuf::from).unwrap_or(out);
+                match value(i) {
+                    Ok(v) => out = PathBuf::from(v),
+                    Err(c) => return c,
+                }
             }
             "--install" => install = true,
             "--plugins-dir" => {
                 i += 1;
-                plugins_dir = args.get(i).map(PathBuf::from);
+                match value(i) {
+                    Ok(v) => plugins_dir = Some(PathBuf::from(v)),
+                    Err(c) => return c,
+                }
             }
             "-h" | "--help" | "help" => {
                 print!("{USAGE}");
@@ -67,6 +90,10 @@ pub fn run(args: &[String]) -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     };
+    if name.trim().is_empty() {
+        eprintln!("error: --name must not be empty\n\n{USAGE}");
+        return ExitCode::from(2);
+    }
     if !bin.is_file() {
         eprintln!("error: --bin '{}' does not exist", bin.display());
         return ExitCode::FAILURE;
@@ -88,9 +115,13 @@ pub fn run(args: &[String]) -> ExitCode {
         Ok(bundle_path) => {
             println!("assembled {}", bundle_path.display());
             if install {
-                let dir = plugins_dir
-                    .or_else(bundle::default_plugins_dir)
-                    .expect("no home directory for default plug-in path");
+                let dir = match plugins_dir.or_else(bundle::default_plugins_dir) {
+                    Some(d) => d,
+                    None => {
+                        eprintln!("error: no home directory for default plug-in path");
+                        return ExitCode::FAILURE;
+                    }
+                };
                 match bundle::install(&bundle_path, &dir) {
                     Ok(dest) => println!("installed {}", dest.display()),
                     Err(e) => {
