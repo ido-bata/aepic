@@ -1,0 +1,17 @@
+[plugin]
+name = "LayerBatch"
+match_name = "AEpic_Layerbatch"
+identifier = "com.aepic.layerbatch"
+version = "0.1.0"
+
+[panel]
+title = "LayerBatch"
+menu = "Window"
+default_size = [320, 480]
+
+[scripts]
+entry = "scripts/ae.ts"
+target = "es3"
+
+[dev]
+ae_plugins_dir = "auto"
