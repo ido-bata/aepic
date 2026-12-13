@@ -91,7 +91,7 @@ fn typecheck(project_dir: &Path) -> Result<(), String> {
 /// and `Function.prototype.bind`, so instead of `--bundle` we transpile each
 /// file (`--target=es5`, which emits no ES2015 syntax for ES5-style sources),
 /// strip `import`/`export` syntax, concatenate, and expose the analyzer's
-/// export names on a plain `__aepic` object.
+/// export names on a plain `_aepic` object.
 fn bundle(
     project_dir: &Path,
     files: &[PathBuf],
@@ -119,7 +119,7 @@ fn bundle(
         .map(|n| format!("{n}: {n}"))
         .collect::<Vec<_>>()
         .join(", ");
-    out.push_str(&format!("\nvar __aepic = {{ {names} }};\n"));
+    out.push_str(&format!("\nvar _aepic = {{ {names} }};\n"));
     std::fs::write(&final_path, out).map_err(|e| e.to_string())?;
     Ok(final_path)
 }
@@ -775,7 +775,7 @@ fn generate_rust(
          fn call_script(name: &str, args: &serde_json::Value) -> String {\n\
          \x20   let args_json = serde_json::to_string(args).unwrap_or_else(|_| \"[]\".into());\n\
          \x20   format!(\n\
-         \x20       \"{}\\n;(function(){{var r=__aepic[String({:?})].apply(null,{});return JSON.stringify(r===undefined?null:r);}})()\",\n\
+         \x20       \"{}\\n;(function(){{var r=_aepic[String({:?})].apply(null,{});return JSON.stringify(r===undefined?null:r);}})()\",\n\
          \x20       BUNDLE, name, args_json\n\
          \x20   )\n\
          }\n\n",

@@ -11,7 +11,7 @@
 // `var`, `function`, no arrow functions, `const`/`let`, classes, or
 // template literals. Files under `scripts/` share one global scope:
 // `import` lines are stripped and `export function`/`export var`
-// become callable `__aepic.<name>` bridge functions. `export {}` and
+// become callable `_aepic.<name>` bridge functions. `export {}` and
 // `export default` are not supported.
 
 /** AE application version string, e.g. "27.0". */
