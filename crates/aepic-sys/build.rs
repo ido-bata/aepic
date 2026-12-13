@@ -128,6 +128,15 @@ fn main() {
     if let Some(root) = &sdk_root {
         println!("cargo:rerun-if-changed={}/Headers", root.display());
     }
+    // The config file feeds sdk::resolve(); without a watch, editing it
+    // after a shim build would leave stale bindings until an unrelated
+    // change forced a rebuild.
+    if let Some(home) = env::var_os("HOME") {
+        let config = PathBuf::from(home).join(".config/aepic/config.toml");
+        if config.is_file() {
+            println!("cargo:rerun-if-changed={}", config.display());
+        }
+    }
 
     let bindings = bindgen::Builder::default()
         .header(header.to_str().expect("header path is utf-8"))
