@@ -20,6 +20,7 @@ aepic-core = { path = "{{AEPIC_ROOT}}/crates/aepic-core" }
 aepic-panel = { path = "{{AEPIC_ROOT}}/crates/aepic-panel" }
 aepic-sys = { path = "{{AEPIC_ROOT}}/crates/aepic-sys" }
 cpui = "0.1.0"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]

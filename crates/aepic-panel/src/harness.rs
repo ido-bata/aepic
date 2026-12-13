@@ -7,20 +7,120 @@
 //! ```text
 //! click <x> <y>          # primary-button click at logical panel coords
 //! key <name> [mods] [text]  # e.g. `key z cmd`, `key enter`
+//! key_os <name> [mods]   # OS-level CGEvent; reaches menu equivalents
 //! state                  # plugin state JSON (aepic_core::e2e provider)
 //! invoke <name> [json]   # named plugin invoker with JSON args
 //! ```
 //!
 //! Result lines are `ok <payload>` or `err <message>`; `state`/`invoke`
 //! payloads are compact single-line JSON.
+//!
+//! Target isolation: [`identify`] binds the protocol to one plugin
+//! build — the trigger path becomes per-plugin
+//! (`$TMPDIR/aepic-e2e-<id>.trigger`) and the ready marker carries the
+//! plugin id + version so `aepic test` can reject stale markers and
+//! foreign plugins instead of passing against the wrong target.
 
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// Trigger file the harness writes; override with `AE_E2E_TRIGGER`.
+static TRIGGER_OVERRIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// `(plugin id, version, build hash)` reported in the ready marker.
+static IDENTITY: Mutex<Option<(String, String, String)>> = Mutex::new(None);
+
+/// Binds the protocol to this plugin build. Called once from the
+/// plugin's e2e init with the `aepic.toml`-generated identity
+/// (`PLUGIN_ID`/`PLUGIN_VERSION`); the build hash fingerprints the
+/// loaded executable so `aepic test` can reject stale builds, not just
+/// foreign plugins.
+pub fn identify(plugin_id: &str, version: &str) {
+    let build = own_build_hash();
+    if let Ok(mut slot) = IDENTITY.lock() {
+        *slot = Some((plugin_id.to_string(), version.to_string(), build));
+    }
+    if let Ok(mut slot) = TRIGGER_OVERRIDE.lock() {
+        *slot = Some(session_trigger_path(plugin_id));
+    }
+}
+
+/// FNV-1a fingerprint of the Mach-O this code is loaded from — the
+/// installed bundle executable, resolved via `dladdr` on a local
+/// symbol (the process exe is AE itself, not the plugin).
+fn own_build_hash() -> String {
+    own_exe_path()
+        .and_then(|p| std::fs::read(p).ok())
+        .map(|bytes| format!("{:016x}", aepic_core::harness::fnv1a64(&bytes)))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+#[cfg(target_os = "macos")]
+fn own_exe_path() -> Option<PathBuf> {
+    use std::ffi::CStr;
+    use std::os::raw::{c_char, c_int, c_void};
+
+    #[repr(C)]
+    struct DlInfo {
+        dli_fname: *const c_char,
+        dli_fbase: *mut c_void,
+        dli_sname: *const c_char,
+        dli_saddr: *const c_void,
+    }
+    extern "C" {
+        fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int;
+    }
+
+    let mut info: DlInfo = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is a valid out-pointer; the address is inside this
+    // crate's image for the duration of the call.
+    let rc = unsafe { dladdr(own_build_hash as *const c_void, &mut info) };
+    if rc == 0 || info.dli_fname.is_null() {
+        return None;
+    }
+    // SAFETY: dladdr guarantees dli_fname is a valid C string.
+    let path = unsafe { CStr::from_ptr(info.dli_fname) }.to_str().ok()?;
+    Some(PathBuf::from(path))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn own_exe_path() -> Option<PathBuf> {
+    None
+}
+
+/// `$TMPDIR/aepic-e2e-<sanitized id>.trigger` — one protocol channel per
+/// plugin id so two e2e plugins (or a stale foreign build) cannot
+/// cross-talk. Must match `aepic-cli`'s `test.rs` derivation.
+pub fn session_trigger_path(plugin_id: &str) -> PathBuf {
+    let tmp = std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into());
+    PathBuf::from(tmp).join(format!("aepic-e2e-{}.trigger", sanitize_id(plugin_id)))
+}
+
+/// Keeps path-safe characters; everything else becomes `_`.
+fn sanitize_id(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
 
 /// Trigger file the harness writes; override with `AE_E2E_TRIGGER`.
 pub fn trigger_path() -> PathBuf {
     if let Some(path) = std::env::var_os("AE_E2E_TRIGGER") {
         return PathBuf::from(path);
     }
+    if let Ok(slot) = TRIGGER_OVERRIDE.lock() {
+        if let Some(path) = slot.as_ref() {
+            return path.clone();
+        }
+    }
+    // Unidentified plugin (framework used without `identify`): shared
+    // legacy path. `aepic test` always expects an identified plugin, so
+    // this only serves ad-hoc/manual protocol use.
     let tmp = std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into());
     PathBuf::from(tmp).join("aepic-e2e.trigger")
 }
@@ -32,9 +132,10 @@ pub fn result_path() -> PathBuf {
     PathBuf::from(p)
 }
 
-/// Readiness marker; `<trigger>.ready`. The plugin touches it once the
-/// e2e panel is polling, so `aepic test` can wait for AE + plugin load
-/// instead of timing out on a still-launching or dialog-blocked AE.
+/// Readiness marker; `<trigger>.ready`. The plugin writes
+/// `ready <plugin id> <version> <build hash>` once the e2e panel is
+/// polling, so `aepic test` can wait for AE + plugin load *and* verify
+/// the marker belongs to this exact build of the project under test.
 pub fn ready_path() -> PathBuf {
     let mut p = trigger_path().into_os_string();
     p.push(".ready");
@@ -45,9 +146,15 @@ pub fn ready_path() -> PathBuf {
 /// while the marker is absent so the file survives trigger clears.
 pub fn mark_ready() {
     let path = ready_path();
-    if !path.exists() {
-        let _ = std::fs::write(&path, b"ready\n");
+    if path.exists() {
+        return;
     }
+    let (id, version, build) = IDENTITY
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .unwrap_or_else(|| ("unknown".into(), "unknown".into(), "unknown".into()));
+    let _ = std::fs::write(&path, format!("ready {id} {version} {build}\n"));
 }
 
 /// Reads pending trigger commands and clears the trigger file.

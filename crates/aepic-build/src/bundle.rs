@@ -208,6 +208,30 @@ fn copy_dir_all(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Byte strings that must never appear in a release (non-`e2e`) plugin
+/// binary: the file-protocol trigger path and its env override are
+/// compiled out by `cfg(feature = "e2e")`, so their presence means the
+/// test boundary leaked into a distributable artifact.
+const E2E_MARKERS: &[&str] = &["aepic-e2e", "AE_E2E_TRIGGER"];
+
+/// Verifies a built executable contains no e2e test-boundary surface.
+/// Callers building release artifacts run this on the cdylib before
+/// assembly so a misconfigured feature set fails the build instead of
+/// shipping the protocol to users.
+pub fn check_release_boundary(binary: &Path) -> Result<(), String> {
+    let bytes = fs::read(binary).map_err(|e| format!("cannot read {}: {e}", binary.display()))?;
+    for marker in E2E_MARKERS {
+        if bytes.windows(marker.len()).any(|w| w == marker.as_bytes()) {
+            return Err(format!(
+                "release artifact {} contains e2e marker `{marker}` — \
+                 build without the `e2e` feature for distribution",
+                binary.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn dirs_home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
@@ -234,7 +258,6 @@ mod tests {
 
         let plugins = root.join("plugins");
         let dest = install(&src, &plugins).unwrap();
-
         assert_eq!(dest, plugins.join("Demo.bundle"));
         assert!(dest.is_dir());
         assert!(!dest.symlink_metadata().unwrap().file_type().is_symlink());
@@ -255,6 +278,26 @@ mod tests {
             "plist-v2"
         );
 
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn release_boundary_rejects_e2e_markers() {
+        let root = temp_dir("boundary");
+        let clean = root.join("clean.dylib");
+        fs::write(&clean, b"macho bytes without markers").unwrap();
+        assert!(check_release_boundary(&clean).is_ok());
+
+        for marker in E2E_MARKERS {
+            let dirty = root.join(format!("dirty-{}.dylib", marker));
+            let mut bytes = b"macho ".to_vec();
+            bytes.extend_from_slice(marker.as_bytes());
+            fs::write(&dirty, &bytes).unwrap();
+            let err = check_release_boundary(&dirty).unwrap_err();
+            assert!(err.contains(marker), "{err}");
+        }
+
+        assert!(check_release_boundary(&root.join("missing.dylib")).is_err());
         fs::remove_dir_all(&root).unwrap();
     }
 }

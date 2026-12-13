@@ -25,6 +25,19 @@ pub type Invoker = fn(&Value) -> Result<Value, String>;
 static STATE_PROVIDER: Mutex<Option<StateProvider>> = Mutex::new(None);
 static INVOKERS: Mutex<Option<HashMap<String, Invoker>>> = Mutex::new(None);
 
+/// FNV-1a 64-bit fingerprint — the "build" half of the E2E ready-marker
+/// identity. Not cryptographic; it only has to distinguish binaries.
+/// `aepic test` computes the same value over the installed executable
+/// and rejects ready markers from a different build.
+pub fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 /// Registers the state document provider (last registration wins).
 pub fn set_state_provider(provider: StateProvider) {
     if let Ok(mut slot) = STATE_PROVIDER.lock() {

@@ -482,9 +482,9 @@ impl AepicPanelView {
                     _ => "err click coords must be numbers".into(),
                 }
             }
-            "key" => {
+            "key" | "key_os" => {
                 let Some(spec) = parts.next() else {
-                    return "err key needs a key name".into();
+                    return format!("err {verb} needs a key name");
                 };
                 // Remaining text keeps its spaces; a leading modifier token
                 // (`cmd`, `cmd+shift`, ...) is consumed as modifiers.
@@ -494,7 +494,16 @@ impl AepicPanelView {
                     .unwrap_or("")
                     .trim();
                 let (mods, text) = split_key_tail(rest);
-                match self.simulate_key(spec, mods, text) {
+                let result = if verb == "key_os" {
+                    // OS-level delivery: CGEventPostToPid reaches
+                    // NSApp.sendEvent, so menu key equivalents (Cmd+Z)
+                    // work — unlike `key`, which stops at the responder
+                    // chain. Text is meaningless at this level.
+                    post_os_key(spec, mods)
+                } else {
+                    self.simulate_key(spec, mods, text)
+                };
+                match result {
                     Ok(()) => "ok".into(),
                     Err(e) => format!("err {e}"),
                 }
@@ -831,13 +840,12 @@ fn is_modifier_token(token: &str) -> bool {
         })
 }
 
-/// `key` command name → `(virtual keyCode, characters)`. Printable
-/// single characters use keyCode 0 with the character in `characters`;
-/// `charactersIgnoringModifiers` is derived by lowercasing.
+/// `key`/`key_os` command name → virtual keyCode for named (non-printable)
+/// keys. Printable characters return `None`; callers fall back to
+/// character-based (`key`) or ANSI-table (`key_os`) handling.
 #[cfg(feature = "e2e")]
-fn key_spec(name: &str, text: Option<&str>) -> Result<(u16, String), String> {
-    let lower = name.to_ascii_lowercase();
-    let code = match lower.as_str() {
+fn named_key_code(lower: &str) -> Option<u16> {
+    Some(match lower {
         "enter" | "return" => 36,
         "tab" => 48,
         "space" => 49,
@@ -864,8 +872,20 @@ fn key_spec(name: &str, text: Option<&str>) -> Result<(u16, String), String> {
         "f10" => 109,
         "f11" => 103,
         "f12" => 111,
-        s if s.chars().count() == 1 => 0,
-        _ => return Err(format!("unknown key `{name}`")),
+        _ => return None,
+    })
+}
+
+/// `key` command name → `(virtual keyCode, characters)`. Printable
+/// single characters use keyCode 0 with the character in `characters`;
+/// `charactersIgnoringModifiers` is derived by lowercasing.
+#[cfg(feature = "e2e")]
+fn key_spec(name: &str, text: Option<&str>) -> Result<(u16, String), String> {
+    let lower = name.to_ascii_lowercase();
+    let code = match named_key_code(&lower) {
+        Some(code) => code,
+        None if lower.chars().count() == 1 => 0,
+        None => return Err(format!("unknown key `{name}`")),
     };
     let characters = match (code, text) {
         (0, Some(t)) if !t.is_empty() => t.to_string(),
@@ -890,4 +910,98 @@ fn modifier_flags(mods: &str) -> NSEventModifierFlags {
         };
     }
     flags
+}
+
+/// Posts a synthetic key event at OS level: `CGEventPostToPid` into
+/// this process (AE). The event travels `NSApp.sendEvent`, so menu key
+/// equivalents — Cmd+Z undo, Cmd+S save — resolve exactly as they would
+/// for a hardware key. This is the injection level `key` cannot reach:
+/// `key` stops at the responder chain, below menu-equivalent dispatch.
+#[cfg(feature = "e2e")]
+fn post_os_key(name: &str, mods: &str) -> Result<(), String> {
+    use objc2_core_graphics::{CGEvent, CGEventFlags};
+
+    let lower = name.to_ascii_lowercase();
+    let code = named_key_code(&lower)
+        .or_else(|| ansi_key_code(&lower))
+        .ok_or_else(|| format!("unknown key `{name}`"))?;
+    let mut flags = CGEventFlags::empty();
+    for m in mods.split('+') {
+        flags |= match m.trim().to_ascii_lowercase().as_str() {
+            "cmd" | "command" => CGEventFlags::MaskCommand,
+            "ctrl" | "control" => CGEventFlags::MaskControl,
+            "alt" | "opt" | "option" => CGEventFlags::MaskAlternate,
+            "shift" => CGEventFlags::MaskShift,
+            _ => CGEventFlags::empty(),
+        };
+    }
+    // A real key press is a down/up pair; post both with the modifier
+    // state held so the menu equivalent sees Cmd held on key-down.
+    for key_down in [true, false] {
+        let event = CGEvent::new_keyboard_event(None, code, key_down)
+            .ok_or_else(|| "failed to create CGEvent".to_string())?;
+        CGEvent::set_flags(Some(&event), flags);
+        CGEvent::post_to_pid(std::process::id() as _, Some(&event));
+    }
+    Ok(())
+}
+
+/// ANSI virtual keycode for a single printable character (`key_os`
+/// needs real codes; `key` carries text in `characters` instead).
+#[cfg(feature = "e2e")]
+fn ansi_key_code(lower: &str) -> Option<u16> {
+    let ch = lower.chars().next()?;
+    if lower.chars().count() != 1 {
+        return None;
+    }
+    Some(match ch {
+        'a' => 0,
+        's' => 1,
+        'd' => 2,
+        'f' => 3,
+        'h' => 4,
+        'g' => 5,
+        'z' => 6,
+        'x' => 7,
+        'c' => 8,
+        'v' => 9,
+        'b' => 11,
+        'q' => 12,
+        'w' => 13,
+        'e' => 14,
+        'r' => 15,
+        'y' => 16,
+        't' => 17,
+        '1' => 18,
+        '2' => 19,
+        '3' => 20,
+        '4' => 21,
+        '6' => 22,
+        '5' => 23,
+        '=' => 24,
+        '9' => 25,
+        '7' => 26,
+        '-' => 27,
+        '8' => 28,
+        '0' => 29,
+        ']' => 30,
+        'o' => 31,
+        'u' => 32,
+        '[' => 33,
+        'i' => 34,
+        'p' => 35,
+        'l' => 37,
+        'j' => 38,
+        '\'' => 39,
+        'k' => 40,
+        ';' => 41,
+        '\\' => 42,
+        ',' => 43,
+        '/' => 44,
+        'n' => 45,
+        'm' => 46,
+        '.' => 47,
+        '`' => 50,
+        _ => return None,
+    })
 }

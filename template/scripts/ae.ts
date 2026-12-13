@@ -51,3 +51,71 @@ export function newComp(
   comp.openInViewer();
   return true;
 }
+
+/**
+ * E2E session guard: refuses to run against a project that already has
+ * content so `aepic test --e2e` never modifies a user's project. An
+ * absent project is replaced by a fresh untitled one; an open project
+ * must have zero items.
+ */
+export function sessionBegin(): boolean {
+  var project = app.project;
+  if (project && project.numItems > 0) {
+    throw new Error(
+      "unsafe e2e session: project has " +
+        project.numItems +
+        " item(s); close it before running `aepic test --e2e`"
+    );
+  }
+  if (!project) {
+    app.newProject();
+    project = app.project;
+  }
+  return true;
+}
+
+/**
+ * E2E session cleanup: closes the active project without saving. Safe
+ * because `sessionBegin` guarantees every item in it was created by the
+ * test; for a previously saved project this discards only the unsaved
+ * test additions.
+ */
+export function sessionEnd(): boolean {
+  var project = app.project;
+  if (!project) return false;
+  project.close(CloseOptions.DO_NOT_SAVE_CHANGES);
+  return true;
+}
+
+/**
+ * Independent AE-side observation via the ExtendScript DOM (not the
+ * AEGP route the plugin uses): project item and comp counts.
+ */
+export function aeCounts(): { items: number; comps: number } {
+  var counts = { items: 0, comps: 0 };
+  var project = app.project;
+  if (!project) return counts;
+  counts.items = project.numItems;
+  for (var i = 1; i <= project.numItems; i++) {
+    if (project.items[i] instanceof CompItem) counts.comps++;
+  }
+  return counts;
+}
+
+/** Layer count of the active comp, or -1 when no comp is active. */
+export function compLayerCount(): number {
+  var item = app.project ? app.project.activeItem : null;
+  if (!item || !(item instanceof CompItem)) return -1;
+  return item.layers.length;
+}
+
+/** `;`-joined layer names of the active comp, or "" when none is active. */
+export function compLayerNames(): string {
+  var item = app.project ? app.project.activeItem : null;
+  if (!item || !(item instanceof CompItem)) return "";
+  var names = [];
+  for (var i = 1; i <= item.layers.length; i++) {
+    names.push(String(item.layers[i].name));
+  }
+  return names.join(";");
+}

@@ -146,6 +146,8 @@ name = "aepic-cli"
 version = "0.1.0"
 dependencies = [
  "aepic-build",
+ "aepic-core",
+ "objc2-core-graphics",
  "toml",
 ]
 
