@@ -5,7 +5,7 @@
 //! editable surface is `ui.rs` (CPUI UI), `actions.rs` (AEGP
 //! operations) and `logic.rs` (pure, unit-tested helpers);
 //! `scripts/ae.ts` feeds the typed ExtendScript bridge. Everything else
-//! is boilerplate — see AGENTS.md before editing.
+//! is boilerplate owned by the framework — see AGENTS.md before editing.
 
 // The panel embeds an AppKit view, so the plugin only exists on macOS.
 #![cfg(target_os = "macos")]
@@ -14,20 +14,10 @@ mod actions;
 mod ui;
 mod logic;
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
-
-use aepic_core::plugin::{entry_point, PanelSpec};
 pub mod generated {
     pub mod config;
     pub mod scripts;
 }
-use aepic_sys::*;
-use objc2::MainThreadMarker;
-use objc2_app_kit::NSView;
-
-use ui::PanelApp;
-use aepic_panel::cpui_host::CpuiHost;
-use aepic_panel::panel_view::{install_panel, PanelBackend};
 
 /// Plugin identity, generated from `aepic.toml` by `build.rs` — do not
 /// edit `src/generated/config.rs`; change `aepic.toml` and rebuild.
@@ -35,315 +25,18 @@ use generated::config::{
     PANEL_DEFAULT_HEIGHT, PANEL_DEFAULT_WIDTH, PANEL_TITLE, PLUGIN_MATCH_NAME,
     PLUGIN_MATCH_NAME_Z, PLUGIN_NAME_Z,
 };
-const PLUGIN_CATEGORY_Z: &[u8] = b"General Plugin\0";
-const PLUGIN_ENTRY_POINT_Z: &[u8] = b"AEGPEntryPointFunc\0";
 
-const KIND_AEGP: A_long = 0x4145_6778;
-const AE_RESERVED_INFO: A_long = 8;
-
-type PfPluginDataPtr = *mut std::ffi::c_void;
-
-type PluginDataCb1 = unsafe extern "C" fn(
-    in_ptr: PfPluginDataPtr,
-    name: *const A_u_char,
-    match_name: *const A_u_char,
-    category: *const A_u_char,
-    entry_point: *const A_u_char,
-    kind: A_long,
-    api_major: A_long,
-    api_minor: A_long,
-    reserved_info: A_long,
-) -> A_Err;
-
-type PluginDataCb2 = unsafe extern "C" fn(
-    in_ptr: PfPluginDataPtr,
-    name: *const A_u_char,
-    match_name: *const A_u_char,
-    category: *const A_u_char,
-    entry_point: *const A_u_char,
-    kind: A_long,
-    api_major: A_long,
-    api_minor: A_long,
-    reserved_info: A_long,
-    support_url: *const A_u_char,
-) -> A_Err;
-
-type PluginDataCb3 = unsafe extern "C" fn(
-    in_ptr: PfPluginDataPtr,
-    name: *const A_u_char,
-    match_name: *const A_u_char,
-    category: *const A_u_char,
-    entry_point: *const A_u_char,
-    kind: A_long,
-    api_major: A_long,
-    api_minor: A_long,
-    reserved_info: A_long,
-    support_url: *const A_u_char,
-    search_keywords: *const A_u_char,
-    effect_description: *const A_u_char,
-) -> A_Err;
-
-/// Plugin entry point named by the PiPL resource.
-///
-/// # Safety
-/// Called by After Effects on the main thread with a valid `SPBasicSuite`.
-#[no_mangle]
-pub unsafe extern "C" fn EntryPointFunc(
-    pica_basic_p: *mut SPBasicSuite,
-    driver_major_version_l: A_long,
-    driver_minor_version_l: A_long,
-    aegp_plugin_id: AEGP_PluginID,
-    global_refcon_p: *mut AEGP_GlobalRefcon,
-) -> A_Err {
-    let err = entry_point(
-        pica_basic_p,
-        driver_major_version_l,
-        driver_minor_version_l,
-        aegp_plugin_id,
-        global_refcon_p,
-        PanelSpec {
-            name: PANEL_TITLE,
-            match_name: PLUGIN_MATCH_NAME,
-            create_panel_hook: Some(create_panel_hook),
-            create_panel_refcon: std::ptr::null_mut(),
-            paint_background: true,
-            commands: &[],
-        },
-    );
-    // E2E builds auto-show the panel so `aepic test --e2e` needs no GUI
-    // automation. Dev-only: release plugins never compile this in.
-    #[cfg(feature = "e2e")]
-    if err == 0 && !global_refcon_p.is_null() && !(*global_refcon_p).is_null() {
-        let state = unsafe { aepic_core::plugin::PluginState::from_global_refcon(*global_refcon_p) };
-        // `AEGP_ToggleVisibility` keys on the AEGP match name
-        // (`plugin.match_name` in aepic.toml).
-        let _ = state.ae().toggle_panel(PLUGIN_MATCH_NAME);
-        // The idle hook drives the e2e protocol independent of panel
-        // visibility and run-loop mode; the panel timer is only a
-        // fallback. Both serialize inside `aepic_panel::harness::poll`.
-        let _ = state
-            .ae()
-            .register_idle_hook(Some(aepic_panel::harness::e2e_idle_hook));
-    }
-    err
-}
-
-/// `PluginDataEntryFunction` discovery exports — AE 2027 reads PiPL data
-/// through these instead of the bundle `.rsrc`.
-#[no_mangle]
-pub unsafe extern "C" fn PluginDataEntryFunction(
-    in_ptr: PfPluginDataPtr,
-    callback: PluginDataCb1,
-    _sp_basic_suite: *mut SPBasicSuite,
-    _host_name: *const std::os::raw::c_char,
-    _host_version: *const std::os::raw::c_char,
-) -> A_Err {
-    callback(
-        in_ptr,
-        PLUGIN_NAME_Z.as_ptr(),
-        PLUGIN_MATCH_NAME_Z.as_ptr(),
-        PLUGIN_CATEGORY_Z.as_ptr(),
-        PLUGIN_ENTRY_POINT_Z.as_ptr(),
-        KIND_AEGP,
-        0,
-        0,
-        AE_RESERVED_INFO,
-    )
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn PluginDataEntryFunction2(
-    in_ptr: PfPluginDataPtr,
-    callback: PluginDataCb2,
-    _sp_basic_suite: *mut SPBasicSuite,
-    _host_name: *const std::os::raw::c_char,
-    _host_version: *const std::os::raw::c_char,
-) -> A_Err {
-    callback(
-        in_ptr,
-        PLUGIN_NAME_Z.as_ptr(),
-        PLUGIN_MATCH_NAME_Z.as_ptr(),
-        PLUGIN_CATEGORY_Z.as_ptr(),
-        PLUGIN_ENTRY_POINT_Z.as_ptr(),
-        KIND_AEGP,
-        0,
-        0,
-        AE_RESERVED_INFO,
-        std::ptr::null(),
-    )
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn PluginDataEntryFunction3(
-    in_ptr: PfPluginDataPtr,
-    callback: PluginDataCb3,
-    _sp_basic_suite: *mut SPBasicSuite,
-    _host_name: *const std::os::raw::c_char,
-    _host_version: *const std::os::raw::c_char,
-) -> A_Err {
-    callback(
-        in_ptr,
-        PLUGIN_NAME_Z.as_ptr(),
-        PLUGIN_MATCH_NAME_Z.as_ptr(),
-        PLUGIN_CATEGORY_Z.as_ptr(),
-        PLUGIN_ENTRY_POINT_Z.as_ptr(),
-        KIND_AEGP,
-        0,
-        0,
-        AE_RESERVED_INFO,
-        std::ptr::null(),
-        std::ptr::null(),
-        std::ptr::null(),
-    )
-}
-
-/// AEGP-style entry alias (shipping AEGP convention; the PiPL names it).
-///
-/// # Safety
-/// Called by AE on the main thread with a valid `SPBasicSuite`.
-#[no_mangle]
-pub unsafe extern "C" fn AEGPEntryPointFunc(
-    pica_basic_p: *mut SPBasicSuite,
-    driver_major_version_l: A_long,
-    driver_minor_version_l: A_long,
-    aegp_plugin_id: AEGP_PluginID,
-    global_refcon_p: *mut AEGP_GlobalRefcon,
-) -> A_Err {
-    EntryPointFunc(
-        pica_basic_p,
-        driver_major_version_l,
-        driver_minor_version_l,
-        aegp_plugin_id,
-        global_refcon_p,
-    )
-}
-
-/// `AEGP_CreatePanelHook`: installs the CPUI-backed panel view.
-///
-/// # Safety
-/// Called by AE on the main thread. `container` is a live `NSView*`.
-#[allow(non_snake_case)]
-unsafe extern "C" fn create_panel_hook(
-    _plugin_refcon_p: AEGP_GlobalRefcon,
-    refcon_p: AEGP_CreatePanelRefcon,
-    container: AEGP_PlatformViewRef,
-    _panel_h: AEGP_PanelH,
-    out_function_table: *mut AEGP_PanelFunctions1,
-    out_refcon: *mut AEGP_PanelRefcon,
-) -> A_Err {
-    let result = catch_unwind(AssertUnwindSafe(|| -> aepic_core::Result<()> {
-        create_panel_hook_inner(refcon_p, container, out_function_table, out_refcon)
-    }));
-    match result {
-        Ok(Ok(())) => 0,
-        Ok(Err(e)) => {
-            aepic_core::ffi::log_error("create panel hook", &e);
-            if e.code != 0 {
-                e.code
-            } else {
-                -1
-            }
-        }
-        Err(_) => {
-            aepic_core::ffi::log_line("aepic: create panel hook panicked");
-            -1
-        }
-    }
-}
-
-fn create_panel_hook_inner(
-    refcon_p: AEGP_CreatePanelRefcon,
-    container: AEGP_PlatformViewRef,
-    out_function_table: *mut AEGP_PanelFunctions1,
-    out_refcon: *mut AEGP_PanelRefcon,
-) -> aepic_core::Result<()> {
-    if container.is_null() {
-        return Err(aepic_core::AeError::local("null panel container"));
-    }
-    // `AEGP_PlatformViewRef` is `NSView*` on 64-bit macOS.
-    let container_view: &NSView = unsafe { &*(container as *mut NSView) };
-    let mtm = MainThreadMarker::new()
-        .ok_or_else(|| aepic_core::AeError::local("create panel hook off main thread"))?;
-
-    let bounds = container_view.bounds();
-    let (width, height) = (
-        if bounds.size.width > 0.0 {
-            bounds.size.width as f32
-        } else {
-            PANEL_DEFAULT_WIDTH as f32
-        },
-        if bounds.size.height > 0.0 {
-            bounds.size.height as f32
-        } else {
-            PANEL_DEFAULT_HEIGHT as f32
-        },
-    );
-
-    let backend = match CpuiHost::new(
-        PanelApp::new(refcon_p as AEGP_GlobalRefcon),
-        width,
-        height,
-        1.0,
-    ) {
-        Ok(host) => Box::new(host) as Box<dyn PanelBackend>,
-        Err(e) => {
-            aepic_core::ffi::log_error("cpui host init", &aepic_core::AeError::local(e.to_string()));
-            return Err(aepic_core::AeError::local("cpui host init failed"));
-        }
-    };
-    install_panel(container_view, mtm, backend);
-
-    if out_function_table.is_null() || out_refcon.is_null() {
-        return Err(aepic_core::AeError::local("null panel out-params"));
-    }
-    unsafe {
-        let table = &mut *out_function_table;
-        table.GetSnapSizes = Some(get_snap_sizes);
-        table.PopulateFlyout = Some(populate_flyout);
-        table.DoFlyoutCommand = Some(do_flyout_command);
-        *out_refcon = refcon_p as AEGP_PanelRefcon;
-    }
-    aepic_core::ffi::log_line("aepic: panel created");
-    Ok(())
-}
-
-#[allow(non_snake_case)]
-unsafe extern "C" fn get_snap_sizes(
-    _refcon: AEGP_PanelRefcon,
-    snap_sizes: *mut A_LPoint,
-    num_sizes_p: *mut A_long,
-) -> A_Err {
-    if snap_sizes.is_null() || num_sizes_p.is_null() {
-        return -1;
-    }
-    // `panel.default_size` in aepic.toml is the panel's snap size.
-    unsafe {
-        *snap_sizes = A_LPoint {
-            x: PANEL_DEFAULT_WIDTH as i32,
-            y: PANEL_DEFAULT_HEIGHT as i32,
-        };
-        *num_sizes_p = 1;
-    }
-    0
-}
-
-#[allow(non_snake_case)]
-unsafe extern "C" fn populate_flyout(
-    _refcon: AEGP_PanelRefcon,
-    _items_p: *mut AEGP_FlyoutMenuItem,
-    in_out_num_items_p: *mut A_long,
-) -> A_Err {
-    if in_out_num_items_p.is_null() {
-        return -1;
-    }
-    unsafe { *in_out_num_items_p = 0 };
-    0
-}
-
-#[allow(non_snake_case)]
-unsafe extern "C" fn do_flyout_command(
-    _refcon: AEGP_PanelRefcon,
-    _command_id: AEGP_FlyoutMenuCmdID,
-) -> A_Err {
-    0
+// The whole registration surface — PiPL discovery exports, the AEGP
+// entry point, menu/panel hooks and the CPUI panel embed — is generated
+// by the framework. Plugin code starts at `ui::PanelApp` and the
+// `PluginContext` init callback.
+aepic_panel::plugin! {
+    app: ui::PanelApp,
+    name_z: PLUGIN_NAME_Z,
+    match_name_z: PLUGIN_MATCH_NAME_Z,
+    match_name: PLUGIN_MATCH_NAME,
+    title: PANEL_TITLE,
+    width: PANEL_DEFAULT_WIDTH,
+    height: PANEL_DEFAULT_HEIGHT,
+    commands: &[],
 }

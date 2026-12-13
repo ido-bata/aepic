@@ -6,21 +6,40 @@
 //!     [`plugin`])
 //!   * RAII undo groups ([`ae::UndoGroup`])
 //!   * menu command / panel registration glue ([`plugin`])
-//!   * AEGP business operations ([`actions`])
+//!   * main-thread dispatch so worker threads can reach AE safely
+//!     ([`context::AeContext`], [`dispatch`])
+//!   * typed AEGP operations (project / comp / layer / property /
+//!     keyframe, re-exported at the crate root) on top of
+//!     [`context::AeContext`]
 //!
-//! Threading: all `Ae` methods are FFI calls into After Effects and must
-//! run on the AE main thread. `Ae` holds raw pointers and is therefore
-//! neither `Send` nor `Sync`.
+//! Threading: raw `Ae` is `!Send`/`!Sync` and only valid on the AE main
+//! thread. [`context::AeContext`] is the `Send + Sync` handle plugin code
+//! uses from any thread; every call is marshalled onto the main thread
+//! through the AEGP idle hook.
+//!
+//! Low-level boundary: [`ae::Ae`] and [`plugin::PluginState::ae`] expose
+//! the raw suite tables for the AE main thread only. They exist for the
+//! script bridge and for suite calls the typed API does not cover yet;
+//! plugin feature code should prefer the typed API above.
 
-pub mod actions;
 pub mod ae;
+pub mod context;
+pub mod dispatch;
 pub mod error;
 pub mod ffi;
 #[cfg(feature = "e2e")]
 pub mod harness;
+mod mem;
+mod model;
 pub mod plugin;
+// `model` is private; its types are re-exported at the crate root.
 pub mod script;
 
 pub use ae::{Ae, UndoGroup};
+pub use context::AeContext;
 pub use error::{AeError, Result};
-pub use plugin::{entry_point, PanelSpec, PluginState};
+pub use model::{
+    Comp, Interpolation, Item, ItemKind, Keyframe, Layer, Project, Property, StreamValue,
+};
+pub use plugin::{entry_point, PanelCommand, PanelSpec, PluginContext, PluginState};
+pub use script::{execute_script, ScriptContext, ScriptError};

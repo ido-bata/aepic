@@ -21,12 +21,27 @@ mod suite {
     pub const COMP: (&str, i32) = ("AEGP Comp Suite", 27);
     pub const UTILITY: (&str, i32) = ("AEGP Utility Suite", 13);
     pub const MEMORY: (&str, i32) = ("AEGP Memory Suite", 1);
+    pub const PROJ: (&str, i32) = ("AEGP Proj Suite", 9);
+    pub const LAYER: (&str, i32) = ("AEGP Layer Suite", 15);
+    pub const STREAM: (&str, i32) = ("AEGP Stream Suite", 12);
+    pub const KEYFRAME: (&str, i32) = ("AEGP Keyframe Suite", 5);
 }
 
 /// Borrowed view of the AEGP suites aepic uses.
 ///
 /// Raw pointers into AE-owned suite tables. Valid for the lifetime of the
 /// plugin; suites are reference-counted by `AcquireSuite`/`ReleaseSuite`.
+///
+/// `Ae` is `!Send`/`!Sync`: every suite call must run on the AE main
+/// thread. Worker threads go through [`crate::AeContext`], which
+/// marshals calls onto the main thread via the idle hook.
+///
+/// ```compile_fail
+/// use aepic_core::Ae;
+/// fn needs_send<T: Send>() {}
+/// // `&Ae` is `!Send` — suite access is main-thread only:
+/// needs_send::<&Ae>();
+/// ```
 pub struct Ae {
     spbasic: *const SPBasicSuite,
     plugin_id: AEGP_PluginID,
@@ -37,6 +52,10 @@ pub struct Ae {
     comp: *const AEGP_CompSuite13,
     utility: *const AEGP_UtilitySuite6,
     memory: *const AEGP_MemorySuite1,
+    proj: *const AEGP_ProjSuite6,
+    layer: *const AEGP_LayerSuite9,
+    stream: *const AEGP_StreamSuite7,
+    keyframe: *const AEGP_KeyframeSuite5,
 }
 
 impl Ae {
@@ -68,24 +87,20 @@ impl Ae {
             Ok(suite)
         };
 
-        let register = acquire(suite::REGISTER.0, suite::REGISTER.1)? as *const AEGP_RegisterSuite5;
-        let command = acquire(suite::COMMAND.0, suite::COMMAND.1)? as *const AEGP_CommandSuite1;
-        let panel = acquire(suite::PANEL.0, suite::PANEL.1)? as *const AEGP_PanelSuite1;
-        let item = acquire(suite::ITEM.0, suite::ITEM.1)? as *const AEGP_ItemSuite9;
-        let comp = acquire(suite::COMP.0, suite::COMP.1)? as *const AEGP_CompSuite13;
-        let utility = acquire(suite::UTILITY.0, suite::UTILITY.1)? as *const AEGP_UtilitySuite6;
-        let memory = acquire(suite::MEMORY.0, suite::MEMORY.1)? as *const AEGP_MemorySuite1;
-
         Ok(Ae {
             spbasic,
             plugin_id,
-            register,
-            command,
-            panel,
-            item,
-            comp,
-            utility,
-            memory,
+            register: acquire(suite::REGISTER.0, suite::REGISTER.1)? as *const AEGP_RegisterSuite5,
+            command: acquire(suite::COMMAND.0, suite::COMMAND.1)? as *const AEGP_CommandSuite1,
+            panel: acquire(suite::PANEL.0, suite::PANEL.1)? as *const AEGP_PanelSuite1,
+            item: acquire(suite::ITEM.0, suite::ITEM.1)? as *const AEGP_ItemSuite9,
+            comp: acquire(suite::COMP.0, suite::COMP.1)? as *const AEGP_CompSuite13,
+            utility: acquire(suite::UTILITY.0, suite::UTILITY.1)? as *const AEGP_UtilitySuite6,
+            memory: acquire(suite::MEMORY.0, suite::MEMORY.1)? as *const AEGP_MemorySuite1,
+            proj: acquire(suite::PROJ.0, suite::PROJ.1)? as *const AEGP_ProjSuite6,
+            layer: acquire(suite::LAYER.0, suite::LAYER.1)? as *const AEGP_LayerSuite9,
+            stream: acquire(suite::STREAM.0, suite::STREAM.1)? as *const AEGP_StreamSuite7,
+            keyframe: acquire(suite::KEYFRAME.0, suite::KEYFRAME.1)? as *const AEGP_KeyframeSuite5,
         })
     }
 
@@ -126,6 +141,38 @@ impl Ae {
     /// `AEGP_MemorySuite1` table.
     pub(crate) fn memory(&self) -> &AEGP_MemorySuite1 {
         unsafe { &*self.memory }
+    }
+
+    /// `AEGP_ProjSuite6` table.
+    pub(crate) fn proj(&self) -> &AEGP_ProjSuite6 {
+        unsafe { &*self.proj }
+    }
+
+    /// `AEGP_LayerSuite9` table.
+    pub(crate) fn layer(&self) -> &AEGP_LayerSuite9 {
+        unsafe { &*self.layer }
+    }
+
+    /// `AEGP_StreamSuite7` table.
+    pub(crate) fn stream(&self) -> &AEGP_StreamSuite7 {
+        unsafe { &*self.stream }
+    }
+
+    /// `AEGP_KeyframeSuite5` table.
+    pub(crate) fn keyframe(&self) -> &AEGP_KeyframeSuite5 {
+        unsafe { &*self.keyframe }
+    }
+
+    /// Wake AE's idle routines. Safe to call from any thread (the SDK
+    /// documents `AEGP_CauseIdleRoutinesToBeCalled` as thread-safe and
+    /// asynchronous); used by the background dispatcher.
+    pub(crate) fn cause_idle(&self) {
+        let f = self.utility().AEGP_CauseIdleRoutinesToBeCalled;
+        if let Some(f) = f {
+            unsafe {
+                let _ = f();
+            }
+        }
     }
 
     /// Insert a command into the Window menu and return its command id.
@@ -258,6 +305,11 @@ impl Drop for Ae {
                     suite::ITEM,
                     suite::COMP,
                     suite::UTILITY,
+                    suite::MEMORY,
+                    suite::PROJ,
+                    suite::LAYER,
+                    suite::STREAM,
+                    suite::KEYFRAME,
                 ] {
                     if let Ok(name_z) = std::ffi::CString::new(name) {
                         acquire(name_z.as_ptr(), version);
