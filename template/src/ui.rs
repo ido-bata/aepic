@@ -49,21 +49,33 @@ impl PanelApp {
 impl App for PanelApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         ui.text(PANEL_TITLE);
-        ui.text_input(&mut self.layer_name)
-            .placeholder("Null layer name");
-        if ui.button("Create Null Layer").primary().clicked() {
+        let name_input = ui
+            .text_input(&mut self.layer_name)
+            .placeholder("Null layer name")
+            .response();
+        let create_button = ui.button("Create Null Layer").primary().response();
+        if create_button.clicked() {
             self.status = actions::create_null_layer(self.state(), &self.layer_name)
                 .map(|_| format!("Created '{}'", logic::layer_name_or_default(&self.layer_name)))
                 .unwrap_or_else(|e| format!("Failed: {e}"));
         }
-        if ui.button("TS: AE version").clicked() {
+        let script_button = ui.button("TS: AE version").response();
+        if script_button.clicked() {
             self.status = scripts_status(self.state());
         }
         if !self.status.is_empty() {
             ui.text(&self.status);
         }
+        #[cfg(not(feature = "e2e"))]
+        let _ = name_input;
         #[cfg(feature = "e2e")]
-        harness::publish(&self.status, &self.layer_name);
+        harness::publish(
+            &self.status,
+            &self.layer_name,
+            name_input.rect(),
+            create_button.rect(),
+            script_button.rect(),
+        );
     }
 }
 
@@ -82,6 +94,7 @@ fn scripts_status(state: &PluginState) -> String {
 #[cfg(feature = "e2e")]
 mod harness {
     use super::*;
+    use crate::generated::config::{PLUGIN_ID, PLUGIN_VERSION};
     use aepic_core::harness as boundary;
     use aepic_core::plugin::PluginState;
     use aepic_sys::AEGP_GlobalRefcon;
@@ -95,8 +108,35 @@ mod harness {
         if let Ok(mut slot) = REFCON.lock() {
             *slot = Some(refcon as usize);
         }
+        // Bind the file protocol to this plugin build so `aepic test`
+        // can prove it is driving this exact plugin (per-plugin trigger
+        // path + identity-checked ready marker).
+        aepic_panel::harness::identify(PLUGIN_ID, PLUGIN_VERSION);
         boundary::set_state_provider(state_provider);
         boundary::register_invoker("ping", |_| Ok(json!({ "pong": true })));
+        boundary::register_invoker("session_begin", |_| {
+            with_script_ctx(|ctx| {
+                scripts::session_begin(ctx).map(|_| json!({ "session": "begun" }))
+            })
+        });
+        boundary::register_invoker("session_end", |_| {
+            with_script_ctx(|ctx| {
+                scripts::session_end(ctx).map(|closed| json!({ "closed": closed }))
+            })
+        });
+        boundary::register_invoker("ae_counts", |_| {
+            with_script_ctx(|ctx| {
+                scripts::ae_counts(ctx).map(|c| json!({ "items": c.items, "comps": c.comps }))
+            })
+        });
+        boundary::register_invoker("comp_layer_count", |_| {
+            with_script_ctx(|ctx| scripts::comp_layer_count(ctx).map(|n| json!({ "layers": n })))
+        });
+        boundary::register_invoker("comp_layer_names", |_| {
+            with_script_ctx(|ctx| {
+                scripts::comp_layer_names(ctx).map(|names| json!({ "names": names }))
+            })
+        });
         boundary::register_invoker("new_project", |_| {
             with_script_ctx(|ctx| {
                 scripts::ensure_project(ctx)
@@ -151,13 +191,30 @@ mod harness {
     }
 
     /// Called from `ui()` every frame; keeps the published snapshot cheap.
-    pub fn publish(status: &str, layer_name: &str) {
+    /// Widget rects come from last frame's layout (empty on frame one);
+    /// `aepic test` clicks their centers to drive the real input path.
+    pub fn publish(
+        status: &str,
+        layer_name: &str,
+        name_input: cpui::Rect,
+        create_button: cpui::Rect,
+        script_button: cpui::Rect,
+    ) {
         if let Ok(mut slot) = SNAPSHOT.lock() {
             *slot = Some(json!({
                 "status": status,
                 "layer_name": layer_name,
+                "rects": {
+                    "name_input": rect_json(name_input),
+                    "create_button": rect_json(create_button),
+                    "script_button": rect_json(script_button),
+                },
             }));
         }
+    }
+
+    fn rect_json(rect: cpui::Rect) -> Value {
+        json!({ "x": rect.x, "y": rect.y, "w": rect.w, "h": rect.h })
     }
 
     fn state_provider() -> Value {

@@ -18,7 +18,13 @@ crate-type = ["cdylib", "rlib"]
 plugin-bundle = []
 # Non-intrusive E2E file protocol + plugin test hooks. Never enabled for
 # release plugins; `aepic build --e2e` / `aepic test` turn it on.
-e2e = ["aepic-core/e2e"]
+# CGEvent bindings back the `key_os` OS-level injection command.
+e2e = [
+    "aepic-core/e2e",
+    "objc2-core-graphics/CGEvent",
+    "objc2-core-graphics/CGEventSource",
+    "objc2-core-graphics/CGEventTypes",
+]
 
 [dependencies]
 aepic-sys = { path = "../aepic-sys" }

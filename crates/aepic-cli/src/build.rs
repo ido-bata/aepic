@@ -45,6 +45,14 @@ pub fn run(args: &[String]) -> ExitCode {
         i += 1;
     }
 
+    // A release artifact must never carry the e2e test boundary; the
+    // two feature sets are mutually exclusive so a distributable build
+    // cannot accidentally ship the protocol.
+    if release && e2e {
+        eprintln!("error: --release and --e2e are mutually exclusive\n\n{USAGE}");
+        return ExitCode::from(2);
+    }
+
     let cfg = match ProjectConfig::load(std::path::Path::new(".")) {
         Ok(c) => c,
         Err(e) => {
@@ -63,6 +71,20 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Path of the executable inside the bundle `install` would place in
+/// the resolved plug-in dir — used by `aepic test` to fingerprint the
+/// installed build for the E2E ready-marker check.
+pub fn installed_exe_path(cfg: &ProjectConfig, plugins_dir: Option<PathBuf>) -> Option<PathBuf> {
+    let dir = plugins_dir
+        .or_else(|| cfg.ae_plugins_dir.clone())
+        .or_else(bundle::default_plugins_dir)?;
+    Some(
+        dir.join(format!("{}.bundle", cfg.plugin_name))
+            .join("Contents/MacOS")
+            .join(cfg.crate_name.replace('-', "_")),
+    )
 }
 
 /// Build + assemble + optionally install; returns the bundle path.
@@ -99,6 +121,12 @@ pub fn execute(
         return Err(format!("cdylib not found at {}", bin.display()));
     }
 
+    // Distribution contract: a non-e2e build must contain no test
+    // boundary. Fail before assembly rather than after install.
+    if !e2e {
+        bundle::check_release_boundary(&bin)?;
+    }
+
     let bundle_spec = BundleSpec {
         bundle_name: format!("{}.bundle", cfg.plugin_name),
         executable_name: cfg.crate_name.replace('-', "_"),
@@ -121,6 +149,25 @@ pub fn execute(
             .or_else(bundle::default_plugins_dir)
             .ok_or("no home directory for default plug-in path")?;
         let dest = bundle::install(&bundle_path, &dir).map_err(|e| e.to_string())?;
+        // Verify the installed executable is byte-identical to the
+        // build output so a stale or partial install cannot fake a
+        // later `aepic test --e2e` pass.
+        let src_exe = bundle_path
+            .join("Contents/MacOS")
+            .join(&bundle_spec.executable_name);
+        let dst_exe = dest
+            .join("Contents/MacOS")
+            .join(&bundle_spec.executable_name);
+        let same = std::fs::read(&src_exe)
+            .ok()
+            .zip(std::fs::read(&dst_exe).ok())
+            .is_some_and(|(a, b)| a == b);
+        if !same {
+            return Err(format!(
+                "installed executable at {} does not match the build output",
+                dst_exe.display()
+            ));
+        }
         println!("installed {}", dest.display());
     }
     Ok(bundle_path)

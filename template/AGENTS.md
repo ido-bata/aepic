@@ -48,18 +48,37 @@ aepic test --e2e     # builds with the e2e feature, launches AE,
 ```
 
 `--e2e` builds are for testing only: they enable the file protocol and
-auto-show the panel. Never ship an `e2e`-featured build.
+auto-show the panel, and `aepic build` refuses `--release --e2e` and
+verifies release binaries carry no test-boundary strings. Never ship an
+`e2e`-featured build.
 
 ## E2E file protocol (e2e builds only)
 
-The panel polls `$TMPDIR/aepic-e2e.trigger` (override with
-`AE_E2E_TRIGGER`) every 0.4 s. Write one command per line; results
+The protocol is bound to this plugin's `plugin.identifier`: the panel
+polls `$TMPDIR/aepic-e2e-<sanitized id>.trigger` (override the whole
+path with `AE_E2E_TRIGGER`) every 0.4 s and writes a
+`ready <id> <version>` marker that `aepic test` verifies before driving
+commands — stale markers and foreign plugins are rejected. Results
 append to `<trigger>.result` as `ok <payload>` / `err <message>`:
 
 - `click <x> <y>` — primary-button click at logical panel coords
 - `key <name> [mods] [text]` — e.g. `key z cmd`, `key a hello`
+- `key_os <name> [mods]` — OS-level CGEvent into AE's event stream;
+  reaches menu key equivalents (`key` stops at the responder chain)
 - `state` — the JSON snapshot published by `ui.rs`'s harness module
+  (includes published widget `rects` for deterministic clicking)
 - `invoke <name> [json]` — named invokers registered in `ui.rs`
+  (`ping`, `session_begin`, `session_end`, `ae_counts`,
+  `comp_layer_count`, `comp_layer_names`, `new_project`, `new_comp`,
+  `create_null`)
+
+`click`/`key` inject at the PanelBackend/CPUI dispatch level — they
+exercise CPUI hit-testing, actions, AEGP calls and responder-chain
+forwarding, but not menu key equivalents or OS-level event delivery
+(`key_os` covers that level). `session_begin` refuses to
+run against a project that already has items, and `session_end` closes
+the test project without saving, so the suite never modifies a user's
+AE session.
 
 Plugin state/invokers are registered through `aepic_core::harness`
 (see the `harness` module in `src/ui.rs`).
