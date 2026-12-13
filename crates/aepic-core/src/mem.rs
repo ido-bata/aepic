@@ -33,14 +33,18 @@ pub(crate) fn read_mem_bytes(ae: &Ae, handle: AEGP_MemHandle) -> Result<Vec<u8>>
     let mut size: AEGP_MemSize = 0;
     unsafe {
         check_aerr("AEGP_LockMemHandle", lock(handle, &mut ptr))?;
-        check_aerr("AEGP_GetMemHandleSize", size_of(handle, &mut size))?;
-        let bytes = if ptr.is_null() || size == 0 {
-            Vec::new()
-        } else {
-            std::slice::from_raw_parts(ptr.cast::<u8>(), size as usize).to_vec()
-        };
+        // Unlock on every path: an early `?` here would leave the handle
+        // locked for its remaining lifetime.
+        let result = (|| {
+            check_aerr("AEGP_GetMemHandleSize", size_of(handle, &mut size))?;
+            Ok(if ptr.is_null() || size == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(ptr.cast::<u8>(), size as usize).to_vec()
+            })
+        })();
         let _ = unlock(handle);
-        Ok(bytes)
+        result
     }
 }
 
