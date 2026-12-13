@@ -35,7 +35,7 @@ issue #35 により、v0.2.0 から framework crates を crates.io に公開す�
 - **パッケージ内容**: `cargo package --list` で検査済み。SDK・生成 FFI binding・個人パス・秘密情報は含まない。`aepic-cli` は `template/` を crate 内に同梱する（`include_dir` が crate root 外を参照しないよう `crates/aepic-cli/template/` へ移動済み）。e2e 機能は `#[cfg(feature = "e2e")]` で gate され、release binary への混入は `check_release_boundary` が拒否する。
 - **依存**: workspace 内 crate は `path + version` 併記で、公開 manifest では version 解決になる。外部依存はすべて crates.io 公開済み版に pin。
 - **template の依存解決**: `aepic new` が生成する `Cargo.toml` は **publish 実施と同じ commit で** git+tag から crates.io `version` pin へ切り替える。それ以前に切り替えると未公開 crate を参照して scaffold 直後の `cargo build` が失敗するため、切替は publish runbook の必須 step とする。
-- **version**: crates の `version` は release tag の `vX.Y.Z` と一致させる。v0.1.0 は git tag のみで crates.io には公開しない（公開済み tag の内容と crate 内容を一致させられないため。v0.1.0 を crates.io に出す場合は tag 時点の tree から別途 publish が必要）。
+- **version**: crates の `version` は release tag の `vX.Y.Z` と一致させる。v0.1.0 は git tag のみで crates.io には公開しない（公開済み tag の内容と crate 内容を一致させられないため。v0.1.0 を crates.io に出す場合は tag 時点の tree から別途 publish が必要）。tag 未作成の間に `cargo install --git --rev <sha>` で開発版を入れた場合、`aepic new` は `tag = "v<version>"` を生成するため、tag が存在しないか旧版を指すと scaffold 直後の build が失敗または旧 framework に pin される。release candidate 期間中の外部検証は生成 `Cargo.toml` の `tag` を検証対象 `rev` に書き換えて行う。
 - **Adobe SDK ライセンス境界**: SDK 資産は一切同梱しない（ADR-0001/0003）。`aepic-sys` は利用者環境の SDK を build 時に解決し、SDK 非依存環境では shim で build できる。`aepic doctor` / `AESDK_ROOT` / `~/.config/aepic/config.toml` で各利用者がローカル解決する。SDK 非依存の検証（`cargo build`/`test`、TS パイプライン）は SDK 無し環境でも再現できる。
 
 ## リリース手順（release candidate）
