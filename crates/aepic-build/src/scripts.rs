@@ -185,8 +185,7 @@ fn strip_module_syntax(js: &str, file: &Path) -> Result<String, String> {
             continue;
         }
         let is_export = trimmed.starts_with("export")
-            && trimmed[6..]
-                .starts_with(|c: char| c.is_whitespace() || matches!(c, '{' | '*'));
+            && trimmed[6..].starts_with(|c: char| c.is_whitespace() || matches!(c, '{' | '*'));
         if is_export {
             let rest = trimmed[6..].trim_start();
             let head = rest.split_whitespace().next().unwrap_or("");
@@ -590,7 +589,10 @@ fn is_rust_keyword(s: &str) -> bool {
 /// serde rename keeps the JSON key intact).
 fn rust_ident(name: &str) -> String {
     let s = snake(name);
-    if matches!(s.as_str(), "self" | "Self" | "super" | "crate" | "true" | "false") {
+    if matches!(
+        s.as_str(),
+        "self" | "Self" | "super" | "crate" | "true" | "false"
+    ) {
         return format!("{s}_");
     }
     if is_rust_keyword(&s) {
@@ -969,10 +971,12 @@ mod tests {
     fn optional_flag_is_captured() {
         let mut gen = Gen::default();
         rust_type(
-            &desc(r#"{"kind":"object","name":"Opt","fields":[
+            &desc(
+                r#"{"kind":"object","name":"Opt","fields":[
                 {"name":"maybe","type":{"kind":"string"},"optional":true},
                 {"name":"req","type":{"kind":"string"},"optional":false}
-            ]}"#),
+            ]}"#,
+            ),
             "f()",
             &mut gen,
         )
@@ -1046,8 +1050,11 @@ mod lint_tests {
     #[test]
     fn export_forms() {
         // Inline value exports lose the keyword and keep the body.
-        let ok = strip_module_syntax("export function f() {}\nexport var x = 1;\n", Path::new("t.js"))
-            .unwrap();
+        let ok = strip_module_syntax(
+            "export function f() {}\nexport var x = 1;\n",
+            Path::new("t.js"),
+        )
+        .unwrap();
         assert!(ok.contains("function f() {}"));
         assert!(ok.contains("var x = 1;"));
         assert!(!ok.contains("export"));
@@ -1059,7 +1066,10 @@ mod lint_tests {
             "export default function f() {}",
             "export enum E { A }",
         ] {
-            assert!(strip_module_syntax(bad, Path::new("t.js")).is_err(), "{bad}");
+            assert!(
+                strip_module_syntax(bad, Path::new("t.js")).is_err(),
+                "{bad}"
+            );
         }
         // Identifier prefixes must not be mistaken for keywords.
         let ok = strip_module_syntax("var exporter = 1;\nvar import_x = 2;\n", Path::new("t.js"))
