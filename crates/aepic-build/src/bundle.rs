@@ -125,6 +125,24 @@ pub fn assemble(
     Ok(bundle)
 }
 
+/// Escapes the five XML-special characters for plist string content.
+/// `check_display_name` permits `&`/`<`/`>` in plugin names, so values
+/// must be escaped here or the emitted plist is malformed.
+fn xml_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn info_plist(spec: &BundleSpec) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -143,10 +161,10 @@ fn info_plist(spec: &BundleSpec) -> String {
          \t<key>CFBundleSupportedPlatforms</key>\n\
          \t<array>\n\t\t<string>MacOSX</string>\n\t</array>\n\
          </dict>\n</plist>\n",
-        exe = spec.executable_name,
-        id = spec.id,
-        name = spec.display_name,
-        ver = spec.version,
+        exe = xml_escape(&spec.executable_name),
+        id = xml_escape(&spec.id),
+        name = xml_escape(&spec.display_name),
+        ver = xml_escape(&spec.version),
     )
 }
 
@@ -279,6 +297,33 @@ mod tests {
         );
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn info_plist_escapes_xml_specials() {
+        let spec = BundleSpec {
+            display_name: "A&B <Tools>".to_string(),
+            id: "com.example.a-b".to_string(),
+            version: "0.1.0".to_string(),
+            ..BundleSpec::new("x")
+        };
+        let plist = info_plist(&spec);
+        assert!(plist.contains("<string>A&amp;B &lt;Tools&gt;</string>"));
+        assert!(!plist.contains("A&B"));
+        // Every raw `&` must start a valid entity — no stray ampersands.
+        let mut rest = plist.as_str();
+        while let Some(pos) = rest.find('&') {
+            let entity = &rest[pos..];
+            assert!(
+                entity.starts_with("&amp;")
+                    || entity.starts_with("&lt;")
+                    || entity.starts_with("&gt;")
+                    || entity.starts_with("&quot;")
+                    || entity.starts_with("&apos;"),
+                "bare ampersand in plist: {entity}"
+            );
+            rest = &entity[1..];
+        }
     }
 
     #[test]
