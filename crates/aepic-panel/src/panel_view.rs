@@ -675,9 +675,7 @@ pub fn install_panel(container: &NSView, mtm: MainThreadMarker, backend: Box<dyn
     // exists, so the view lives until the plugin unloads (process exit),
     // matching the e2e executor's "plugin lifetime" retention.
     let wake_view = WakeView(view.clone());
-    view.with_backend(|b| {
-        b.set_wake_sink(Arc::new(move || wake_view.request_frame()))
-    });
+    view.with_backend(|b| b.set_wake_sink(Arc::new(move || wake_view.request_frame())));
     let nsview = view.as_super();
     let bounds = container.bounds();
     nsview.setFrame(bounds);

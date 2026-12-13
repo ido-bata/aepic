@@ -101,6 +101,14 @@
 - **実 AE で発見・修正した bug**: `Layer::name` が rename 未実施 layer で空文字を返す問題（SDK 仕様では `utf_layer_name` が空の時 `utf_source_name` へ fallback。ProjDumper.cpp 準拠に修正）、`aepic test` の AE process 検出が全 version の `After Effects` を拾う問題（resolved app path で scope）、e2e feature が `AEGP_RegisterIdleHook` を二重登録して AE plugin verification の modal dialog で main runloop を凍結する問題（`PanelSpec::on_idle` 経由で単一 dispatch idle hook に集約）
 - **実 AE E2E（AE 2027, macOS）**: `examples/layerbatch` 全項目 PASS（route B AEGP ops・route C typed bridge・OS-level undo・background duplicate・session lifecycle）。template 由来 project（`.tmp/macrotest`）も **2 plugin 同時 resident で全項目 PASS** — click/key 入力・実 undo・error path を含む。`layers_by_name` の smoke 期待値を comp stack 順に修正
 
+## 追補 2: release-0-2-0 review 指摘への対応（2026-12-14 再 open 分）
+
+再レビューで指摘された残存 AC を以下で解消した（branch `34`、PR は release-0-2-0 宛）。
+
+- **生成物の鮮度（#34）**: `aepic_build::plugin::emit` が codegen 入力（`aepic.toml` + scripts entry 配下の全 file、path+内容を FNV-1a で畳み込み）の fingerprint を `src/generated/fingerprint.txt` に記録。toolchain 非搭載環境で committed `src/generated/` snapshot を再利用する build script は `plugin::inputs_fingerprint` で再計算・照合し、stale なら build を panic させる（`examples/layerbatch/build.rs` で実装・実測: stale→panic / fresh→warning 付き再利用 / toolchain 有→再生成で fingerprint 不変）。`inputs_fingerprint` の determinism・入力範囲・scripts dir 外の非対象化を unit test で固定。
+- **実用 plugin の実 UI 駆動（#34）**: e2e smoke が `state` protocol の widget `rects` を使い、prefix input への実 click・1 文字ずつの `key` 入力・rename/opacity/ramp/duplicate 各 button の実 click を駆動し、status text と ExtendScript DOM invoker の両面で結果を検証。選択状態は `deselect_all`+`select_layers` でピン留め（AE が duplicate layer を選択し続けるため）。
+- **非同期 UI 更新の framework 欠陥（#34 で発見・修正）**: `cpui::App::ui` の `ui.waker()` が no-op で、worker thread 完了後に panel が再描画されない実害を route-A e2e が検出。`CpuiHost` が `Context::set_waker` で実 waker を install し、`PanelBackend::set_wake_sink` → `performSelectorOnMainThread` → `renderFrameFromWake:` で AE メインスレッドの frame を要求する経路を追加。`docs/api-reference.md` と template `AGENTS.md` に `ui.waker()` の契約を記載。example は `background_duplicate` に `Waker` を渡す形に更新し、実 AE で status 遷移 "Duplicating…" → "Duplicated 6 layer(s)" を確認。
+
 ## 総括
 
 - **実装済み**: 設計の全 In-Scope 項目。unsafe/FFI/SDK/OS 固有処理は framework 内に封じ込め、plugin 開発者は safe API + typed TS + CLI のみで開発できる。

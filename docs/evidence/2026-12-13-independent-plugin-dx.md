@@ -62,13 +62,20 @@ AEGP 呼び出し結果を独立 API surface で裏付ける:
 - e2e feature が `AEGP_RegisterIdleHook` を二重登録 → AE plugin verification の modal dialog が main runloop を凍結（「startup dialog?」の正体）。`PanelSpec::on_idle` で単一 dispatch idle hook に集約
 - smoke script の `Buffer.toString('utf8')` typo、`layers_by_name` の期待順（comp stack 順）を修正
 
+## 追補: review 再指摘への対応（route A 実 UI 駆動 + 生成物鮮度）
+
+release-0-2-0 の再レビューで「正常系テストの成功だけでは実用性の証明にならない」「生成物の鮮度保証が無い」と指摘され、以下を追加した（branch `34`）。
+
+- **route A の実 UI 駆動**: 従来の smoke は invoker/state 経由の検証が中心だったため、`state` protocol が公開する widget `rects` を使い、prefix input への click + 1 文字ずつの `key` 入力、rename/opacity/ramp/duplicate 各 button の実 click を追加。typing→rename→opacity→ramp→background duplicate を status text と DOM invoker の両面で検証し、実 AE 2027 で全項目 PASS。この過程で **`ui.waker()` が no-op で worker 完了後に panel が再描画されない framework 欠陥**を検出し、`CpuiHost` の `Context::set_waker` + `PanelBackend::set_wake_sink` + `performSelectorOnMainThread` の main-thread frame 経路を実装（`docs/api-reference.md` / template `AGENTS.md` に契約を記載）。
+- **生成物の鮮度**: `emit` が `src/generated/fingerprint.txt`（`aepic.toml` + scripts entry 配下の FNV-1a fingerprint）を出力し、toolchain 非搭載時の snapshot 再利用は `plugin::inputs_fingerprint` 照合で stale を panic させる。fresh/stale/toolchain 有の 3 経路を実測し、fingerprint の determinism・入力範囲を unit test で固定。
+
 ## repo 収録時の差分（`examples/layerbatch/`）
 
-開発物をそのまま commit すると repo の lint gate（guard の clippy check が Git index を toolchain 無しで materialize して `cargo clippy` を実行する）を通らないため、以下を調整した。plugin 固有コード（`actions.rs` / `ui.rs` / `logic.rs` / `scripts/ae.ts`）は開発時と同一。
+開発物をそのまま commit すると repo の lint gate（guard の clippy check が Git index を toolchain 無しで materialize して `cargo clippy` を実行する）を通らないため、以下を調整した。plugin 固有コード（`actions.rs` / `ui.rs` / `logic.rs` / `scripts/ae.ts`）は開発時と同一（`ui.waker()` 対応の `background_duplicate` 引数追加を除く — 追補参照）。
 
-- `src/generated/` を snapshot として commit し、`build.rs` に「`node_modules` 非存在時は snapshot を再利用」する fallback を追加。`bun install` 済み環境では従来通り `aepic_build::plugin::emit` が pipeline を実行する。
+- `src/generated/` を snapshot として commit し、`build.rs` に「`node_modules` 非存在時は snapshot を再利用」する fallback を追加（`src/generated/fingerprint.txt` との照合で stale snapshot は panic）。`bun install` 済み環境では従来通り `aepic_build::plugin::emit` が pipeline を実行する。
 - framework 側で TS bridge namespace を `__aepic` → `_aepic` に rename（commit `dbd2096`）。生成 bundle が commit されると snake_case identifier 規約に抵触するため。namespace は生成物内部の契約であり利用者 API ではない。
-- 収録後の framework 修正（analyzer の param 名 bug 修正・`export var` 対応・tsconfig 読み込み）を取り込むため rev を更新して `src/generated/` を再生成。stub の引数名が `arg0..` ではなく `name`/`width`/`height`/`duration`/`count`/`step` の実名になり、typed bridge の可読性が向上したことを生成物で確認した。その後の実 AE 検証で見つかった `Layer::name` fallback・idle hook 二重登録・AE process scope の修正を取り込むため `7ef96cb` へ更新。
+- 収録後の framework 修正（analyzer の param 名 bug 修正・`export var` 対応・tsconfig 読み込み）を取り込むため rev を更新して `src/generated/` を再生成。stub の引数名が `arg0..` ではなく `name`/`width`/`height`/`duration`/`count`/`step` の実名になり、typed bridge の可読性が向上したことを生成物で確認した。その後の実 AE 検証で見つかった `Layer::name` fallback・idle hook 二重登録・AE process scope・`ui.waker()` wake plumbing の修正を取り込むため `5dcacb4` へ更新。
 - `tests/smoke.mjs` に異常系（未選択時 `renamed=0`）と background duplicate の invoker（`duplicate_selected` / `duplicate_status`）を追加。harness invoker は framework template 側の e2e 専用コードであり plugin コードではない。
 
 ## bolt-cep 相当 DX との対応

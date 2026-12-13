@@ -21,7 +21,9 @@ optional typed ExtendScript helpers.
 ## The three routes
 
 - **Route A — CPUI state**: UI state lives in `PanelApp`; assert it in
-  E2E via the `state` protocol command.
+  E2E via the `state` protocol command. Background work that finishes
+  off the UI thread must call `ui.waker().wake()` (hand the `Waker` to
+  the worker) or the panel won't repaint until the next input event.
 - **Route B — AEGP direct**: prefer `aepic_core` for anything AE's API
   expresses. Add operations in `actions.rs`.
 - **Route C — TS bridge**: use `scripts/*.ts` only for
