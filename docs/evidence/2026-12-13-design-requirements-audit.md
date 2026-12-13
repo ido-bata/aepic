@@ -89,6 +89,16 @@
 | 拡張: macOS 実用化 | ⏳ #34 で実用 plugin による API/DX 評価中。IME 完全対応・Universal Binary・Notarization は未着手 |
 | 拡張: Windows | ➖ PoC 後（`aepic-panel` の HWND backend 未実装） |
 
+## 追補: 監査後の hardening 修正（同一 stack 内）
+
+本監査の作成後、全 crate の unsafe/FFI 面と dev automation 経路を再レビューし、以下を修正した。いずれも happy path を変えない latent bug / edge case で、独立 plugin 開発と publish 準備の頑健性を上げる。
+
+- **実 AE crash 2 件**（#33）: `PluginState.ae` の dangling `*const Ae`（`Box` 化で解消）、`Utf16Z` の unlock 済み mem handle 受け渡し（Rust buffer 化で解消）
+- **resource safety**: `Ae::new` の suite 取得失敗時 leak、`Layer::name` の `source_h` mem handle leak、`Project::name` の NUL 非保証 buffer、`script::read_mem_handle` / `read_mem_bytes` の unlock 欠落、`entry_point_inner` の登録失敗時 `PluginState` leak
+- **codegen/analyzer**: param 名が常に `argN` になる bug 修正（生成 stub が実名を持つ）、`export var f = function/arrow` の bridge 対応、optional field の `serde(default)`、Rust keyword 衝突、`export *`/`enum` 等の明示拒否、U+2028/2029 escape、numeric index signature の明示失敗、project tsconfig 読み込みによる推論型の `any` 化を解消
+- **build/CLI**: `Info.plist` の XML escape（`plugin.name` に `&`/`<`/`>` を含むと bundle が load 不能だった）、SDK path の inline comment 解釈、PiPL `vers` を `plugin.version` から encode、CLI 引数の missing-value 誤 parse 修正、digit-leading crate 名の無効 lib target 回避、`aepic package` の `HOME` 未設定 panic 解消、`doctor` の SDK resolver 重複を `aepic-sys` 共有実装へ集約、`config.toml` 変更時の bindgen 再実行を保証
+- **検証**: `cargo test --workspace` 全緑、`cargo publish --dry-run` で leaf crate の package/verify 成功（下流は未公開上流依存で想定通り失敗）、example `layerbatch` を最新 rev で再生成し named-param stub を確認
+
 ## 総括
 
 - **実装済み**: 設計の全 In-Scope 項目。unsafe/FFI/SDK/OS 固有処理は framework 内に封じ込め、plugin 開発者は safe API + typed TS + CLI のみで開発できる。
