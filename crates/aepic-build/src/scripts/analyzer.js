@@ -14,13 +14,34 @@ const ts = require('typescript');
 const path = require('path');
 
 const entries = process.argv.slice(2).map((p) => path.resolve(p));
-const program = ts.createProgram(entries, {
+
+// Load the project's tsconfig so inferred types resolve against the
+// same lib and AE DOM declarations `tsc --noEmit` checked; without it
+// signatures touching `app`/`CompItem` degrade to `any`.
+let options = {
   target: ts.ScriptTarget.ES2015,
   module: ts.ModuleKind.CommonJS,
   strict: true,
   skipLibCheck: true,
   types: [],
-});
+};
+let rootNames = entries;
+const cfgPath = ts.findConfigFile(process.cwd(), ts.sys.fileExists, 'tsconfig.json');
+if (cfgPath) {
+  const cfg = ts.readConfigFile(cfgPath, ts.sys.readFile);
+  if (cfg.config) {
+    const parsed = ts.parseJsonConfigFileContent(
+      cfg.config,
+      ts.sys,
+      path.dirname(cfgPath)
+    );
+    if (parsed.errors.length === 0) {
+      options = { ...options, ...parsed.options, types: [] };
+      rootNames = [...new Set([...entries, ...parsed.fileNames])];
+    }
+  }
+}
+const program = ts.createProgram(rootNames, options);
 const checker = program.getTypeChecker();
 const sources = entries
   .map((e) => program.getSourceFile(e))
