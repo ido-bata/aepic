@@ -194,6 +194,9 @@ unsafe fn entry_point_inner(
     });
     let state_ptr = Box::into_raw(state);
     let global_refcon = state_ptr as AEGP_GlobalRefcon;
+    // Reclaims `state_ptr` if registration fails before the death hook
+    // takes ownership (see `guard.0 = null` below).
+    let mut guard = StateGuard(state_ptr);
 
     // Command hook fires when our Window-menu command is invoked. The hook
     // is registered per command id, so every PanelSpec command needs its
@@ -225,11 +228,6 @@ unsafe fn entry_point_inner(
         register_update_menu_hook(plugin_id, Some(update_menu_hook), std::ptr::null_mut()),
     )?;
 
-    check_aerr(
-        "AEGP_RegisterDeathHook",
-        register_death_hook(plugin_id, Some(death_hook), state_ptr as AEGP_DeathRefcon),
-    )?;
-
     // Idle hook drains the dispatch queue so worker threads can reach AE.
     // `AEGP_CauseIdleRoutinesToBeCalled` (called by DispatchHandle) wakes
     // AE when jobs arrive; the hook itself is cheap when the queue is
@@ -257,6 +255,16 @@ unsafe fn entry_point_inner(
         state_ptr as AEGP_CreatePanelRefcon,
     )?;
 
+    // Death hook goes last: once it is registered, AE owns `state_ptr`'s
+    // lifetime and `guard` must not reclaim it. Any failure above this
+    // point drops the guard and frees the state — the death hook was
+    // never registered, so there is no double-free.
+    check_aerr(
+        "AEGP_RegisterDeathHook",
+        register_death_hook(plugin_id, Some(death_hook), state_ptr as AEGP_DeathRefcon),
+    )?;
+    guard.0 = std::ptr::null_mut();
+
     *global_refcon_p = global_refcon;
     log_line(&format!("aepic: plugin '{}' registered", panel.name));
 
@@ -281,6 +289,19 @@ unsafe fn entry_point_inner(
     Ok(())
 }
 
+/// Reclaims a `Box::into_raw`'d `PluginState` on scope exit unless
+/// disarmed. Used to avoid leaking plugin state when registration
+/// fails before the death hook takes ownership.
+struct StateGuard(*mut PluginState);
+
+impl Drop for StateGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            drop(unsafe { Box::from_raw(self.0) });
+        }
+    }
+}
+
 /// Window-menu command dispatch: toggle our panel's visibility.
 #[allow(non_snake_case)]
 unsafe extern "C" fn command_hook(
@@ -291,6 +312,9 @@ unsafe extern "C" fn command_hook(
     _already_handledB: A_Boolean,
     handledPB: *mut A_Boolean,
 ) -> A_Err {
+    if plugin_refconP.is_null() {
+        return 0;
+    }
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
         let state = PluginState::from_global_refcon(plugin_refconP);
         if command == state.command {
@@ -333,6 +357,9 @@ unsafe extern "C" fn update_menu_hook(
     _refconP: AEGP_UpdateMenuRefcon,
     _active_window: AEGP_WindowType,
 ) -> A_Err {
+    if plugin_refconP.is_null() {
+        return 0;
+    }
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
         let state = PluginState::from_global_refcon(plugin_refconP);
         state.ae.set_command_enabled(state.command, true)?;
