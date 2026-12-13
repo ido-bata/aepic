@@ -1,8 +1,8 @@
 mod build;
 mod doctor;
-mod scaffold;
 mod package;
 mod project;
+mod scaffold;
 mod sdk;
 mod test;
 
