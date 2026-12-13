@@ -19,6 +19,7 @@ Scope: template が生成する crates.io `version` pin が、publish 前に隔�
 5. `aepic new scaffold-probe` → 生成 `Cargo.toml` は `aepic-* = { version = "0.2.0" }`（無修正）。
 6. `bun install` → `aepic test` → **PASS**（2 tests）。生成 `Cargo.lock` で aepic-build/core/panel/sys 0.2.0 が registry source + checksum 付きで解決されていることを確認。
 7. `aepic build` → `dist/Scaffold Probe.bundle` 組立成功。
+8. **依存順の逐次検証**: publish 順（`aepic-sys` → `aepic-build` → `aepic-core` → `aepic-panel` → `aepic-cli`）に、各 crate の packaged `.crate` を展開し「その時点で publish 済みの aepic crate のみを含む」filtered local registry + 隔離 `CARGO_HOME` で `cargo metadata` を実行。5 crate すべて resolve OK — `cargo publish` の各 verify build が上流を registry に見つけられることを、手動 repin 無しで再現した。
 
 ## 検証中に見つけて直した問題
 

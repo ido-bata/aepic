@@ -2,9 +2,9 @@
 
 ## 現在の release
 
-- **v0.1.0** — macOS Apple Silicon 優先の PoC。統合線は `release-0-1-0`。
-- release PR: `release-0-1-0 -> main`。`main` への merge には explicit user authorization が必要。
-- GitHub Milestone `v0.1.0` が release に含める Issue の portfolio view。
+- **v0.2.0** — macOS Apple Silicon 優先の PoC + crates.io 公開。統合線は `release-0-2-0`。
+- release PR: `release-0-2-0 -> main`（Draft PR #42）。`main` への merge には explicit user authorization が必要。
+- GitHub Milestone `v0.2.0` が release に含める Issue の portfolio view。freeze SHA は PR #42 body を参照。
 
 ## スコープ（PoC 完成条件）
 
@@ -26,7 +26,10 @@
 - **依存解決**: `aepic new` が生成する `Cargo.toml` は framework crates（`aepic-core` / `aepic-panel` / `aepic-sys` / `aepic-build`）を **同一 git tag**（`v<CLI version>`）に pin する。CLI・template・framework の版は tag で一意に対応し、生成プロジェクトは別マシン・別パスへ移動しても `cargo build` が同じ依存を解決する。利用者の絶対パスは manifest に書き込まない。
 - **更新**: 新版は新 tag で `cargo install` を再実行。既存プロジェクトは生成時の tag に pin されたまま動き、framework を上げるには `Cargo.toml` の `tag` を更新して `cargo update` する。
 
-### v0.2.0 以降（crates.io 公開予定）
+### v0.2.0（crates.io 公開 + git tag）
+
+- **Release artifact**: 5 crate の crates.io publish + `release-0-2-0` 上の annotated tag `v0.2.0` + GitHub Release。tag は公開済みの不変参照であり、内容を変更しない。
+- **CLI 導入**: `cargo install aepic-cli`。template は CLI バイナリに埋め込まれるため、導入後に repo checkout は不要。`aepic --version` が導入版を返す。crates.io 公開前の release candidate 検証では `cargo install --git https://github.com/ido-bata/aepic --rev <freeze SHA> aepic-cli` を使う（生成 project の `version` pin は publish まで解決できない — 下記「registry 依存構成の freeze 前検証」）。
 
 issue #35 により、v0.2.0 から framework crates を crates.io に公開する。
 
@@ -42,7 +45,7 @@ issue #35 により、v0.2.0 から framework crates を crates.io に公開す�
 
 1. scope と current SHA を freeze し、候補外 ticket の landing を保留する。
 2. 対象 SHA で `mise run validate:release` と、該当する実機検証（AE 実機 E2E、署名・配置確認）を実行する。未実施項目は成功扱いせず記録する。
-3. release PR を `release-0-1-0 -> main` で Ready にし、explicit user authorization を得て merge commit で merge する。
+3. release PR（`release-0-2-0 -> main`）を Ready にし、explicit user authorization を得て merge commit で merge する。
 4. publication invariant: version tag / GitHub Release 等「何が存在すれば released か」を project-local contract として定義し、provider から再取得して検証する。merge 成功をもって release 完了としない。
 5. crates.io 公開する release（v0.2.0 以降）では、tag・GitHub Release に加えて以下を実施する。実公開は explicit user authorization まで留保する。
    - 全 crate の `version` を tag の `vX.Y.Z` と一致させる。
