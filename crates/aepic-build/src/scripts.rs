@@ -109,7 +109,8 @@ fn bundle(
         let js = transpile(&esbuild, project_dir, file)?;
         let stripped = strip_module_syntax(&js, file)?;
         lint_es3(&stripped, file)?;
-        out.push_str(&format!("\n// --- {} ---\n{}\n", file.display(), stripped));
+        let rel = file.strip_prefix(project_dir).unwrap_or(file);
+        out.push_str(&format!("\n// --- {} ---\n{}\n", rel.display(), stripped));
     }
     // The JSON polyfill is framework-owned and ES3-clean by inspection;
     // linting the concatenation would false-positive on its regex
