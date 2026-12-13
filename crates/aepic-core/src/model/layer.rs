@@ -45,11 +45,22 @@ impl Layer {
             // AEGP_GetLayerName returns two owned handles; both must be
             // freed or every name lookup leaks a mem handle. Guard
             // against AE aliasing the two outputs into one handle.
-            if source_h != name_h {
-                let _source = unsafe { MemHandle::new(ae, source_h) };
+            let source_mem = if source_h != name_h {
+                Some(unsafe { MemHandle::new(ae, source_h) })
+            } else {
+                None
+            };
+            let name = unsafe { MemHandle::new(ae, name_h) }.read_utf16(ae)?;
+            // `utf_layer_name` is empty until the layer is explicitly
+            // renamed; the display name then lives in `utf_source_name`
+            // (same fallback the SDK's ProjDumper sample uses).
+            if !name.is_empty() {
+                return Ok(name);
             }
-            let mem = unsafe { MemHandle::new(ae, name_h) };
-            mem.read_utf16(ae)
+            match &source_mem {
+                Some(mem) => mem.read_utf16(ae),
+                None => Ok(name),
+            }
         })
     }
 
