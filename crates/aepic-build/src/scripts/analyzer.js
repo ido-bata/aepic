@@ -6,8 +6,8 @@
 const ts = require('typescript');
 const path = require('path');
 
-const entry = path.resolve(process.argv[2]);
-const program = ts.createProgram([entry], {
+const entries = process.argv.slice(2).map((p) => path.resolve(p));
+const program = ts.createProgram(entries, {
   target: ts.ScriptTarget.ES2015,
   module: ts.ModuleKind.CommonJS,
   strict: true,
@@ -15,14 +15,17 @@ const program = ts.createProgram([entry], {
   types: [],
 });
 const checker = program.getTypeChecker();
-const source = program.getSourceFile(entry);
-if (!source) {
-  console.error('analyzer: entry not in program: ' + entry);
+const sources = entries
+  .map((e) => program.getSourceFile(e))
+  .filter(Boolean);
+if (sources.length !== entries.length) {
+  console.error('analyzer: entry not in program');
   process.exit(2);
 }
 
 const out = [];
-ts.forEachChild(source, (node) => {
+for (const source of sources) {
+  ts.forEachChild(source, (node) => {
   const isExported =
     (ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Export) !== 0;
   if (!isExported || !ts.isFunctionDeclaration(node) || !node.name) return;
@@ -38,5 +41,6 @@ ts.forEachChild(source, (node) => {
     params,
     returns: checker.typeToString(ret, node, ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.InTypeAlias),
   });
-});
+  });
+}
 process.stdout.write(JSON.stringify(out));
