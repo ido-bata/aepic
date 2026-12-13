@@ -26,8 +26,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6.5"
-objc2-app-kit = "0.3.2"
 
 [build-dependencies]
 aepic-build = { git = "https://github.com/ido-bata/aepic", tag = "{{AEPIC_TAG}}" }

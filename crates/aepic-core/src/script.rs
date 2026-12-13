@@ -40,26 +40,15 @@ fn read_mem_handle(ae: &Ae, handle: AEGP_MemHandle) -> Result<Vec<u8>> {
     if handle.is_null() {
         return Ok(Vec::new());
     }
+    let bytes = crate::mem::read_mem_bytes(ae, handle)?;
     let mem = ae.memory();
-    let missing = || AeError::local("AEGP memory suite entry missing");
-    let lock = mem.AEGP_LockMemHandle.ok_or_else(missing)?;
-    let size_of = mem.AEGP_GetMemHandleSize.ok_or_else(missing)?;
-    let unlock = mem.AEGP_UnlockMemHandle.ok_or_else(missing)?;
-    let free = mem.AEGP_FreeMemHandle.ok_or_else(missing)?;
-    let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
-    let mut size: AEGP_MemSize = 0;
+    let free = mem
+        .AEGP_FreeMemHandle
+        .ok_or_else(|| AeError::local("AEGP_FreeMemHandle missing"))?;
     unsafe {
-        check_aerr("AEGP_LockMemHandle", lock(handle, &mut ptr))?;
-        check_aerr("AEGP_GetMemHandleSize", size_of(handle, &mut size))?;
-        let bytes = if ptr.is_null() || size == 0 {
-            Vec::new()
-        } else {
-            std::slice::from_raw_parts(ptr.cast::<u8>(), size as usize).to_vec()
-        };
-        let _ = unlock(handle);
         let _ = free(handle);
-        Ok(bytes)
     }
+    Ok(bytes)
 }
 
 /// Execute `script` (UTF-8) inside AE's scripting engine.

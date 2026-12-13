@@ -20,3 +20,9 @@ pub mod cpui_host;
 #[cfg(feature = "e2e")]
 pub mod harness;
 pub mod panel_view;
+mod plugin_macro;
+
+// Re-exported so `plugin!` expansions never require the consuming crate
+// to depend on objc2 directly.
+pub use objc2;
+pub use objc2_app_kit;

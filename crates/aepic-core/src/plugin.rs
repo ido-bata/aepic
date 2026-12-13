@@ -13,6 +13,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use aepic_sys::*;
 
 use crate::ae::Ae;
+use crate::context::AeContext;
+use crate::dispatch::Dispatcher;
 use crate::error::{check_aerr, AeError, Result};
 use crate::ffi::log_line;
 
@@ -22,6 +24,10 @@ use crate::ffi::log_line;
 /// the raw pointers inside `Ae`.
 pub struct PluginState {
     ae: Ae,
+    /// Main-thread dispatcher; drained by the AEGP idle hook.
+    dispatcher: Dispatcher,
+    /// Thread-safe handle plugin code uses for all AEGP access.
+    context: AeContext,
     command: AEGP_Command,
     /// Extra commands with their AE-assigned command ids, in spec order.
     commands: Vec<(AEGP_Command, &'static PanelCommand)>,
@@ -43,6 +49,11 @@ impl PluginState {
         &self.ae
     }
 
+    /// The thread-safe AEGP context handed to plugin code.
+    pub fn context(&self) -> &AeContext {
+        &self.context
+    }
+
     fn match_name(&self) -> &CStr {
         &self.match_name
     }
@@ -57,6 +68,24 @@ pub struct PanelCommand {
     pub name: &'static str,
     /// Command body; return `Ok(())` on success.
     pub handler: unsafe fn(AEGP_GlobalRefcon) -> Result<()>,
+}
+
+/// User-facing context handed to the plugin init callback.
+///
+/// `ae` is the thread-safe AEGP context; all suite access is dispatched
+/// to AE's main thread. The context is `Send + Sync` and may be cloned
+/// into worker threads.
+pub struct PluginContext<'a> {
+    /// Thread-safe handle for all AEGP operations.
+    pub ae: AeContext,
+    match_name: &'a CStr,
+}
+
+impl PluginContext<'_> {
+    /// AEGP match name this plugin registered under.
+    pub fn match_name(&self) -> &str {
+        self.match_name.to_str().unwrap_or("")
+    }
 }
 
 /// Everything `entry_point` needs from the panel crate.
@@ -75,6 +104,10 @@ pub struct PanelSpec {
     pub paint_background: bool,
     /// Additional Window-menu commands dispatched to `handler`.
     pub commands: &'static [PanelCommand],
+    /// Optional plugin init callback, invoked once after registration on
+    /// the AE main thread. Use it to start worker threads or register
+    /// feature state; return `Err` to fail plugin load.
+    pub init: Option<fn(&PluginContext<'_>) -> Result<()>>,
 }
 
 /// Plugin entry point body. Called from aepic-panel's exported
@@ -121,6 +154,8 @@ unsafe fn entry_point_inner(
     }
 
     let ae = Ae::new(spbasic, plugin_id)?;
+    let dispatcher = Dispatcher::new(&ae);
+    let context = AeContext::new(dispatcher.context());
     let command = ae.add_window_command(panel.name)?;
     let mut commands = Vec::with_capacity(panel.commands.len());
     for spec in panel.commands {
@@ -146,6 +181,8 @@ unsafe fn entry_point_inner(
 
     let state = Box::new(PluginState {
         ae,
+        dispatcher,
+        context,
         command,
         commands,
         match_name,
@@ -188,6 +225,24 @@ unsafe fn entry_point_inner(
         register_death_hook(plugin_id, Some(death_hook), state_ptr as AEGP_DeathRefcon),
     )?;
 
+    // Idle hook drains the dispatch queue so worker threads can reach AE.
+    // `AEGP_CauseIdleRoutinesToBeCalled` (called by DispatchHandle) wakes
+    // AE when jobs arrive; the hook itself is cheap when the queue is
+    // empty.
+    let register_idle = (*state_ptr)
+        .ae
+        .register()
+        .AEGP_RegisterIdleHook
+        .ok_or_else(|| AeError::local("AEGP_RegisterIdleHook missing"))?;
+    check_aerr(
+        "AEGP_RegisterIdleHook",
+        register_idle(
+            plugin_id,
+            Some(dispatch_idle_hook),
+            state_ptr as AEGP_IdleRefcon,
+        ),
+    )?;
+
     // Panel creation is delegated to aepic-panel; the global refcon lets the
     // hook reach `PluginState` (and thus `Ae`) when needed.
     let ae = &(*state_ptr).ae;
@@ -199,6 +254,25 @@ unsafe fn entry_point_inner(
 
     *global_refcon_p = global_refcon;
     log_line(&format!("aepic: plugin '{}' registered", panel.name));
+
+    if let Some(init) = panel.init {
+        let ctx = PluginContext {
+            ae: (*state_ptr).context.clone(),
+            match_name: (*state_ptr).match_name(),
+        };
+        let result = catch_unwind(AssertUnwindSafe(|| init(&ctx)));
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                log_line(&format!("aepic: plugin init callback failed: {e}"));
+                return Err(e);
+            }
+            Err(_) => {
+                log_line("aepic: plugin init callback panicked");
+                return Err(AeError::local("plugin init callback panicked"));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -281,6 +355,22 @@ unsafe extern "C" fn update_menu_hook(
             -1
         }
     }
+}
+
+/// IdleHook: drain queued dispatcher jobs on the AE main thread.
+#[allow(non_snake_case)]
+unsafe extern "C" fn dispatch_idle_hook(
+    plugin_refconP: AEGP_GlobalRefcon,
+    _refconP: AEGP_IdleRefcon,
+    _max_sleepPL: *mut A_long,
+) -> A_Err {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !plugin_refconP.is_null() {
+            let state = PluginState::from_global_refcon(plugin_refconP);
+            state.dispatcher.drain();
+        }
+    }));
+    0
 }
 
 /// DeathHook: free `PluginState` (and release the acquired suites) when AE
