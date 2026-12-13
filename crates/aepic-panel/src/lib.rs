@@ -19,6 +19,8 @@
 #![cfg(target_os = "macos")]
 
 mod cpui_host;
+#[cfg(feature = "e2e")]
+mod harness;
 mod panel_app;
 mod panel_view;
 

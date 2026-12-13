@@ -20,6 +20,7 @@ mod suite {
     pub const ITEM: (&str, i32) = ("AEGP Item Suite", 14);
     pub const COMP: (&str, i32) = ("AEGP Comp Suite", 27);
     pub const UTILITY: (&str, i32) = ("AEGP Utility Suite", 13);
+    pub const MEMORY: (&str, i32) = ("AEGP Memory Suite", 1);
 }
 
 /// Borrowed view of the AEGP suites aepic uses.
@@ -35,6 +36,7 @@ pub struct Ae {
     item: *const AEGP_ItemSuite9,
     comp: *const AEGP_CompSuite13,
     utility: *const AEGP_UtilitySuite6,
+    memory: *const AEGP_MemorySuite1,
 }
 
 impl Ae {
@@ -72,6 +74,7 @@ impl Ae {
         let item = acquire(suite::ITEM.0, suite::ITEM.1)? as *const AEGP_ItemSuite9;
         let comp = acquire(suite::COMP.0, suite::COMP.1)? as *const AEGP_CompSuite13;
         let utility = acquire(suite::UTILITY.0, suite::UTILITY.1)? as *const AEGP_UtilitySuite6;
+        let memory = acquire(suite::MEMORY.0, suite::MEMORY.1)? as *const AEGP_MemorySuite1;
 
         Ok(Ae {
             spbasic,
@@ -82,6 +85,7 @@ impl Ae {
             item,
             comp,
             utility,
+            memory,
         })
     }
 
@@ -117,6 +121,11 @@ impl Ae {
     /// `AEGP_UtilitySuite6` table.
     pub(crate) fn utility(&self) -> &AEGP_UtilitySuite6 {
         unsafe { &*self.utility }
+    }
+
+    /// `AEGP_MemorySuite1` table.
+    pub(crate) fn memory(&self) -> &AEGP_MemorySuite1 {
+        unsafe { &*self.memory }
     }
 
     /// Insert a command into the Window menu and return its command id.

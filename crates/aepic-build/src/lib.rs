@@ -3,3 +3,4 @@
 
 pub mod bundle;
 pub mod pipl;
+pub mod scripts;

@@ -45,6 +45,10 @@ enum
 };
 
 typedef int32_t AEGP_PluginID;
+typedef void *AEGP_MemHandle;
+typedef unsigned long AEGP_MemSize;
+typedef int32_t AEGP_MemFlag;
+typedef int32_t AEGP_GetPathTypes;
 
 enum
 {
@@ -353,6 +357,39 @@ typedef struct AEGP_UtilitySuite6
     A_Err (*f22)(void);
     A_Err (*f23)(void);
     A_Err (*AEGP_CauseIdleRoutinesToBeCalled)(void);
+    A_Err (*f25)(void);
+    A_Err (*f26)(void);
+    A_Err (*f27)(void);
+    A_Err (*AEGP_IsScriptingAvailable)(A_Boolean *outAvailablePB);
+    A_Err (*AEGP_ExecuteScript)(
+        AEGP_PluginID inPlugin_id,
+        const A_char *inScriptZ,
+        const A_Boolean platform_encodingB,
+        AEGP_MemHandle *outResultPH0,
+        AEGP_MemHandle *outErrorStringPH0);
+    A_Err (*f30)(void);
+    A_Err (*f31)(void);
+    A_Err (*f32)(void);
+    A_Err (*f33)(void);
 } AEGP_UtilitySuite6;
+
+/* kAEGPMemorySuite / kAEGPMemorySuiteVersion1 == 1 (frozen AE 5.0). */
+typedef struct AEGP_MemorySuite1
+{
+    A_Err (*AEGP_NewMemHandle)(
+        AEGP_PluginID plugin_id,
+        const A_char *whatZ,
+        AEGP_MemSize size,
+        AEGP_MemFlag flags,
+        AEGP_MemHandle *memPH);
+    A_Err (*AEGP_FreeMemHandle)(AEGP_MemHandle memH);
+    A_Err (*AEGP_LockMemHandle)(AEGP_MemHandle memH, void **ptr_to_ptr);
+    A_Err (*AEGP_UnlockMemHandle)(AEGP_MemHandle memH);
+    A_Err (*AEGP_GetMemHandleSize)(AEGP_MemHandle memH, AEGP_MemSize *sizeP);
+    A_Err (*AEGP_ResizeMemHandle)(
+        const A_char *whatZ,
+        AEGP_MemSize new_size,
+        AEGP_MemHandle memH);
+} AEGP_MemorySuite1;
 
 #endif /* AEPIC_SHIM_H */

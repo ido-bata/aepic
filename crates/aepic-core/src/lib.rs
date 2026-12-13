@@ -14,9 +14,12 @@
 
 pub mod actions;
 pub mod ae;
+#[cfg(feature = "e2e")]
+pub mod harness;
 pub mod error;
 pub mod ffi;
 pub mod plugin;
+pub mod script;
 
 pub use ae::{Ae, UndoGroup};
 pub use error::{AeError, Result};

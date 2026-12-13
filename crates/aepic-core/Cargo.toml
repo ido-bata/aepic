@@ -8,3 +8,11 @@ description = "Safe AEGP wrappers for aepic plugins"
 
 [dependencies]
 aepic-sys = { path = "../aepic-sys" }
+
+[features]
+# Non-intrusive E2E test boundary; never enabled for release plugins.
+e2e = ["dep:serde_json"]
+
+[dependencies.serde_json]
+version = "1"
+optional = true
