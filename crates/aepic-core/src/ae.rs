@@ -25,6 +25,7 @@ mod suite {
     pub const LAYER: (&str, i32) = ("AEGP Layer Suite", 15);
     pub const STREAM: (&str, i32) = ("AEGP Stream Suite", 12);
     pub const KEYFRAME: (&str, i32) = ("AEGP Keyframe Suite", 5);
+    pub const COLLECTION: (&str, i32) = ("AEGP Collection Suite", 2);
 }
 
 /// Borrowed view of the AEGP suites aepic uses.
@@ -56,6 +57,7 @@ pub struct Ae {
     layer: *const AEGP_LayerSuite9,
     stream: *const AEGP_StreamSuite7,
     keyframe: *const AEGP_KeyframeSuite5,
+    collection: *const AEGP_CollectionSuite2,
 }
 
 impl Ae {
@@ -101,6 +103,8 @@ impl Ae {
             layer: acquire(suite::LAYER.0, suite::LAYER.1)? as *const AEGP_LayerSuite9,
             stream: acquire(suite::STREAM.0, suite::STREAM.1)? as *const AEGP_StreamSuite7,
             keyframe: acquire(suite::KEYFRAME.0, suite::KEYFRAME.1)? as *const AEGP_KeyframeSuite5,
+            collection: acquire(suite::COLLECTION.0, suite::COLLECTION.1)?
+                as *const AEGP_CollectionSuite2,
         })
     }
 
@@ -161,6 +165,11 @@ impl Ae {
     /// `AEGP_KeyframeSuite5` table.
     pub(crate) fn keyframe(&self) -> &AEGP_KeyframeSuite5 {
         unsafe { &*self.keyframe }
+    }
+
+    /// `AEGP_CollectionSuite2` table.
+    pub(crate) fn collection(&self) -> &AEGP_CollectionSuite2 {
+        unsafe { &*self.collection }
     }
 
     /// Wake AE's idle routines. Safe to call from any thread (the SDK
@@ -310,6 +319,7 @@ impl Drop for Ae {
                     suite::LAYER,
                     suite::STREAM,
                     suite::KEYFRAME,
+                    suite::COLLECTION,
                 ] {
                     if let Ok(name_z) = std::ffi::CString::new(name) {
                         acquire(name_z.as_ptr(), version);
