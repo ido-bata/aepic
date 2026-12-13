@@ -1,0 +1,22 @@
+//! aepic-panel — reusable CPUI-in-AE-panel embedding framework.
+//!
+//! This crate is a library, not a plugin: generated projects depend on it
+//! for [`cpui_host::CpuiHost`] (offscreen CPUI rendering driven by host
+//! events) and [`panel_view::install_panel`] (the `NSView` subclass AE's
+//! create-panel hook hosts). The plugin entry boilerplate lives in the
+//! project template instead, so a generated cdylib never inherits a
+//! second set of `EntryPointFunc` exports.
+//!
+//! The `e2e` feature adds the non-intrusive test boundary
+//! ([`harness`] registry + the panel file protocol in `panel_view`);
+//! it is never enabled for release plugins.
+
+// The panel embeds an AppKit view, so the whole crate only exists on macOS.
+// Off-Apple targets compile to an empty rlib, keeping SDK-independent CI
+// (Linux) able to build the workspace.
+#![cfg(target_os = "macos")]
+
+pub mod cpui_host;
+#[cfg(feature = "e2e")]
+pub mod harness;
+pub mod panel_view;

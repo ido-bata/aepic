@@ -2,7 +2,7 @@
 
 Status: accepted (foundation)。Tracking Issue: [#3](https://github.com/ido-bata/aepic/issues/3)。
 Target release: v0.1.0 (`release-0-1-0`)
-出典: 元設計書 §8 Spike C。要求原文は [../design/aepic-design-v0.1.md](../design/aepic-design-v0.1.md)。
+出典: 元設計書 §8 Spike C。要求原文は [../aepic-design-v0.1.md](../aepic-design-v0.1.md)。
 
 ## 目的
 
@@ -10,14 +10,14 @@ Target release: v0.1.0 (`release-0-1-0`)
 
 ## User stories / acceptance
 
-- US1: 開発者が `scripts/helpers.ts` に JSON シリアライズ可能な入出力を持つ関数を export すると、`build.rs` 経由で `tsc --noEmit`・ES3 トランスパイル・単一バンドル化・`src/generated/scripts.rs` の Rust 関数生成が自動実行される。
+- US1: 開発者が `scripts/ae.ts` に JSON シリアライズ可能な入出力を持つ関数を export すると、`build.rs` 経由で `tsc --noEmit`・ES3 トランスパイル・ES3 変換・連結・`src/generated/scripts.rs` の Rust 関数生成が自動実行される。
 - US2: Rust から `generated::scripts::*` を呼ぶと `AEGP_ExecuteScript` 経由で実行され、返却 JSON が `Result<T, ScriptError>` として受け取れる。
 - US3: `aepic test --unit`（L1: cargo test + tsc）と `aepic test --e2e`（L2: ae-a8n 実機）がそれぞれ実行でき、E2E は導線 A/B/C のスモークを自動アサーションする。
 - US4: 失敗時にパニックメッセージ・AEGP エラーコード・スクリプト例外が構造化されて AI/開発者へ返る。
 
 ## Scope / non-scope
 
-- In: `aepic-build`（TS パイプラインとスタブ生成）、`aepic-cli` の `test` コマンド、`ae-a8n`/`ae-devtools` 連携、テンプレートの `scripts/`・`tests/e2e/` 雛形。
+- In: `aepic-build`（TS パイプラインとスタブ生成）、`aepic-cli` の `test` コマンド、`ae-a8n`/`ae-devtools` 連携、テンプレートの `scripts/`・`tests/` 雛形。
 - Out: AEGP で完結できる操作の TS 化（原則 AEGP 優先の判断基準はテンプレート AGENTS.md へ）、パフォーマンス計測基盤。
 
 ## 検証すべき仮説（未実証）

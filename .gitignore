@@ -3,6 +3,8 @@
 node_modules/
 
 # Rust
+/target/
+/dist/
 **/*.rs.bk
 Cargo.lock.bak
 

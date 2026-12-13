@@ -1,5 +1,10 @@
+mod build;
 mod doctor;
+mod package;
+mod project;
+mod scaffold;
 mod sdk;
+mod test;
 
 use std::env;
 use std::process::ExitCode;
@@ -8,10 +13,11 @@ const USAGE: &str = "\
 aepic — After Effects AEGP panel plugin toolchain
 
 Usage:
-  aepic doctor    Diagnose local AE SDK, After Effects, and helper tooling
-
-Other commands (new, build, test) arrive with the v0.1.0 template work.
-See https://github.com/ido-bata/aepic for the roadmap.
+  aepic new <dir>        Scaffold a plugin project from the template
+  aepic build            Build + package (+ --install) the current project
+  aepic test             Run verification (--unit / --e2e)
+  aepic doctor           Diagnose local AE SDK, After Effects, and tooling
+  aepic package          Assemble a built cdylib into a signed .bundle
 ";
 
 fn main() -> ExitCode {
@@ -21,7 +27,17 @@ fn main() -> ExitCode {
             print!("{USAGE}");
             ExitCode::SUCCESS
         }
+        // CLI / template / framework share one version: scaffolded
+        // projects pin framework crates to git tag `v<version>`.
+        Some("--version") | Some("-V") | Some("version") => {
+            println!("aepic {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        Some("new") => scaffold::run(&args.collect::<Vec<_>>()),
+        Some("build") => build::run(&args.collect::<Vec<_>>()),
+        Some("test") => test::run(&args.collect::<Vec<_>>()),
         Some("doctor") => doctor::run(),
+        Some("package") => package::run(&args.collect::<Vec<_>>()),
         Some(other) => {
             eprintln!("error: unknown command '{other}'\n\n{USAGE}");
             ExitCode::from(2)

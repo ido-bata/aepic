@@ -2,18 +2,18 @@
 
 Status: accepted (foundation)。Tracking Issue: [#4](https://github.com/ido-bata/aepic/issues/4)。
 Target release: v0.1.0 (`release-0-1-0`)
-出典: 元設計書 §5・§8「PoC 完成」。要求原文は [../design/aepic-design-v0.1.md](../design/aepic-design-v0.1.md)。
+出典: 元設計書 §5・§8「PoC 完成」。要求原文は [../aepic-design-v0.1.md](../aepic-design-v0.1.md)。
 
 ## 目的
 
-`aepic new` / `aepic build --link` / `aepic test` とプロジェクトテンプレートを切り出し、新規ディレクトリから 3 コマンドで初期プラグインの起動と E2E 成功を再現できる状態にする。
+`aepic new` / `aepic build --install` / `aepic test` とプロジェクトテンプレートを切り出し、新規ディレクトリから 3 コマンドで初期プラグインの起動と E2E 成功を再現できる状態にする。
 
 ## User stories / acceptance
 
 - US1: `aepic new <name>` が `aepic.toml`・`AGENTS.md`・`Cargo.toml`・`build.rs`・`src/`（lib/ui/actions/logic/generated）・`scripts/`・`tests/` を持つプロジェクトを生成し、セットアップ直後がビルド可能な初期状態になる。
-- US2: `aepic build --link` が TS 検証・ES3 変換・スタブ生成・PiPL 生成・`cargo build`・`.plugin` 組立・ad-hoc 署名・開発用プラグインディレクトリへのリンクまでを 1 コマンドで行う。
+- US2: `aepic build --install` が TS 検証・ES3 変換・スタブ生成・PiPL 生成・`cargo build`・`.bundle` 組立・ad-hoc 署名・開発用プラグインディレクトリ（user-level MediaCore）への実コピー install までを 1 コマンドで行う（AE 2027 は symlinked bundle を無視するためコピー必須。ADR-0009）。
 - US3: `aepic test --unit` / `--e2e` が生成プロジェクトで動作し、導線 A/B/C のスモークが通る。
-- US4: テンプレート同梱の `AGENTS.md` が、編集可/不可ファイル・AEGP 優先と TS 逃がしの判断基準・検証手順（`test --unit` → `build --link` → `test --e2e`）を明記し、会話履歴なしの AI/開発者が実装を開始できる。
+- US4: テンプレート同梱の `AGENTS.md` が、編集可/不可ファイル・AEGP 優先と TS 逃がしの判断基準・検証手順（`test --unit` → `build --install` → `test --e2e`）を明記し、会話履歴なしの AI/開発者が実装を開始できる。
 
 ## `aepic.toml` 最小スキーマ（元設計書 §5.2 を正本として採用）
 
@@ -30,16 +30,46 @@ menu = "Window"
 default_size = [320, 480]
 
 [scripts]
-entry = "scripts/helpers.ts"
+entry = "scripts/ae.ts"
 target = "es3"
 
 [dev]
 ae_plugins_dir = "auto"
 ```
 
+## `aepic.toml` 消費契約（v0.1.0）
+
+`aepic.toml` が plugin identity・panel・scripts の**唯一の設定源**である。CLI（`aepic build` / `aepic test`）と生成プラグインの `build.rs` が同一の validator（`aepic_build::project`）で読み、未対応の値・未知のキー・不正な名前は build 時に明示的なエラーで拒否する。plugin の Rust ソースに identity の第二のコピーを置かない。
+
+| キー | 消費先 | 制約 |
+| --- | --- | --- |
+| `plugin.name` | PiPL `name`、bundle 表示名、`CFBundleName` | 1–255 bytes、制御文字不可 |
+| `plugin.match_name` | AEGP match name（panel 登録・表示切替・`$$$/AE/AEGP/Name/` リソース） | `[A-Za-z0-9_]+`、1–255 chars |
+| `plugin.identifier` | `CFBundleIdentifier` | reverse-DNS 形式（`.` を含む `[A-Za-z0-9._-]`） |
+| `plugin.version` | `CFBundleVersion` / `CFBundleShortVersionString` | `x.y.z` 形式 |
+| `panel.title` | Window メニューコマンド名・パネル内ヘッダ（`generated::config::PANEL_TITLE`）。AE ドックタブの表示名は host 管理であり本設定では変えられない | 省略時は `plugin.name`。1–255 bytes |
+| `panel.menu` | AE メニュー配置 | v0.1.0 は `"Window"` のみ受理 |
+| `panel.default_size` | パネル初期サイズ・`GetSnapSizes` の snap size | `[w, h]`、各 1–4096 |
+| `scripts.entry` | TS ブリッジパイプラインの entry | project 相対 `.ts` パス、`..` 不可、ファイル実在必須 |
+| `scripts.target` | ExtendScript ターゲット | v0.1.0 は `"es3"` のみ受理 |
+| `dev.ae_plugins_dir` | `--install` 先の上書き | `"auto"` またはパス（project 相対は project dir 基準） |
+
+`build.rs` は `aepic.toml` を検証して `src/generated/config.rs` を生成する。`aepic.toml` を変更して `cargo build` / `aepic build` すれば identity・panel 設定・bundle metadata がまとめて更新される。
+
+## E2E / 配布境界の契約（v0.1.0）
+
+- `aepic build --e2e` と `aepic build --release` は排他。e2e feature を付けない build（`--release` を含む配布形態）は `aepic_build::bundle::check_release_boundary` が成果物バイナリに e2e プロトコルの文字列（trigger path・環境変数名）が残っていないことを検査し、混入時は build を失敗させる。
+- `aepic test --e2e` は plugin id ごとの trigger path（`$TMPDIR/aepic-e2e-<id>.trigger`）を使い、ready marker の `ready <plugin id> <version> <build hash>` で対象 build を同定する。別プラグイン・古いビルド・破損 marker は即座に失敗し、誤 PASS しない。AE ホストは `$TMPDIR/aepic-e2e.lock` で排他利用する。
+- プロトコルの注入点は plugin 内 dispatch（CPUI / responder chain）と OS レベル（`CGEventPostToPid`）を区別する。shortcut の実 undo 等、menu equivalent が必要な検証は OS レベル経路を使う。
+
+## CLI 導入と依存解決の契約（v0.1.0）
+
+- CLI の導入経路は `cargo install --git <repo> --tag v<version> aepic-cli`。template は CLI バイナリへ compile 時に埋め込まれ、`aepic new` は repo checkout 無しで動作する。`aepic --version` が導入版を返す。
+- 生成 `Cargo.toml` の framework 依存は git tag（`v<CLI version>`）に pin し、利用者環境の絶対パスを manifest に書き込まない。生成プロジェクトは移動後も同じ依存を解決できる。
+
 ## Scope / non-scope
 
-- In: `aepic-cli` の `new`/`build`/`test` 完成、テンプレート一式、`.plugin` バンドル仕様（Info.plist/PkgInfo/MacOS/Resources.rsrc）、署名・配置リンク。
+- In: `aepic-cli` の `new`/`build`/`test` 完成、テンプレート一式、`.bundle` プラグイン仕様（Info.plist/PkgInfo/MacOS/Resources.rsrc）、署名・実コピー配置。
 - Out: `aepic package`（署名・公証の本格化）、Windows 配置、ホットリロード、パブリッシュ用クレート公開の自動化。
 
 ## 依存

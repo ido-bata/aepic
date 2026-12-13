@@ -1,0 +1,9 @@
+{
+  "name": "{{CRATE_NAME}}-scripts",
+  "private": true,
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0",
+    "types-for-adobe": "^7.0.0"
+  }
+}

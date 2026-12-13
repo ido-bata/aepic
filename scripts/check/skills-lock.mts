@@ -5,7 +5,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const root = new URL("..", import.meta.url).pathname;
+const root = new URL("../..", import.meta.url).pathname;
 const lockPath = join(root, "skills-lock.json");
 const skillsDir = join(root, ".agents", "skills");
 

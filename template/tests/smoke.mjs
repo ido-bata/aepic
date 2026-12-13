@@ -1,0 +1,308 @@
+// E2E assertions for `aepic test --e2e` — drives the plugin's file
+// protocol and checks *falsifiable* results on real After Effects.
+//
+// Assertion routes (per the release-readiness contract):
+//   A — UI input state changes: real `click`/`key` injection at the
+//       PanelBackend level changes CPUI state observable via `state`.
+//   B — AEGP operation + independent AE-side observation: plugin-side
+//       operations are confirmed through the ExtendScript DOM
+//       (`ae_counts`, `comp_layer_count`, `comp_layer_names`), a
+//       different API surface than the AEGP calls under test.
+//   C — typed TS bridge result + real AE state: generated `scripts::*`
+//       stubs return typed values *and* the ExtendScript DOM confirms
+//       the effect inside AE.
+//   shortcut — `key_os z cmd` posts a real OS-level CGEvent into AE's
+//       event stream (menu key equivalents resolve there), and must
+//       revert a real operation (verified via `comp_layer_count`).
+//
+// Injection-point honesty: `click`/`key` inject at the PanelBackend /
+// CPUI dispatch level (in-process) — they exercise CPUI hit-testing,
+// action handlers, AEGP calls and responder-chain forwarding, but stop
+// below menu key equivalents. `key_os` posts a CGEvent into AE's own
+// event stream (`NSApp.sendEvent`), the level where Cmd+Z resolves to
+// AE's Undo command — use it for shortcut assertions.
+//
+// Usage: node tests/smoke.mjs [project-dir]
+// Env:   AE_E2E_TRIGGER overrides the trigger path (must match the
+//        plugin's; default $TMPDIR/aepic-e2e-<plugin id>.trigger).
+
+import { writeFileSync, existsSync, openSync, readSync, closeSync, fstatSync } from 'node:fs';
+import { join } from 'node:path';
+
+const trigger = process.env.AE_E2E_TRIGGER
+  ?? join(process.env.TMPDIR ?? '/tmp', 'aepic-e2e.trigger');
+const result = trigger + '.result';
+
+const FIRST_TIMEOUT_MS = 90_000; // AE launch + plugin load + panel open
+const CMD_TIMEOUT_MS = 15_000;
+const POLL_TIMEOUT_MS = 10_000;
+
+let offset = 0;
+let failures = 0;
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function waitLine(timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (existsSync(result)) {
+      const size = fstatSync(openSync(result, 'r')).size;
+      if (size > offset) {
+        const fd = openSync(result, 'r');
+        const buf = Buffer.alloc(size - offset);
+        readSync(fd, buf, 0, buf.length, offset);
+        closeSync(fd);
+        offset = size;
+        const line = buf.toString('utf8').trim();
+        if (line) return line;
+      }
+    }
+    await sleep(200);
+  }
+  return null;
+}
+
+async function cmd(line, timeoutMs = CMD_TIMEOUT_MS) {
+  writeFileSync(trigger, line + '\n');
+  const res = await waitLine(timeoutMs);
+  if (res === null) {
+    console.log(`FAIL  ${line}  (timeout)`);
+    failures++;
+    return null;
+  }
+  console.log(`      ${line}  ->  ${res}`);
+  return res;
+}
+
+function expectOk(res, label) {
+  if (res === null) return false;
+  if (!res.startsWith('ok ')) {
+    console.log(`FAIL  ${label}: expected ok, got ${res}`);
+    failures++;
+    return false;
+  }
+  return true;
+}
+
+function payload(res) {
+  return res.startsWith('ok ') ? res.slice(3) : null;
+}
+
+async function state() {
+  const res = await cmd('state');
+  if (!expectOk(res, 'state')) return null;
+  try {
+    return JSON.parse(payload(res));
+  } catch {
+    console.log('FAIL  state payload is not JSON');
+    failures++;
+    return null;
+  }
+}
+
+async function invoke(name, args) {
+  const line = args === undefined ? `invoke ${name}` : `invoke ${name} ${JSON.stringify(args)}`;
+  const res = await cmd(line);
+  if (!expectOk(res, `invoke ${name}`)) return null;
+  try {
+    return JSON.parse(payload(res));
+  } catch {
+    console.log(`FAIL  ${name} payload is not JSON: ${payload(res)}`);
+    failures++;
+    return null;
+  }
+}
+
+function center(rect) {
+  return { x: Math.round(rect.x + rect.w / 2), y: Math.round(rect.y + rect.h / 2) };
+}
+
+// Polls an invoker until `pred` holds or the timeout expires.
+async function pollInvoke(name, pred, args, timeoutMs = POLL_TIMEOUT_MS) {
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    last = await invoke(name, args);
+    if (last !== null && pred(last)) return last;
+    await sleep(400);
+  }
+  console.log(`FAIL  ${name} did not satisfy predicate (last: ${JSON.stringify(last)})`);
+  failures++;
+  return null;
+}
+
+// --- session safety --------------------------------------------------------
+
+// session_begin: refuses to touch a project that already has content.
+{
+  const res = await cmd('invoke session_begin', FIRST_TIMEOUT_MS);
+  if (expectOk(res, 'invoke session_begin')) {
+    console.log('PASS  session_begin (safe fixture)');
+  }
+}
+
+// Baseline AE-side observation before any test mutation.
+const baseCounts = await invoke('ae_counts');
+if (baseCounts === null) {
+  console.log('FAIL  cannot observe AE state; aborting');
+  process.exit(1);
+}
+console.log(`PASS  ae_counts baseline -> ${JSON.stringify(baseCounts)}`);
+
+// --- route C: typed TS result + real AE state ------------------------------
+
+// new_comp: typed stub result, then independent DOM observation.
+{
+  const res = await invoke('new_comp', { name: 'E2E Comp', width: 320, height: 240, duration: 10 });
+  if (res !== null) {
+    if (res.created_comp === true) console.log('PASS  new_comp typed result');
+    else {
+      console.log(`FAIL  new_comp payload: ${JSON.stringify(res)}`);
+      failures++;
+    }
+  }
+  const counts = await invoke('ae_counts');
+  if (
+    counts !== null &&
+    counts.items === baseCounts.items + 1 &&
+    counts.comps === baseCounts.comps + 1
+  ) {
+    console.log(`PASS  ae_counts observed new comp -> ${JSON.stringify(counts)}`);
+  } else {
+    console.log(`FAIL  ae_counts after new_comp: ${JSON.stringify(counts)} (expected items=${baseCounts.items + 1}, comps=${baseCounts.comps + 1})`);
+    failures++;
+  }
+}
+
+// --- route A: UI input state changes ----------------------------------------
+
+// Wait for published widget rects (empty on the first rendered frame).
+let snap = null;
+{
+  const deadline = Date.now() + CMD_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    snap = await state();
+    const r = snap?.rects?.name_input;
+    if (r && r.w > 0 && r.h > 0) break;
+    await sleep(300);
+  }
+}
+if (snap === null || !(snap.rects?.name_input?.w > 0)) {
+  console.log('FAIL  state never published widget rects');
+  failures++;
+} else {
+  console.log(`PASS  state publishes widget rects -> ${JSON.stringify(snap.rects)}`);
+
+  // Click the name input to focus it, clear any persisted value (panel
+  // state survives across AE sessions), then type a layer name one key
+  // at a time — each `key` command is one keyDown through the real path.
+  const inputRect = center(snap.rects.name_input);
+  await cmd(`click ${inputRect.x} ${inputRect.y}`);
+  // Clear any persisted value (panel state survives across AE
+  // sessions): select-all + delete, then verify via `state`.
+  await cmd('key a cmd');
+  await cmd('key backspace');
+  const residue = (await state())?.layer_name ?? '';
+  if (residue.length > 0) {
+    await cmd('key end');
+    for (let i = 0; i < residue.length + 2; i++) {
+      await cmd('key backspace');
+    }
+  }
+  const layerName = 'e2e-null';
+  let typed = true;
+  for (const ch of layerName) {
+    const res = await cmd(`key ${ch}`);
+    if (res === null || !res.startsWith('ok')) typed = false;
+  }
+  const after = await state();
+  if (typed && after?.layer_name === layerName) {
+    console.log(`PASS  typed layer name via key path -> "${after.layer_name}"`);
+  } else {
+    console.log(`FAIL  layer_name after typing: ${JSON.stringify(after?.layer_name)} (expected "${layerName}")`);
+    failures++;
+  }
+}
+
+// --- route B: AEGP op + independent AE-side observation --------------------
+
+// Click "Create Null Layer": CPUI action -> AEGP -> real layer. The
+// ExtendScript DOM (not the AEGP API under test) confirms the layer.
+const layersBefore = await invoke('comp_layer_count');
+if (snap?.rects?.create_button?.w > 0 && layersBefore !== null && layersBefore.layers >= 0) {
+  const btn = center(snap.rects.create_button);
+  await cmd(`click ${btn.x} ${btn.y}`);
+  const created = await pollInvoke(
+    'comp_layer_count',
+    (v) => v.layers === layersBefore.layers + 1
+  );
+  if (created !== null) {
+    const names = await invoke('comp_layer_names');
+    if (names !== null && names.names.split(';').includes('e2e-null')) {
+      console.log(`PASS  create_null via UI click -> layer observed in AE (${names.names})`);
+    } else {
+      console.log(`FAIL  layer names after create: ${JSON.stringify(names)}`);
+      failures++;
+    }
+  }
+} else {
+  console.log('FAIL  comp_layer_count baseline unavailable');
+  failures++;
+}
+
+// Same operation through the named-invoker route.
+{
+  const res = await invoke('create_null', { name: 'E2E Invoker' });
+  if (res !== null && res.created === 'E2E Invoker') {
+    console.log('PASS  create_null invoker typed result');
+  }
+  const layers = await pollInvoke(
+    'comp_layer_count',
+    (v) => layersBefore !== null && v.layers === layersBefore.layers + 2
+  );
+  if (layers !== null) console.log('PASS  invoker-created layer observed in AE');
+}
+
+// --- shortcut: real undo through OS-level delivery --------------------------
+
+// `key z cmd` (PanelBackend level) stops at the responder chain and
+// cannot reach menu key equivalents; `key_os` posts a CGEvent into
+// AE's event stream where Cmd+Z resolves to the real Undo command.
+// Verified by independent DOM observation of the layer count.
+{
+  await cmd('key tab');
+  const target = layersBefore !== null ? layersBefore.layers + 1 : null;
+  if (target !== null) {
+    await cmd('key_os z cmd');
+    const undone = await pollInvoke('comp_layer_count', (v) => v.layers === target);
+    if (undone !== null) {
+      console.log('PASS  cmd+z undid the AEGP layer creation (real AE undo)');
+    }
+  }
+}
+
+// --- negative path ----------------------------------------------------------
+
+{
+  const errRes = await cmd('invoke definitely_not_registered');
+  if (errRes?.startsWith('err ')) console.log('PASS  error path'); else { failures++; }
+}
+
+// --- post-input health + session cleanup -------------------------------------
+
+{
+  const post = await cmd('state');
+  if (expectOk(post, 'state (post-input)')) console.log('PASS  state post-input');
+}
+
+{
+  const res2 = await invoke('session_end');
+  if (res2 !== null && res2.closed === true) {
+    console.log('PASS  session_end closed the test project');
+  }
+}
+
+console.log(failures === 0 ? '\nE2E PASS' : `\nE2E FAIL (${failures})`);
+process.exit(failures === 0 ? 0 : 1);

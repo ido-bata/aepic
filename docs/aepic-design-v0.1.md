@@ -1,4 +1,4 @@
-> この文書は foundation handoff で提供された元設計書の原文保存である。要求・非目標・設計意図の保存が目的であり、技術仮説が実証済みであることを意味しない。現行の正本は [../architecture.md](../architecture.md)、[../specs/](../specs/)、[../adr/](../adr/) および GitHub Issues を参照。
+> この文書は foundation handoff で提供された元設計書の原文保存である。要求・非目標・設計意図の保存が目的であり、技術仮説が実証済みであることを意味しない。現行の正本は [architecture.md](architecture.md)、[specs/](specs/)、[adr/](adr/) および GitHub Issues を参照。
 
 # aepic 設計書（v0.1 / macOS PoC）
 

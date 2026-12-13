@@ -20,7 +20,7 @@ run = "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -
 
 [tasks."validate:fast:repo"]
 description = "Repository hygiene checks: skills lock, ignored artifacts, license boundary scan"
-run = "bun scripts/check-skills-lock.mts && bun scripts/check-public-boundary.mts"
+run = "bun scripts/check/skills-lock.mts && bun scripts/check/public-boundary.mts"
 
 [tasks."validate:integration"]
 description = "Ticket integration gate: fast checks plus release-shaped build of SDK-independent crates"

@@ -10,14 +10,13 @@ use std::path::{Path, PathBuf};
 
 /// Headers required to generate the FFI bindings for the panel surface.
 /// Keep this list minimal: every allowlisted header is one more symbol the
-/// bindgen step must survive across SDK versions.
+/// bindgen step must survive across SDK versions. Must stay in sync with
+/// `aepic-sys`'s `REQUIRED_HEADERS` (src/sdk_resolve.rs).
 pub const REQUIRED_HEADERS: &[&str] = &[
     "AE_GeneralPlug.h",
     "AE_GeneralPlugPanels.h",
-    "AE_GeneralPlugPanelsUtils.h",
-    "AE_Effect.h",
-    "AE_EffectCB.h",
-    "SP/API.h",
+    "A.h",
+    "SP/SPBasic.h",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,7 +144,7 @@ mod tests {
         fs::write(headers.join("AE_GeneralPlug.h"), "").unwrap();
         let missing = missing_headers(&dir);
         assert!(!missing.contains(&"AE_GeneralPlug.h".to_string()));
-        assert!(missing.contains(&"AE_Effect.h".to_string()));
+        assert!(missing.contains(&"SP/SPBasic.h".to_string()));
         fs::remove_dir_all(&dir).ok();
     }
 }

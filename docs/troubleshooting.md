@@ -27,4 +27,4 @@ SDK は各自で Adobe から入手する。リポジトリへの同梱はライ
 
 ## Skills が fresh clone で揃わない
 
-`skills-lock.json` と `.agents/skills/` は commit 済みのはず。欠けている場合は `bunx skills install`（lock からの restore）を試す。lock と実 file が食い違う場合は `bun scripts/check-skills-lock.mts` で差分を確認する。
+`skills-lock.json` と `.agents/skills/` は commit 済みのはず。欠けている場合は `bunx skills install`（lock からの restore）を試す。lock と実 file が食い違う場合は `bun scripts/check/skills-lock.mts` で差分を確認する。

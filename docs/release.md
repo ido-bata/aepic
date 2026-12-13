@@ -13,9 +13,17 @@
 1. **Spike A** — SDK 解決 + 最小パネル（AEGP_PanelSuite、ヌルレイヤー生成）
 2. **Spike B** — CPUI 埋め込み結合（描画・入力・ショートカット透過）
 3. **Spike C** — TS ブリッジ + 自動 E2E（3 導線の貫通）
-4. **テンプレート & CLI** — `aepic new` → `aepic build --link` → `aepic test` の再現
+4. **テンプレート & CLI** — `aepic new` → `aepic build --install` → `aepic test` の再現
 
 依存関係と受入条件は各 Issue / [docs/specs/](specs/) が正本。Issue dependency graph が canonical であり、本書は計画の概観を保持する。
+
+## 公開成果物と導入方式（v0.1.0）
+
+- **Release artifact**: `release-0-1-0` 上の annotated tag `vX.Y.Z`（v0.1.0 は `v0.1.0`）+ GitHub Release。crates.io 公開は行わない。
+- **CLI 導入**: `cargo install --git https://github.com/ido-bata/aepic --tag vX.Y.Z aepic-cli`。template は CLI バイナリに埋め込まれるため、導入後に repo checkout は不要。`aepic --version` が導入版を返す。
+- **依存解決**: `aepic new` が生成する `Cargo.toml` は framework crates（`aepic-core` / `aepic-panel` / `aepic-sys` / `aepic-build`）を **同一 git tag**（`v<CLI version>`）に pin する。CLI・template・framework の版は tag で一意に対応し、生成プロジェクトは別マシン・別パスへ移動しても `cargo build` が同じ依存を解決する。利用者の絶対パスは manifest に書き込まない。
+- **更新**: 新版は新 tag で `cargo install` を再実行。既存プロジェクトは生成時の tag に pin されたまま動き、framework を上げるには `Cargo.toml` の `tag` を更新して `cargo update` する。
+- **Adobe SDK**: 同梱しない。`aepic doctor` / `AESDK_ROOT` / `~/.config/aepic/config.toml` で各利用者がローカル解決する（ADR-0001/0003）。SDK 非依存の検証（`cargo build`/`test`、TS パイプライン）は SDK 無し環境でも再現できる。
 
 ## リリース手順（release candidate）
 

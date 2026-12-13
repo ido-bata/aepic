@@ -1,0 +1,17 @@
+[plugin]
+name = "{{PLUGIN_NAME}}"
+match_name = "{{MATCH_NAME}}"
+identifier = "{{IDENTIFIER}}"
+version = "0.1.0"
+
+[panel]
+title = "{{PLUGIN_NAME}}"
+menu = "Window"
+default_size = [320, 480]
+
+[scripts]
+entry = "scripts/ae.ts"
+target = "es3"
+
+[dev]
+ae_plugins_dir = "auto"
