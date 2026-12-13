@@ -34,7 +34,7 @@ async function waitLine(timeoutMs) {
         const buf = Buffer.alloc(size - offset);
         readSync(fd, buf, 0, buf.length, offset);
         offset = size;
-        const line = buf.toString('utf64').trim();
+        const line = buf.toString('utf8').trim();
         if (line) { closeSync(fd); return line; }
       }
       closeSync(fd);
