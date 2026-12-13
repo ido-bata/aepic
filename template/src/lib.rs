@@ -118,6 +118,12 @@ pub unsafe extern "C" fn EntryPointFunc(
         // `AEGP_ToggleVisibility` keys on the AEGP match name
         // (`plugin.match_name` in aepic.toml).
         let _ = state.ae().toggle_panel(PLUGIN_MATCH_NAME);
+        // The idle hook drives the e2e protocol independent of panel
+        // visibility and run-loop mode; the panel timer is only a
+        // fallback. Both serialize inside `aepic_panel::harness::poll`.
+        let _ = state
+            .ae()
+            .register_idle_hook(Some(aepic_panel::harness::e2e_idle_hook));
     }
     err
 }

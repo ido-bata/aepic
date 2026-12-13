@@ -297,7 +297,7 @@ define_class!(
         #[unsafe(method(pollTrigger:))]
         fn poll_trigger(&self, _timer: &objc2_foundation::NSTimer) {
             #[cfg(feature = "e2e")]
-            self.e2e_poll();
+            crate::harness::poll();
         }
 
     }
@@ -446,20 +446,6 @@ impl AepicPanelView {
     /// This view as an `NSResponder` (for first-responder calls).
     fn responder(&self) -> &NSResponder {
         self.as_super()
-    }
-
-    /// E2E feature: drains the trigger file and answers each command on
-    /// the result file. Runs on the AE main thread via `pollTrigger:`.
-    #[cfg(feature = "e2e")]
-    fn e2e_poll(&self) {
-        crate::harness::mark_ready();
-        let Some(commands) = crate::harness::take_commands() else {
-            return;
-        };
-        for command in commands {
-            let result = self.e2e_execute(&command);
-            crate::harness::append_result(&result);
-        }
     }
 
     /// Executes one protocol line; returns `ok ...` or `err ...`.
@@ -665,7 +651,9 @@ pub fn install_panel(container: &NSView, mtm: MainThreadMarker, backend: Box<dyn
     view.sync_geometry();
 
     // E2E builds poll the trigger file on the main run loop; the selector
-    // is a no-op without the `e2e` feature.
+    // is a no-op without the `e2e` feature. The AEGP idle hook (registered
+    // by the plugin entry point) is the primary driver — this timer is a
+    // fallback for hosts where idle hooks are unavailable.
     #[cfg(feature = "e2e")]
     unsafe {
         objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
@@ -675,6 +663,10 @@ pub fn install_panel(container: &NSView, mtm: MainThreadMarker, backend: Box<dyn
             None,
             true,
         );
+        // The executor keeps the view alive for the plugin's lifetime;
+        // both poll paths serialize inside `harness::poll`.
+        let executor_view = view.clone();
+        crate::harness::set_executor(Box::new(move |line| executor_view.e2e_execute(line)));
     }
 
     // Keep the panel reachable on every Space so it stays visible
