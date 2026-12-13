@@ -14,20 +14,25 @@ fn err(message: String) -> ScriptError {
 /// evaluates the bundle, invokes `name` with JSON args, and
 /// returns the JSON-serialized result.
 fn call_script(name: &str, args: &serde_json::Value) -> String {
-    let args_json = serde_json::to_string(args).unwrap_or_else(|_| "[]".into());
+    // U+2028/U+2029 are valid JSON but illegal in ES3 string
+    // literals; escape them or the generated script breaks.
+    let args_json = serde_json::to_string(args)
+        .unwrap_or_else(|_| "[]".into())
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
     format!(
         "{}\n;(function(){{var r=_aepic[String({:?})].apply(null,{});return JSON.stringify(r===undefined?null:r);}})()",
         BUNDLE, name, args_json
     )
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct TsAeCounts {
     pub comps: f64,
     pub items: f64,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct TsCompInfo {
     pub duration: f64,
     #[serde(rename = "frameRate")]
