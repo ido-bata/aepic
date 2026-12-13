@@ -53,6 +53,7 @@ function isLocalType(t) {
 function literalKind(t) {
   if (t.isStringLiteral && t.isStringLiteral()) return 'string';
   if (t.isNumberLiteral && t.isNumberLiteral()) return 'number';
+  if (t.isBooleanLiteral && t.isBooleanLiteral()) return 'boolean';
   return null;
 }
 
@@ -111,6 +112,12 @@ function typeDesc(t, ctx) {
     if (strIndex) {
       return { kind: 'dict', of: typeDesc(strIndex.type, ctx + '{}') };
     }
+    if (indexInfos.length > 0) {
+      fail(
+        `unsupported index signature in '${checker.typeToString(t)}' in ${ctx} — ` +
+          'only string-keyed records (Record<string, T>) are supported'
+      );
+    }
     if (!isLocalType(t)) {
       fail(
         `non-JSON object type '${checker.typeToString(t)}' in ${ctx} — ` +
@@ -145,33 +152,60 @@ function typeDesc(t, ctx) {
 }
 
 const out = [];
+// Emits one signature descriptor for a callable node (function
+// declaration or function/arrow expression bound by `export var`).
+function emit(name, node) {
+  const sig = checker.getSignatureFromDeclaration(node);
+  if (!sig) return;
+  const params = sig.parameters.map((p, i) => {
+    // `p.name` is the parameter's symbol name: an identifier string for
+    // plain params, a generated binding name (`__0`) for destructured
+    // patterns — only identifier-shaped names are kept, anything else
+    // falls back to a positional name.
+    const raw = typeof p.name === "string" ? p.name : undefined;
+    const pname =
+      raw && /^[A-Za-z_$][\w$]*$/.test(raw) && !raw.startsWith("__")
+        ? raw
+        : `arg${i}`;
+    const pt = checker.getTypeOfSymbolAtLocation(p, node);
+    return {
+      name: pname,
+      type: typeDesc(pt, `${name}(${pname})`),
+    };
+  });
+  const ret = checker.getReturnTypeOfSignature(sig);
+  out.push({
+    name,
+    params,
+    returns: typeDesc(ret, `${name}()`),
+  });
+}
+
 for (const source of sources) {
   ts.forEachChild(source, (node) => {
     const isExported =
       (ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Export) !== 0;
-    if (!isExported || !ts.isFunctionDeclaration(node) || !node.name) return;
-    const sig = checker.getSignatureFromDeclaration(node);
-    if (!sig) return;
-    const fname = node.name.text;
-    const params = sig.parameters.map((p, i) => {
-      // `p.name` is an identifier for plain params and a binding pattern
-      // otherwise; only identifiers carry `.text`, anything else falls
-      // back to a positional name.
-      const raw = p.name.text;
-      const pname =
-        typeof raw === "string" && /^[A-Za-z_$][\w$]*$/.test(raw) ? raw : `arg${i}`;
-      const pt = checker.getTypeOfSymbolAtLocation(p, node);
-      return {
-        name: pname,
-        type: typeDesc(pt, `${fname}(${pname})`),
-      };
-    });
-    const ret = checker.getReturnTypeOfSignature(sig);
-    out.push({
-      name: fname,
-      params,
-      returns: typeDesc(ret, `${fname}()`),
-    });
+    if (!isExported) return;
+    if (ts.isFunctionDeclaration(node) && node.name) {
+      emit(node.name.text, node);
+      return;
+    }
+    // `export var f = function(...) {}` / `export var f = (...) => ...`
+    // bind a callable under the export name; without this they became
+    // bundle globals with no `_aepic` bridge and no Rust stub.
+    if (ts.isVariableStatement(node)) {
+      for (const decl of node.declarationList.declarations) {
+        // Only plain names carry `.text`; destructured binding
+        // patterns do not and cannot name a bridge export.
+        if (typeof decl.name.text !== "string" || !decl.initializer) {
+          continue;
+        }
+        const init = decl.initializer;
+        if (ts.isFunctionExpression(init) || ts.isArrowFunction(init)) {
+          emit(decl.name.text, init);
+        }
+      }
+    }
   });
 }
 process.stdout.write(JSON.stringify(out));
