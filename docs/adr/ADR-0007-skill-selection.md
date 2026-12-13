@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-04
-- 採用基盤: `rebuildup/aude-skills` **v0.15.3**（tag `v0.15.3`、commit `43d6393ba5bc2fe62df3123ccea9492ce51c4b04`）。`PROMPT.ja.md`・`constitution/CONSTITUTION.md`・`organization/profiles/release-driven-solo.md` に従って初期化した。
+- 採用基盤: `rebuildup/aude-skills`。初期化は **v0.15.3**（commit `43d6393ba5bc2fe62df3123ccea9492ce51c4b04`）、2026-12-13 に **v0.17.1**（tag `v0.17.1`、commit `a62e7fe6925d562abbb9c050d168265e5b6a9a3f`）へ更新。`PROMPT.ja.md`・`constitution/CONSTITUTION.md`・`organization/profiles/release-driven-solo.md` に従って初期化した。
 
 ## Context
 
@@ -12,7 +12,7 @@ aude-skills の skill-selection に従い、project の能力判定（`catalog/c
 
 | source @ ref | skills |
 | --- | --- |
-| rebuildup/aude-skills @ v0.15.3 | github-delivery, agent-recovery, parallel-orchestration, quality-gate, design-refinement, engineering-decisions, correctness-assurance, code-naming, system-quality, security-maintenance, security-audit, agent-delivery-estimation, onboarding, interaction-discipline, policy-evaluation, debug-execution, worktree-workflow, skill-selection, sandbox-runtime |
+| rebuildup/aude-skills @ v0.17.1 | github-delivery, agent-recovery, parallel-orchestration, quality-gate, design-refinement, engineering-decisions, correctness-assurance, code-naming, system-quality, security-maintenance, security-audit, agent-delivery-estimation, onboarding, interaction-discipline, policy-evaluation, debug-execution, worktree-workflow, skill-selection, sandbox-runtime |
 | mattpocock/skills @ v1.3.2 | diagnosing-bugs, code-review |
 | rebuildup/writing-skills @ release-0-6-0 | writing-discipline |
 
