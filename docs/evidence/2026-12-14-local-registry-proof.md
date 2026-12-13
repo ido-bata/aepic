@@ -21,6 +21,15 @@ Scope: template が生成する crates.io `version` pin が、publish 前に隔�
 7. `aepic build` → `dist/Scaffold Probe.bundle` 組立成功。
 8. **依存順の逐次検証**: publish 順（`aepic-sys` → `aepic-build` → `aepic-core` → `aepic-panel` → `aepic-cli`）に、各 crate の packaged `.crate` を展開し「その時点で publish 済みの aepic crate のみを含む」filtered local registry + 隔離 `CARGO_HOME` で `cargo metadata` を実行。5 crate すべて resolve OK — `cargo publish` の各 verify build が上流を registry に見つけられることを、手動 repin 無しで再現した。
 
+## 再検証（freeze SHA `9054151` の .crate 群）
+
+review follow-up（PR #43〜#46）統合後の最終 tree で `cargo package --workspace` を
+再実行し、local registry を再構成して同手順を再現した:
+
+- `cargo install aepic-cli --version 0.2.0 --force`（隔離 CARGO_HOME）→ 成功
+- `aepic new scaffold-probe2` → 無修正 `aepic test` **PASS**
+- publish 順の逐次 resolve を新 .crate 群で再実行 → 5 crate 全て OK
+
 ## 検証中に見つけて直した問題
 
 - `ProjectConfig::cdylib_path` が `target/` を直書きしており `CARGO_TARGET_DIR` を無視していた。環境変数設定環境（CI・dotfiles 管理）で `aepic build` が cdylib を見失う潜在 bug。`target_dir()` を追加し env を尊重するよう修正（`crates/aepic-cli/src/project.rs`）。
