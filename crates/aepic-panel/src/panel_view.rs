@@ -15,6 +15,7 @@
 //!   changes and scheduled wakes — never on a display link.
 
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 use std::time::Instant;
 
 use aepic_core::ffi;
@@ -34,7 +35,7 @@ use objc2_core_graphics::{
     CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
     CGImageByteOrderInfo,
 };
-use objc2_foundation::NSObjectProtocol;
+use objc2_foundation::{NSObjectNSThreadPerformAdditions, NSObjectProtocol};
 
 use crate::cpui_host::{CpuiHost, FrameImage, FrameOutcome, KeyInput};
 
@@ -51,6 +52,10 @@ pub trait PanelBackend: 'static {
     fn modifiers(&mut self, shift: bool, command: bool);
     fn frame(&mut self) -> FrameOutcome;
     fn ime_active(&self) -> bool;
+    /// Installs the callback a CPUI `ui.waker()` invokes from any thread;
+    /// the view answers it by scheduling a frame on the main thread.
+    /// Backends without a waker concept ignore it.
+    fn set_wake_sink(&mut self, _sink: Arc<dyn Fn() + Send + Sync>) {}
 }
 
 impl<A: App> PanelBackend for CpuiHost<A> {
@@ -83,6 +88,9 @@ impl<A: App> PanelBackend for CpuiHost<A> {
     }
     fn ime_active(&self) -> bool {
         CpuiHost::ime_active(self)
+    }
+    fn set_wake_sink(&mut self, sink: Arc<dyn Fn() + Send + Sync>) {
+        CpuiHost::set_wake_sink(self, sink);
     }
 }
 
@@ -292,6 +300,13 @@ define_class!(
             self.render_frame();
         }
 
+        /// Main-thread entry for backend wake requests (`ui.waker()`);
+        /// delivered via `performSelectorOnMainThread` from any thread.
+        #[unsafe(method(renderFrameFromWake:))]
+        fn render_frame_from_wake(&self, _sender: Option<&AnyObject>) {
+            self.render_frame();
+        }
+
         /// E2E trigger poll (`e2e` feature only); a no-op selector in
         /// release builds so the run loop target stays valid either way.
         #[unsafe(method(pollTrigger:))]
@@ -324,6 +339,21 @@ impl AepicPanelView {
 
     fn backend_ime_active(&self) -> bool {
         self.with_backend(|b| b.ime_active()).unwrap_or(false)
+    }
+
+    /// Requests one frame pass from any thread: hops to the main run loop
+    /// and runs [`Self::render_frame`] there. Installed as the backend's
+    /// wake sink so `ui.waker()` works for plugin worker threads.
+    fn request_frame_from_any_thread(&self) {
+        // SAFETY: `performSelectorOnMainThread` is callable from any thread;
+        // `renderFrameFromWake:` takes an optional object we pass as nil.
+        unsafe {
+            self.performSelectorOnMainThread_withObject_waitUntilDone(
+                sel!(renderFrameFromWake:),
+                None,
+                false,
+            );
+        }
     }
 
     /// Pushes the view's current bounds and backing scale to the backend.
@@ -619,11 +649,35 @@ impl AepicPanelView {
     }
 }
 
+/// `Retained<AepicPanelView>` wrapper for the wake sink: the sink is
+/// `Send + Sync` because it only calls
+/// `performSelectorOnMainThread`, which is documented for any thread and
+/// delivers `renderFrameFromWake:` on the main run loop.
+struct WakeView(Retained<AepicPanelView>);
+unsafe impl Send for WakeView {}
+unsafe impl Sync for WakeView {}
+
+impl WakeView {
+    /// Method receiver keeps closures capturing the whole `WakeView`
+    /// (disjoint capture would otherwise grab the `!Send` `Retained`).
+    fn request_frame(&self) {
+        self.0.request_frame_from_any_thread();
+    }
+}
+
 /// Installs a panel view hosting `backend` into AE's container view and
 /// draws the first frame. Called from the create-panel hook on the AE main
 /// thread; the container retains the view.
 pub fn install_panel(container: &NSView, mtm: MainThreadMarker, backend: Box<dyn PanelBackend>) {
     let view = AepicPanelView::new(mtm, backend);
+    // `ui.waker()` → main-thread frame request. The sink retains the view,
+    // forming a cycle the framework already accepts: no delete-panel hook
+    // exists, so the view lives until the plugin unloads (process exit),
+    // matching the e2e executor's "plugin lifetime" retention.
+    let wake_view = WakeView(view.clone());
+    view.with_backend(|b| {
+        b.set_wake_sink(Arc::new(move || wake_view.request_frame()))
+    });
     let nsview = view.as_super();
     let bounds = container.bounds();
     nsview.setFrame(bounds);
