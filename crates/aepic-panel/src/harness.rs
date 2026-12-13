@@ -230,16 +230,3 @@ pub fn poll() {
         }
     });
 }
-
-/// `AEGP_IdleHook` entry point: drains the protocol on AE's idle cycle.
-/// Unlike the panel-view `NSTimer`, idle hooks are driven by AEGPDriver
-/// and keep firing regardless of panel visibility or run-loop mode.
-#[allow(non_snake_case)]
-pub unsafe extern "C" fn e2e_idle_hook(
-    _plugin_refconP: aepic_sys::AEGP_GlobalRefcon,
-    _refconP: aepic_sys::AEGP_IdleRefcon,
-    _max_sleepPL: *mut aepic_sys::A_long,
-) -> aepic_sys::A_Err {
-    poll();
-    0
-}

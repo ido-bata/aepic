@@ -128,6 +128,15 @@ macro_rules! plugin {
             aegp_plugin_id: aepic_sys::AEGP_PluginID,
             global_refcon_p: *mut aepic_sys::AEGP_GlobalRefcon,
         ) -> aepic_sys::A_Err {
+            // E2E builds auto-show the panel so `aepic test --e2e` needs
+            // no GUI automation. Dev-only: release plugins never compile
+            // this in. The e2e protocol poll rides the dispatch idle hook
+            // via `PanelSpec::on_idle` — AEGP allows only one idle hook
+            // per plugin, and a second registration fails verification.
+            #[cfg(feature = "e2e")]
+            let on_idle = Some($crate::harness::poll as fn());
+            #[cfg(not(feature = "e2e"))]
+            let on_idle = None;
             let err = aepic_core::plugin::entry_point(
                 pica_basic_p,
                 driver_major_version_l,
@@ -142,11 +151,9 @@ macro_rules! plugin {
                     paint_background: true,
                     commands: $commands,
                     init: $crate::plugin!(@init $($init)?),
+                    on_idle,
                 },
             );
-            // E2E builds auto-show the panel so `aepic test --e2e` needs
-            // no GUI automation. Dev-only: release plugins never compile
-            // this in.
             #[cfg(feature = "e2e")]
             if err == 0 && !global_refcon_p.is_null() && !(*global_refcon_p).is_null() {
                 let state = unsafe {
@@ -154,13 +161,6 @@ macro_rules! plugin {
                 };
                 // `AEGP_ToggleVisibility` keys on the AEGP match name.
                 let _ = state.ae().toggle_panel($match_name);
-                // The idle hook drives the e2e protocol independent of
-                // panel visibility and run-loop mode; the panel timer is
-                // only a fallback. Both serialize inside
-                // `aepic_panel::harness::poll`.
-                let _ = state
-                    .ae()
-                    .register_idle_hook(Some($crate::harness::e2e_idle_hook));
             }
             err
         }
