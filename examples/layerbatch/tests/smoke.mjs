@@ -68,6 +68,29 @@ async function invoke(name, args) {
   catch { console.log(`FAIL  ${name} payload not JSON`); failures++; return null; }
 }
 
+async function state() {
+  const res = await cmd('state');
+  if (!expectOk(res, 'state')) return null;
+  try { return JSON.parse(payload(res)); }
+  catch { console.log('FAIL  state payload is not JSON'); failures++; return null; }
+}
+
+function center(rect) {
+  return { x: Math.round(rect.x + rect.w / 2), y: Math.round(rect.y + rect.h / 2) };
+}
+
+// Poll `state` until `pred(snapshot)` holds or the deadline passes.
+async function pollState(pred, timeoutMs = POLL_TIMEOUT_MS) {
+  const deadline = Date.now() + timeoutMs;
+  let snap = null;
+  while (Date.now() < deadline) {
+    snap = await state();
+    if (snap && pred(snap)) return snap;
+    await sleep(300);
+  }
+  return snap;
+}
+
 // --- fixture ---------------------------------------------------------------
 
 {
@@ -188,6 +211,95 @@ if (nameList.includes('Alpha') && nameList.includes('Gamma')) {
       console.log(`PASS  background duplicate -> made=${status.made}, layers ${before} -> ${afterCount}`);
     } else {
       console.log(`FAIL  background duplicate: status=${JSON.stringify(status)} layers ${before} -> ${afterCount}`);
+      failures++;
+    }
+  }
+}
+
+// --- route A: real UI operations --------------------------------------------
+// Drive the actual widgets: click the prefix input, type a prefix one key
+// at a time, then click the buttons. Outcomes are observed through the
+// published `status` text and independently through the ExtendScript DOM.
+
+{
+  // Duplicated layers may stay selected in AE; pin the selection to the
+  // two named layers so UI-op counts are deterministic.
+  await invoke('deselect_all');
+  await invoke('select_layers', { names: ['pre-Alpha', 'pre-Beta'] });
+  const snap = await pollState((s) => s.rects?.rename_button?.w > 0);
+  const rects = snap?.rects ?? {};
+  if (!rects.prefix_input || !rects.rename_button || !rects.opacity_button
+      || !rects.ramp_button || !rects.dup_button) {
+    console.log('FAIL  state never published widget rects'); failures++;
+  } else {
+    console.log(`PASS  state publishes widget rects -> ${JSON.stringify(Object.keys(rects))}`);
+
+    // Focus the prefix input, clear it, and type `ui-` through the real
+    // key path (one `key` command per character).
+    const input = center(rects.prefix_input);
+    await cmd(`click ${input.x} ${input.y}`);
+    await cmd('key a cmd');
+    await cmd('key backspace');
+    let typedOk = true;
+    for (const ch of 'ui-') {
+      const res = await cmd(`key ${ch}`);
+      if (res === null || !res.startsWith('ok')) typedOk = false;
+    }
+    const afterType = await pollState((s) => s.prefix === 'ui-');
+    if (typedOk && afterType?.prefix === 'ui-') {
+      console.log('PASS  typed prefix via UI key path -> "ui-"');
+    } else {
+      console.log(`FAIL  prefix after typing: ${JSON.stringify(afterType?.prefix)}`); failures++;
+    }
+
+    // Click "Rename Selected": CPUI action -> AEGP -> status text.
+    // Selection is still pre-Alpha/pre-Beta from the earlier steps.
+    const renameBtn = center(rects.rename_button);
+    await cmd(`click ${renameBtn.x} ${renameBtn.y}`);
+    const renamed = await pollState((s) => /Renamed \d+/.test(s.status ?? ''));
+    const afterNames = await invoke('comp_layer_names');
+    const nameList = typeof afterNames?.names === 'string' ? afterNames.names.split(';') : [];
+    if (/Renamed 2/.test(renamed?.status ?? '')
+        && nameList.includes('ui-pre-Alpha') && nameList.includes('ui-pre-Beta')) {
+      console.log(`PASS  UI rename -> status "${renamed.status}", DOM shows ui-pre-*`);
+    } else {
+      console.log(`FAIL  UI rename: status=${JSON.stringify(renamed?.status)} names=${JSON.stringify(nameList)}`);
+      failures++;
+    }
+
+    // Click "Opacity 50%" on the same selection.
+    const opBtn = center(rects.opacity_button);
+    await cmd(`click ${opBtn.x} ${opBtn.y}`);
+    const opaqued = await pollState((s) => /Set opacity on \d+/.test(s.status ?? ''));
+    const aOp = await invoke('layer_opacity', { name: 'ui-pre-Alpha' });
+    if (/Set opacity on 2/.test(opaqued?.status ?? '') && aOp && Math.abs(aOp.opacity - 50) < 0.01) {
+      console.log(`PASS  UI opacity -> status "${opaqued.status}", opacity=${aOp.opacity}`);
+    } else {
+      console.log(`FAIL  UI opacity: status=${JSON.stringify(opaqued?.status)} opacity=${JSON.stringify(aOp)}`);
+      failures++;
+    }
+
+    // Click "Opacity Ramp": typed TS bridge path driven from the UI.
+    const rampBtn = center(rects.ramp_button);
+    await cmd(`click ${rampBtn.x} ${rampBtn.y}`);
+    const ramped = await pollState((s) => /Keyframed \d+/.test(s.status ?? ''));
+    const kf = await invoke('layer_opacity_keyframes', { name: 'ui-pre-Alpha' });
+    if (/Keyframed [1-9]/.test(ramped?.status ?? '') && kf && kf.keyframes >= 1) {
+      console.log(`PASS  UI ramp -> status "${ramped.status}", keyframes=${kf.keyframes}`);
+    } else {
+      console.log(`FAIL  UI ramp: status=${JSON.stringify(ramped?.status)} keyframes=${JSON.stringify(kf)}`);
+      failures++;
+    }
+
+    // Click "Duplicate x3 (background)": exercises the worker path from
+    // the real button; status transitions through "Duplicating…" to done.
+    const dupBtn = center(rects.dup_button);
+    await cmd(`click ${dupBtn.x} ${dupBtn.y}`);
+    const duped = await pollState((s) => /Duplicated \d+/.test(s.status ?? ''), 30_000);
+    if (/Duplicated [1-9]/.test(duped?.status ?? '')) {
+      console.log(`PASS  UI background duplicate -> status "${duped.status}"`);
+    } else {
+      console.log(`FAIL  UI background duplicate: status=${JSON.stringify(duped?.status)}`);
       failures++;
     }
   }

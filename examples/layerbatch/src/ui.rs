@@ -79,7 +79,7 @@ impl App for PanelApp {
         }
         let dup = ui.button("Duplicate x3 (background)").response();
         if dup.clicked() && self.bg_rx.is_none() {
-            match actions::background_duplicate(self.state(), 3) {
+            match actions::background_duplicate(self.state(), 3, ui.waker()) {
                 Ok(rx) => {
                     self.bg_rx = Some(rx);
                     self.status = "Duplicating in background…".into();
@@ -104,7 +104,7 @@ impl App for PanelApp {
         ui.text(&self.status);
 
         #[cfg(feature = "e2e")]
-        harness::publish(&self.status, prefix_input.rect(), rename.rect(), opacity.rect(), ramp.rect(), dup.rect());
+        harness::publish(&self.status, &self.prefix, prefix_input.rect(), rename.rect(), opacity.rect(), ramp.rect(), dup.rect());
         #[cfg(not(feature = "e2e"))]
         let _ = (prefix_input, rename, opacity, ramp, dup);
     }
@@ -231,7 +231,7 @@ mod harness {
         boundary::register_invoker("duplicate_selected", |args| {
             let copies = args.get("copies").and_then(Value::as_f64).unwrap_or(1.0) as usize;
             with_state(|s| {
-                actions::background_duplicate(s, copies)
+                actions::background_duplicate(s, copies, cpui::Waker::new(|| {}))
                     .map(|rx| {
                         if let Ok(mut slot) = BG_RX.lock() {
                             *slot = Some(rx);
@@ -291,6 +291,7 @@ mod harness {
 
     pub fn publish(
         status: &str,
+        prefix: &str,
         prefix_input: cpui::Rect,
         rename: cpui::Rect,
         opacity: cpui::Rect,
@@ -300,6 +301,7 @@ mod harness {
         if let Ok(mut slot) = SNAPSHOT.lock() {
             *slot = Some(json!({
                 "status": status,
+                "prefix": prefix,
                 "rects": {
                     "prefix_input": rect_json(prefix_input),
                     "rename_button": rect_json(rename),

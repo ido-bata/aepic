@@ -8,9 +8,10 @@
 //! only when input, geometry or scheduled wakeups require it, so an idle
 //! panel costs no CPU.
 
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use cpui::{App, Context, CursorIcon, Key, KeyCode, Mods, Offscreen, Shortcut, Theme};
+use cpui::{App, Context, CursorIcon, Key, KeyCode, Mods, Offscreen, Shortcut, Theme, Waker};
 
 /// One key press as delivered by the platform view layer: the chord record
 /// CPUI keeps for keybindings, plus committed text for plain characters.
@@ -22,6 +23,9 @@ pub struct KeyInput {
     /// type nothing (named keys, chords with Command/Control).
     pub text: Option<String>,
 }
+
+/// Shared slot for the platform-installed wake callback.
+type WakeSink = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
 
 /// A rendered frame ready for presentation by the platform layer.
 pub struct FrameImage {
@@ -65,6 +69,9 @@ pub struct CpuiHost<A: App> {
     ime_active: bool,
     logical_size: (f32, f32),
     scale: f32,
+    /// Late-bound sink the platform view installs so `ui.waker()` can
+    /// request a main-thread frame from any thread.
+    wake_sink: WakeSink,
 }
 
 impl<A: App> CpuiHost<A> {
@@ -80,14 +87,34 @@ impl<A: App> CpuiHost<A> {
     /// Fails when CPUI cannot find a usable font for offscreen rendering.
     pub fn new(app: A, width: f32, height: f32, scale: f32) -> Result<Self, cpui::Error> {
         let target = Offscreen::new_transparent(width.max(1.0), height.max(1.0), scale.max(0.1))?;
+        let wake_sink = Arc::new(Mutex::new(Option::<Arc<dyn Fn() + Send + Sync>>::None));
+        let mut ctx = Context::new(Theme::dark());
+        ctx.set_waker(Waker::new({
+            let wake_sink = Arc::clone(&wake_sink);
+            move || {
+                let sink = wake_sink.lock().ok().and_then(|g| g.as_ref().cloned());
+                if let Some(sink) = sink {
+                    sink();
+                }
+            }
+        }));
         Ok(CpuiHost {
-            ctx: Context::new(Theme::dark()),
+            ctx,
             target: Some(target),
             app,
             ime_active: false,
             logical_size: (width, height),
             scale,
+            wake_sink,
         })
+    }
+
+    /// Installs the platform callback `ui.waker()` invokes from any thread.
+    /// The panel view uses it to schedule a frame on the AE main thread.
+    pub(crate) fn set_wake_sink(&self, sink: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut guard) = self.wake_sink.lock() {
+            *guard = Some(sink);
+        }
     }
 
     /// Whether a text-taking widget had focus after the last frame.

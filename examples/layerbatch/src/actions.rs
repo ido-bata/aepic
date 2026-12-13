@@ -72,10 +72,13 @@ pub fn add_opacity_ramp(
 
 /// Duplicates every selected layer `copies` times. Runs on a background
 /// thread — `AeContext` is `Send`, so AEGP calls serialize through the
-/// dispatcher while the UI stays responsive.
+/// dispatcher while the UI stays responsive. `wake` is invoked on
+/// completion so the panel repaints the result without waiting for the
+/// next input event (pass `cpui::Waker::new(|| {})` outside the UI).
 pub fn background_duplicate(
     state: &PluginState,
     copies: usize,
+    wake: cpui::Waker,
 ) -> Result<mpsc::Receiver<Result<usize>>> {
     let ctx = state.context().clone();
     let (tx, rx) = mpsc::channel();
@@ -93,6 +96,7 @@ pub fn background_duplicate(
             Ok(made)
         });
         let _ = tx.send(result);
+        wake.wake();
     });
     Ok(rx)
 }
