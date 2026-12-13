@@ -46,6 +46,9 @@ AEGP 呼び出し結果を独立 API surface で裏付ける:
   実 keyframe 挿入 → `layer_opacity_keyframes` で確認
 - Undo: `key_os z cmd`（OS-level CGEvent）1 回で ramp 全体が revert される
   ことを keyframe 数の減少で確認
+- 異常系: 全選択解除後の bulk op が `renamed=0` でエラーにならないこと
+- バックグラウンド処理: `duplicate_selected`（worker thread 起動、即時 return）
+  → `duplicate_status` poll で完了を確認し、comp の layer 数増加を DOM で裏付け
 - `session_begin`/`session_end` でユーザーの project を保護
 
 ## 実 AE 検証の状況
