@@ -43,7 +43,7 @@ if (typeof JSON === "undefined") {
 }
 
 
-// --- /Users/rebui/work/aepic/examples/layerbatch/scripts/ae.ts ---
+// --- scripts/ae.ts ---
 function aeVersion() {
   return String(app.version);
 }
