@@ -29,20 +29,10 @@ pub struct Layer {
 }
 
 impl Layer {
-    /// Root-scoped handle (no tracked container).
-    pub(crate) fn new(h: AEGP_LayerH) -> Self {
-        Layer {
-            h,
-            state: HandleState::root(),
-        }
-    }
-
-    /// Handle whose lifetime is bounded by `parent`'s node (its comp).
-    pub(crate) fn child(h: AEGP_LayerH, parent: &Arc<HandleState>) -> Self {
-        Layer {
-            h,
-            state: HandleState::child(parent),
-        }
+    /// Handle carrying an already-resolved validity node (e.g. from
+    /// [`HandleState::intern`]).
+    pub(crate) fn with_state(h: AEGP_LayerH, state: Arc<HandleState>) -> Self {
+        Layer { h, state }
     }
 
     pub(crate) fn layer_h(&self) -> AEGP_LayerH {
@@ -136,6 +126,9 @@ impl Layer {
     pub fn comp(&self, ctx: &AeContext) -> Result<Comp> {
         let this = self.clone();
         let comp_node = self.state.parent().cloned();
+        // The comp's parent node is its item's node; interning the comp
+        // pointer under it returns the same node `Comp` resolutions share.
+        let item_node = comp_node.as_ref().and_then(|c| c.parent().cloned());
         ctx.call(move |ae| {
             let h = this.layer_h();
             let st = &this.state;
@@ -149,15 +142,8 @@ impl Layer {
             if comp_h.is_null() {
                 return Err(AeError::local("layer has no parent comp"));
             }
-            Ok(match comp_node {
-                Some(node) => Comp::with_state(comp_h, node),
-                // No tracked comp: give the comp a fresh item node so
-                // `comp.item().delete()` still invalidates it.
-                None => {
-                    let item_node = HandleState::root();
-                    Comp::child(comp_h, &item_node)
-                }
-            })
+            let node = HandleState::intern(comp_h as usize, item_node.as_ref());
+            Ok(Comp::with_state(comp_h, node))
         })
     }
 
@@ -284,10 +270,8 @@ impl Layer {
             if dup_h.is_null() {
                 return Err(AeError::local("AEGP_DuplicateLayer returned null"));
             }
-            Ok(match parent {
-                Some(node) => Layer::child(dup_h, &node),
-                None => Layer::new(dup_h),
-            })
+            let node = HandleState::intern(dup_h as usize, parent.as_ref());
+            Ok(Layer::with_state(dup_h, node))
         })
     }
 }

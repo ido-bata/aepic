@@ -39,6 +39,21 @@ pub struct PluginState {
     on_idle: Option<fn()>,
 }
 
+impl Drop for PluginState {
+    /// Shut the dispatcher down *before* any field is released.
+    ///
+    /// Field drop order would free `ae: Box<Ae>` (releasing the AE
+    /// suites) before `dispatcher`'s own `Drop` ran `shutdown`, leaving
+    /// a window where a surviving `DispatchHandle` clone could enqueue
+    /// and wake `AEGP_CauseIdleRoutinesToBeCalled` on the freed `Ae`.
+    /// Running `shutdown` here — while `ae` is still alive — closes
+    /// that window on every teardown path (`death_hook`, `StateGuard`,
+    /// panic unwind).
+    fn drop(&mut self) {
+        self.dispatcher.shutdown();
+    }
+}
+
 impl PluginState {
     /// Borrow the plugin state AE passes back as the global refcon.
     ///

@@ -212,7 +212,10 @@ impl Item {
             if comp_h.is_null() {
                 return Err(AeError::local("item is not a composition"));
             }
-            Ok(Comp::child(comp_h, st))
+            Ok(Comp::with_state(
+                comp_h,
+                HandleState::intern(comp_h as usize, Some(st)),
+            ))
         })
     }
 
@@ -313,7 +316,7 @@ impl Project {
         if h.is_null() {
             return Err(AeError::local("project has no root folder"));
         }
-        Ok(Item::new(h))
+        Ok(Item::with_state(h, HandleState::intern(h as usize, None)))
     }
 
     /// Top-level project items.
@@ -333,7 +336,10 @@ impl Project {
             )?
         };
         while !cur.is_null() {
-            out.push(Item::new(cur));
+            out.push(Item::with_state(
+                cur,
+                HandleState::intern(cur as usize, None),
+            ));
             let mut next: AEGP_ItemH = std::ptr::null_mut();
             let f = ae
                 .item()
@@ -353,6 +359,25 @@ impl Project {
 }
 
 impl Comp {
+    /// Resolve a raw comp handle into a `Comp` whose validity chain is
+    /// interned: the item node (keyed by item pointer) parents the comp
+    /// node (keyed by comp pointer), so repeated resolutions share the
+    /// same nodes as `Item`/`as_comp`/`comp.item()` and deletions
+    /// propagate across independently obtained handles.
+    pub(crate) fn resolve(ae: &Ae, comp_h: AEGP_CompH) -> Result<Comp> {
+        let mut item_h = std::ptr::null_mut();
+        if let Some(f) = ae.comp().AEGP_GetItemFromComp {
+            unsafe { check(ae, "AEGP_GetItemFromComp", f(comp_h, &mut item_h))? };
+        }
+        let item_node = if item_h.is_null() {
+            HandleState::root()
+        } else {
+            HandleState::intern(item_h as usize, None)
+        };
+        let node = HandleState::intern(comp_h as usize, Some(&item_node));
+        Ok(Comp::with_state(comp_h, node))
+    }
+
     pub(crate) fn comp_h(&self) -> AEGP_CompH {
         self.h
     }
@@ -455,7 +480,10 @@ impl Comp {
                 .ok_or_else(|| AeError::local("AEGP_GetCompLayerByIndex missing"))?;
             unsafe { check(ae, "AEGP_GetCompLayerByIndex", f(self.comp_h(), i, &mut h))? };
             if !h.is_null() {
-                out.push(Layer::child(h, &self.state));
+                out.push(Layer::with_state(
+                    h,
+                    HandleState::intern(h as usize, Some(&self.state)),
+                ));
             }
         }
         Ok(out)
@@ -477,7 +505,10 @@ impl Comp {
             if layer_h.is_null() {
                 return Err(AeError::local(format!("no layer at index {index}")));
             }
-            Ok(Layer::child(layer_h, st))
+            Ok(Layer::with_state(
+                layer_h,
+                HandleState::intern(layer_h as usize, Some(st)),
+            ))
         })
     }
 
@@ -496,7 +527,10 @@ impl Comp {
             Ok(if h.is_null() {
                 None
             } else {
-                Some(Layer::child(h, st))
+                Some(Layer::with_state(
+                    h,
+                    HandleState::intern(h as usize, Some(st)),
+                ))
             })
         })
     }
@@ -525,7 +559,10 @@ impl Comp {
             if layer_h.is_null() {
                 return Err(AeError::local("AEGP_CreateNullInComp returned null"));
             }
-            Ok(Layer::child(layer_h, st))
+            Ok(Layer::with_state(
+                layer_h,
+                HandleState::intern(layer_h as usize, Some(st)),
+            ))
         })
     }
 
@@ -583,7 +620,10 @@ impl Comp {
                     if item.type_ == AEGP_CollectionItemType_LAYER as i8 {
                         let layer_h = unsafe { item.u.layer.layerH };
                         if !layer_h.is_null() {
-                            out.push(Layer::child(layer_h, st));
+                            out.push(Layer::with_state(
+                                layer_h,
+                                HandleState::intern(layer_h as usize, Some(st)),
+                            ));
                         }
                     }
                 }

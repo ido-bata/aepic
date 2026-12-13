@@ -19,12 +19,17 @@
 //! used after such events are best-effort: AE reports errors for most
 //! stale accesses but the SDK does not guarantee it. The
 //! [`AeContext::call`](crate::AeContext::call) escape hatch is explicitly
-//! caller-beware for the same reason. Derive handles from each other
-//! (`comp.item()`, `item.as_comp()`, `comp.layers()`) rather than
-//! re-resolving, so the invalidation chain stays connected.
+//! caller-beware for the same reason.
+//!
+//! Nodes are interned by raw handle pointer ([`HandleState::intern`]):
+//! resolving the same AE object twice — `project.item()` then
+//! `item.as_comp()` then `comp.layer()`, or two independent
+//! `comp.layer(i)` calls — yields handles that share one validity node,
+//! so a safe-API delete invalidates every handle denoting that object.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::error::{AeError, Result};
 
@@ -76,6 +81,52 @@ impl HandleState {
     pub(crate) fn kill(&self) {
         self.alive.store(false, Ordering::Release);
     }
+
+    /// Shared validity node for the AE object at `key` (its raw handle
+    /// pointer value) under `parent`.
+    ///
+    /// AEGP may return the same opaque handle for the same object across
+    /// separate resolutions (`project.item()`, `comp.layer()`, ...).
+    /// Interning by pointer keeps one node per live object, so a
+    /// framework-observable delete invalidates *every* handle that
+    /// denotes that object, not only clones of one resolution.
+    ///
+    /// A dead or parent-mismatched entry is replaced with a fresh node:
+    /// after a safe-API delete AE may recycle the pointer for a new
+    /// object, which must start out alive. Entries are `Weak`, so nodes
+    /// die with their last handle.
+    pub(crate) fn intern(key: usize, parent: Option<&Arc<Self>>) -> Arc<Self> {
+        struct Entry {
+            parent: Option<usize>,
+            node: Weak<HandleState>,
+        }
+        static REGISTRY: OnceLock<Mutex<HashMap<usize, Entry>>> = OnceLock::new();
+
+        let parent_id = parent.map(|p| Arc::as_ptr(p) as usize);
+        let registry = REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut map = registry.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = map.get(&key) {
+            if entry.parent == parent_id {
+                if let Some(node) = entry.node.upgrade() {
+                    if node.ensure_alive().is_ok() {
+                        return node;
+                    }
+                }
+            }
+        }
+        let node = match parent {
+            Some(p) => Self::child(p),
+            None => Self::root(),
+        };
+        map.insert(
+            key,
+            Entry {
+                parent: parent_id,
+                node: Arc::downgrade(&node),
+            },
+        );
+        node
+    }
 }
 
 #[cfg(test)]
@@ -102,5 +153,38 @@ mod tests {
         state.kill();
         state.kill();
         assert!(alias.ensure_alive().is_err());
+    }
+
+    #[test]
+    fn intern_shares_one_node_per_pointer() {
+        let a = HandleState::intern(0x1000, None);
+        let b = HandleState::intern(0x1000, None);
+        assert!(Arc::ptr_eq(&a, &b), "same pointer must share a node");
+        a.kill();
+        assert!(
+            b.ensure_alive().is_err(),
+            "delete reaches re-resolved handle"
+        );
+    }
+
+    #[test]
+    fn intern_replaces_dead_node_for_reused_pointer() {
+        let dead = HandleState::intern(0x2000, None);
+        dead.kill();
+        let fresh = HandleState::intern(0x2000, None);
+        assert!(fresh.ensure_alive().is_ok());
+        assert!(!Arc::ptr_eq(&dead, &fresh));
+    }
+
+    #[test]
+    fn intern_respects_parent_identity() {
+        let item_a = HandleState::root();
+        let item_b = HandleState::root();
+        let under_a = HandleState::intern(0x3000, Some(&item_a));
+        let under_b = HandleState::intern(0x3000, Some(&item_b));
+        assert!(!Arc::ptr_eq(&under_a, &under_b));
+        item_a.kill();
+        assert!(under_a.ensure_alive().is_err());
+        assert!(under_b.ensure_alive().is_ok());
     }
 }

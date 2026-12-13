@@ -42,9 +42,11 @@ aepic_panel::plugin! {
 
 - `Item::delete` → その item・派生 `Comp`（`as_comp`/`comp.item()` で取得）・配下 `Layer` が全 clone で無効化
 - `Layer::delete` → その layer と全 clone が無効化（兄弟 layer は無効）
+- 有効性ノードは raw handle pointer で intern されるため、同一 AE object を別経路で再解決した handle（例: 2 回の `comp.layer(i)`）にも delete が伝播する。pointer が別 object に再利用された場合は新しい node が割り当てられる
 - 無効化後の操作は SDK に stale handle を渡さず `AEGP handle is no longer valid` を返す
+- shutdown は `PluginState::drop` が field 解放より先に明示実行するため、`death_hook`/`StateGuard`/panic unwind の全経路で `Ae` suite 解放前に dispatcher が止まる
 
-**境界（保証しない範囲）**: AEGP には無効化通知・validity query が存在しないため、AE UI での削除・Undo・ExtendScript・project close は観測できない。それらの後に保持した handle の利用は best-effort（AE が error を返すことが多いが SDK 保証なし）。ハンドルは `comp.item()`/`item.as_comp()`/`comp.layers()` のように相互派生で取得すること（再 resolve した別ハンドルとは invalidation chain が繋がらない）。`call(f)` escape hatch は呼び出し側責任。
+**境界（保証しない範囲）**: AEGP には無効化通知・validity query が存在しないため、AE UI での削除・Undo・ExtendScript・project close は観測できない。それらの後に保持した handle の利用は best-effort（AE が error を返すことが多いが SDK 保証なし）。`call(f)` escape hatch は呼び出し側責任。
 
 ## Project / Item（`aepic_core::model::project`）
 
