@@ -10,6 +10,20 @@
 fn main() {
     let toolchain = std::path::Path::new("node_modules/.bin/tsc").is_file();
     if !toolchain && std::path::Path::new("src/generated/scripts.rs").is_file() {
+        // The snapshot is only reusable while it matches its sources:
+        // recompute the pipeline-input fingerprint and refuse to build
+        // against a stale `src/generated/`.
+        let expected = aepic_build::plugin::inputs_fingerprint(std::path::Path::new("."))
+            .unwrap_or_else(|e| panic!("aepic: cannot fingerprint inputs: {e}"));
+        let recorded = std::fs::read_to_string("src/generated/fingerprint.txt")
+            .unwrap_or_default();
+        if recorded.trim() != expected {
+            panic!(
+                "aepic: src/generated snapshot is stale \
+                 (scripts/ or aepic.toml changed since it was generated); \
+                 run `bun install` to regenerate"
+            );
+        }
         #[cfg(target_os = "macos")]
         if std::env::var_os("CARGO_FEATURE_PLUGIN_BUNDLE").is_some() {
             println!("cargo:rustc-link-arg=-Wl,-bundle");
