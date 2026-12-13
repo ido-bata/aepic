@@ -135,7 +135,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 [[package]]
 name = "aepic-build"
 version = "0.1.0"
-source = "git+https://github.com/ido-bata/aepic?rev=25893fe#25893fe38e71c8ce13911fd37206659f01bb1c75"
+source = "git+https://github.com/ido-bata/aepic?rev=7ef96cb#7ef96cbf6e2154016a4d502eb7e99824bd7ba31a"
 dependencies = [
  "serde",
  "serde_json",
@@ -145,7 +145,7 @@ dependencies = [
 [[package]]
 name = "aepic-core"
 version = "0.1.0"
-source = "git+https://github.com/ido-bata/aepic?rev=25893fe#25893fe38e71c8ce13911fd37206659f01bb1c75"
+source = "git+https://github.com/ido-bata/aepic?rev=7ef96cb#7ef96cbf6e2154016a4d502eb7e99824bd7ba31a"
 dependencies = [
  "aepic-sys",
  "serde_json",
@@ -154,7 +154,7 @@ dependencies = [
 [[package]]
 name = "aepic-panel"
 version = "0.1.0"
-source = "git+https://github.com/ido-bata/aepic?rev=25893fe#25893fe38e71c8ce13911fd37206659f01bb1c75"
+source = "git+https://github.com/ido-bata/aepic?rev=7ef96cb#7ef96cbf6e2154016a4d502eb7e99824bd7ba31a"
 dependencies = [
  "aepic-core",
  "aepic-sys",
@@ -170,7 +170,7 @@ dependencies = [
 [[package]]
 name = "aepic-sys"
 version = "0.1.0"
-source = "git+https://github.com/ido-bata/aepic?rev=25893fe#25893fe38e71c8ce13911fd37206659f01bb1c75"
+source = "git+https://github.com/ido-bata/aepic?rev=7ef96cb#7ef96cbf6e2154016a4d502eb7e99824bd7ba31a"
 dependencies = [
  "bindgen",
 ]
