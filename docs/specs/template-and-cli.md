@@ -30,7 +30,7 @@ menu = "Window"
 default_size = [320, 480]
 
 [scripts]
-entry = "scripts/helpers.ts"
+entry = "scripts/ae.ts"
 target = "es3"
 
 [dev]

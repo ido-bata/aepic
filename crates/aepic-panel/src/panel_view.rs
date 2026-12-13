@@ -292,6 +292,14 @@ define_class!(
             self.render_frame();
         }
 
+        /// E2E trigger poll (`e2e` feature only); a no-op selector in
+        /// release builds so the run loop target stays valid either way.
+        #[unsafe(method(pollTrigger:))]
+        fn poll_trigger(&self, _timer: &objc2_foundation::NSTimer) {
+            #[cfg(feature = "e2e")]
+            self.e2e_poll();
+        }
+
     }
 );
 
@@ -440,6 +448,121 @@ impl AepicPanelView {
         self.as_super()
     }
 
+    /// E2E feature: drains the trigger file and answers each command on
+    /// the result file. Runs on the AE main thread via `pollTrigger:`.
+    #[cfg(feature = "e2e")]
+    fn e2e_poll(&self) {
+        let Some(commands) = crate::harness::take_commands() else {
+            return;
+        };
+        for command in commands {
+            let result = self.e2e_execute(&command);
+            crate::harness::append_result(&result);
+        }
+    }
+
+    /// Executes one protocol line; returns `ok ...` or `err ...`.
+    #[cfg(feature = "e2e")]
+    fn e2e_execute(&self, line: &str) -> String {
+        let mut parts = line.split_whitespace();
+        let Some(verb) = parts.next() else {
+            return "err empty command".into();
+        };
+        match verb {
+            "click" => {
+                let (Some(x), Some(y)) = (parts.next(), parts.next()) else {
+                    return "err click needs <x> <y>".into();
+                };
+                match (x.parse::<f32>(), y.parse::<f32>()) {
+                    (Ok(x), Ok(y)) => {
+                        self.simulate_click(x, y);
+                        "ok".into()
+                    }
+                    _ => "err click coords must be numbers".into(),
+                }
+            }
+            "key" => {
+                let Some(spec) = parts.next() else {
+                    return "err key needs a key name".into();
+                };
+                // Remaining text keeps its spaces; a leading modifier token
+                // (`cmd`, `cmd+shift`, ...) is consumed as modifiers.
+                let rest = line
+                    .splitn(3, char::is_whitespace)
+                    .nth(2)
+                    .unwrap_or("")
+                    .trim();
+                let (mods, text) = split_key_tail(rest);
+                match self.simulate_key(spec, mods, text) {
+                    Ok(()) => "ok".into(),
+                    Err(e) => format!("err {e}"),
+                }
+            }
+            "state" => match aepic_core::harness::state_json() {
+                Some(json) => format!("ok {json}"),
+                None => "err no state provider registered".into(),
+            },
+            "invoke" => {
+                let Some(name) = parts.next() else {
+                    return "err invoke needs a name".into();
+                };
+                let args = line
+                    .splitn(3, char::is_whitespace)
+                    .nth(2)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("null");
+                match aepic_core::harness::invoke_json(name, args) {
+                    Ok(json) => format!("ok {json}"),
+                    Err(e) => format!("err {e}"),
+                }
+            }
+            other => format!("err unknown command `{other}`"),
+        }
+    }
+
+    /// Primary-button click at logical (top-left origin) panel coords.
+    #[cfg(feature = "e2e")]
+    fn simulate_click(&self, x: f32, y: f32) {
+        self.with_backend(|b| b.pointer(Some((x, y))));
+        self.with_backend(|b| b.primary_button(true));
+        self.render_frame();
+        self.with_backend(|b| b.primary_button(false));
+        self.render_frame();
+    }
+
+    /// Synthetic `keyDown:` routed through [`Self::dispatch_key_down`], so
+    /// the E2E path exercises the same IME/forwarding decision as a real
+    /// key press (spec US3 passthrough stays covered).
+    #[cfg(feature = "e2e")]
+    fn simulate_key(&self, name: &str, mods: &str, text: Option<&str>) -> Result<(), String> {
+        use objc2_app_kit::{NSEventType, NSGraphicsContext};
+        use objc2_foundation::{NSPoint, NSString};
+
+        let (key_code, characters) = key_spec(name, text)?;
+        let flags = modifier_flags(mods);
+        let chars = NSString::from_str(&characters);
+        let uchars = NSString::from_str(&characters.to_lowercase());
+        let window_number = self.window().map(|w| w.windowNumber()).unwrap_or(0);
+        // SAFETY: all arguments are valid for the duration of the call;
+        // a nil graphics context is accepted for synthetic events.
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                NSEventType::KeyDown,
+                NSPoint::new(0.0, 0.0),
+                flags,
+                0.0,
+                window_number,
+                None::<&NSGraphicsContext>,
+                &chars,
+                &uchars,
+                false,
+                key_code,
+            )
+        .ok_or_else(|| "failed to build synthetic key event".to_string())?;
+        self.dispatch_key_down(&event);
+        Ok(())
+    }
+
     /// This view as `AnyObject` (for APIs typed on the root class).
     fn as_any_object(&self) -> &AnyObject {
         // SAFETY: upcasting along the class hierarchy never changes the
@@ -530,6 +653,19 @@ pub fn install_panel(container: &NSView, mtm: MainThreadMarker, backend: Box<dyn
     // The window (and its backing scale) is known only after the view is
     // in the hierarchy; push the real geometry and draw the first frame.
     view.sync_geometry();
+
+    // E2E builds poll the trigger file on the main run loop; the selector
+    // is a no-op without the `e2e` feature.
+    #[cfg(feature = "e2e")]
+    unsafe {
+        objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+            0.4,
+            view.as_any_object(),
+            sel!(pollTrigger:),
+            None,
+            true,
+        );
+    }
 
     // Keep the panel reachable on every Space so it stays visible
     // regardless of which desktop After Effects was launched on.
@@ -661,4 +797,96 @@ fn event_characters(event: &NSEvent) -> Option<String> {
         return None;
     }
     Some(s)
+}
+
+/// Splits a `key` command tail into `(modifiers, text)`: a leading token
+/// made only of modifier names (`cmd`, `cmd+shift`, ...) is the modifier
+/// set; everything after it is literal text to type.
+#[cfg(feature = "e2e")]
+fn split_key_tail(rest: &str) -> (&str, Option<&str>) {
+    let rest = rest.trim_start();
+    if rest.is_empty() {
+        return ("", None);
+    }
+    let (first, tail) = match rest.find(char::is_whitespace) {
+        Some(i) => (&rest[..i], rest[i..].trim_start()),
+        None => (rest, ""),
+    };
+    if is_modifier_token(first) {
+        (first, (!tail.is_empty()).then_some(tail))
+    } else {
+        ("", Some(rest))
+    }
+}
+
+#[cfg(feature = "e2e")]
+fn is_modifier_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.split('+').all(|m| {
+            matches!(
+                m.trim().to_ascii_lowercase().as_str(),
+                "cmd" | "command" | "ctrl" | "control" | "alt" | "opt" | "option" | "shift"
+            )
+        })
+}
+
+/// `key` command name → `(virtual keyCode, characters)`. Printable
+/// single characters use keyCode 0 with the character in `characters`;
+/// `charactersIgnoringModifiers` is derived by lowercasing.
+#[cfg(feature = "e2e")]
+fn key_spec(name: &str, text: Option<&str>) -> Result<(u16, String), String> {
+    let lower = name.to_ascii_lowercase();
+    let code = match lower.as_str() {
+        "enter" | "return" => 36,
+        "tab" => 48,
+        "space" => 49,
+        "backspace" | "delete" => 51,
+        "forwarddelete" => 117,
+        "home" => 115,
+        "end" => 119,
+        "pageup" => 116,
+        "pagedown" => 121,
+        "escape" | "esc" => 53,
+        "left" => 123,
+        "right" => 124,
+        "down" => 125,
+        "up" => 126,
+        "f1" => 122,
+        "f2" => 120,
+        "f3" => 99,
+        "f4" => 118,
+        "f5" => 96,
+        "f6" => 97,
+        "f7" => 98,
+        "f8" => 100,
+        "f9" => 101,
+        "f10" => 109,
+        "f11" => 103,
+        "f12" => 111,
+        s if s.chars().count() == 1 => 0,
+        _ => return Err(format!("unknown key `{name}`")),
+    };
+    let characters = match (code, text) {
+        (0, Some(t)) if !t.is_empty() => t.to_string(),
+        (0, _) => name.to_string(),
+        (_, Some(t)) if !t.is_empty() => t.to_string(),
+        _ => String::new(),
+    };
+    Ok((code, characters))
+}
+
+/// `cmd+shift`-style modifier list → `NSEventModifierFlags`.
+#[cfg(feature = "e2e")]
+fn modifier_flags(mods: &str) -> NSEventModifierFlags {
+    let mut flags = NSEventModifierFlags::empty();
+    for m in mods.split('+') {
+        flags |= match m.trim().to_ascii_lowercase().as_str() {
+            "cmd" | "command" => NSEventModifierFlags::Command,
+            "ctrl" | "control" => NSEventModifierFlags::Control,
+            "alt" | "opt" | "option" => NSEventModifierFlags::Option,
+            "shift" => NSEventModifierFlags::Shift,
+            _ => NSEventModifierFlags::empty(),
+        };
+    }
+    flags
 }
