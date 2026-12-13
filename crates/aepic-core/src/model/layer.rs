@@ -51,7 +51,7 @@ impl Layer {
     pub fn set_name(self, ctx: &AeContext, name: &str) -> Result<()> {
         let name = name.to_string();
         ctx.call(move |ae| {
-            let z = Utf16Z::new(ae, &name)?;
+            let z = Utf16Z::new(&name);
             let f = ae
                 .layer()
                 .AEGP_SetLayerName

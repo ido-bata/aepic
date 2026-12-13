@@ -23,7 +23,9 @@ use crate::ffi::log_line;
 /// Allocated once at entry, freed by the death hook. `!Send` by virtue of
 /// the raw pointers inside `Ae`.
 pub struct PluginState {
-    ae: Ae,
+    /// Heap-allocated so `Dispatcher`/`DispatchHandle`'s `*const Ae`
+    /// stays valid after `PluginState` itself moves into its `Box`.
+    ae: Box<Ae>,
     /// Main-thread dispatcher; drained by the AEGP idle hook.
     dispatcher: Dispatcher,
     /// Thread-safe handle plugin code uses for all AEGP access.
@@ -46,7 +48,7 @@ impl PluginState {
     }
 
     pub fn ae(&self) -> &Ae {
-        &self.ae
+        self.ae.as_ref()
     }
 
     /// The thread-safe AEGP context handed to plugin code.
@@ -153,7 +155,10 @@ unsafe fn entry_point_inner(
         return Err(AeError::local("null global_refcon_p"));
     }
 
-    let ae = Ae::new(spbasic, plugin_id)?;
+    // `Ae` is boxed before the dispatcher takes its address: `PluginState`
+    // is itself boxed below, and a moved `Ae` would leave the dispatcher's
+    // `*const Ae` dangling.
+    let ae = Box::new(Ae::new(spbasic, plugin_id)?);
     let dispatcher = Dispatcher::new(&ae);
     let context = AeContext::new(dispatcher.context());
     let command = ae.add_window_command(panel.name)?;

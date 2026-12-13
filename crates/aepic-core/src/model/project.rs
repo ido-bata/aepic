@@ -109,7 +109,7 @@ impl Item {
     pub fn set_name(self, ctx: &crate::context::AeContext, name: &str) -> Result<()> {
         let name = name.to_string();
         ctx.call(move |ae| {
-            let z = Utf16Z::new(ae, &name)?;
+            let z = Utf16Z::new(&name);
             let f = ae
                 .item()
                 .AEGP_SetItemName
@@ -419,7 +419,7 @@ impl Comp {
     pub fn create_null(self, ctx: &crate::context::AeContext, name: &str) -> Result<Layer> {
         let name = name.to_string();
         ctx.call(move |ae| {
-            let z = Utf16Z::new(ae, &name)?;
+            let z = Utf16Z::new(&name);
             let mut h = std::ptr::null_mut();
             let f = ae
                 .comp()

@@ -109,7 +109,7 @@ impl AeContext {
         let name = name.to_string();
         self.call(move |ae| {
             let root = project.root_folder(ae)?;
-            let name16 = crate::mem::Utf16Z::new(ae, &name)?;
+            let name16 = crate::mem::Utf16Z::new(&name);
             let duration = crate::model::time::seconds_to_time(duration_secs);
             let rate = crate::model::time::ratio(fps);
             let aspect = crate::model::time::ratio(1.0);

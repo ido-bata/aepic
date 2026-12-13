@@ -101,62 +101,23 @@ impl Drop for MemHandle {
 
 /// Owned NUL-terminated UTF-16 buffer for `*_nameZ` parameters.
 ///
-/// Keep the value alive for the duration of the AEGP call that consumes
-/// the pointer.
+/// A plain Rust allocation: AE only reads `*_nameZ` inputs for the
+/// duration of the call, so no `AEGP_MemorySuite` round-trip is needed
+/// (and an unlocked `AEGP_MemHandle` pointer must not be passed on).
 pub(crate) struct Utf16Z {
-    _mem: MemHandle,
-    ptr: *const A_UTF16Char,
+    buf: Vec<A_UTF16Char>,
 }
 
 impl Utf16Z {
-    /// Encode `text` as a NUL-terminated UTF-16 buffer in AE memory.
-    pub(crate) fn new(ae: &Ae, text: &str) -> Result<Self> {
-        let mut units: Vec<A_UTF16Char> = text.encode_utf16().collect();
-        units.push(0);
-        let mem = suite(ae);
-        let new_mem = mem
-            .AEGP_NewMemHandle
-            .ok_or_else(|| AeError::local("AEGP_NewMemHandle missing"))?;
-        let what = std::ffi::CString::new("aepic utf16").unwrap();
-        let bytes = (units.len() * std::mem::size_of::<A_UTF16Char>()) as AEGP_MemSize;
-        let mut handle: AEGP_MemHandle = std::ptr::null_mut();
-        unsafe {
-            check_aerr(
-                "AEGP_NewMemHandle",
-                new_mem(
-                    ae.plugin_id(),
-                    what.as_ptr(),
-                    bytes,
-                    AEGP_MemFlag_CLEAR as AEGP_MemFlag,
-                    &mut handle,
-                ),
-            )?;
-        }
-        let guard = unsafe { MemHandle::new(ae, handle) };
-        let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
-        unsafe {
-            let lock = mem
-                .AEGP_LockMemHandle
-                .ok_or_else(|| AeError::local("AEGP_LockMemHandle missing"))?;
-            check_aerr("AEGP_LockMemHandle", lock(guard.handle, &mut ptr))?;
-            std::ptr::copy_nonoverlapping(
-                units.as_ptr().cast::<u8>(),
-                ptr.cast::<u8>(),
-                bytes as usize,
-            );
-            let unlock = mem
-                .AEGP_UnlockMemHandle
-                .ok_or_else(|| AeError::local("AEGP_UnlockMemHandle missing"))?;
-            let _ = unlock(guard.handle);
-        }
-        Ok(Utf16Z {
-            _mem: guard,
-            ptr: ptr as *const A_UTF16Char,
-        })
+    /// Encode `text` as a NUL-terminated UTF-16 buffer.
+    pub(crate) fn new(text: &str) -> Self {
+        let mut buf: Vec<A_UTF16Char> = text.encode_utf16().collect();
+        buf.push(0);
+        Utf16Z { buf }
     }
 
     /// Borrow the NUL-terminated UTF-16 pointer. Valid while `self` lives.
     pub(crate) fn as_ptr(&self) -> *const A_UTF16Char {
-        self.ptr
+        self.buf.as_ptr()
     }
 }
