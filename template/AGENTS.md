@@ -46,7 +46,7 @@ optional typed ExtendScript helpers.
   and global-scope resolution); side-effect, default and namespace
   imports are rejected, as are `export {}` / `export default`.
   `export function` / `export var` become callable
-  `__aepic.<name>` bridge functions.
+  `_aepic.<name>` bridge functions.
   Call them as `generated::scripts::<name>(&ScriptContext::new(state.ae()), ...)`.
 
 ## Verification

@@ -101,7 +101,7 @@ fn extract_after_effects_path(toml: &str) -> Option<String> {
             if let Some(rest) = line.strip_prefix("after_effects") {
                 let rest = rest.trim_start();
                 if let Some(rest) = rest.strip_prefix('=') {
-                    let value = rest.trim().trim_matches('"');
+                    let value = toml_string_value(rest.trim());
                     if !value.is_empty() {
                         return Some(value.to_string());
                     }
@@ -110,6 +110,22 @@ fn extract_after_effects_path(toml: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Extracts a TOML basic (`"..."`) or literal (`'...'`) string value,
+/// ignoring anything after the closing quote (inline comments). Bare
+/// values fall back to `#`-comment stripping.
+fn toml_string_value(raw: &str) -> String {
+    for quote in ['"', '\''] {
+        if let Some(rest) = raw.strip_prefix(quote) {
+            return rest
+                .find(quote)
+                .map(|end| &rest[..end])
+                .unwrap_or(rest)
+                .to_string();
+        }
+    }
+    raw.split('#').next().unwrap_or("").trim().to_string()
 }
 
 fn dirs_home() -> Option<PathBuf> {
@@ -133,5 +149,19 @@ mod tests {
     fn ignores_other_sections() {
         let toml = "[other]\nafter_effects = \"/nope\"\n[sdk]\n# after_effects commented\n";
         assert_eq!(extract_after_effects_path(toml), None);
+    }
+
+    #[test]
+    fn handles_inline_comments_and_literal_strings() {
+        let toml = "[sdk]\nafter_effects = \"/opt/sdk # dir\" # note\n";
+        assert_eq!(
+            extract_after_effects_path(toml).as_deref(),
+            Some("/opt/sdk # dir")
+        );
+        let toml = "[sdk]\nafter_effects = '/opt/lit' # note\n";
+        assert_eq!(
+            extract_after_effects_path(toml).as_deref(),
+            Some("/opt/lit")
+        );
     }
 }

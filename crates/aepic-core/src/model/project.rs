@@ -232,6 +232,9 @@ impl Project {
                     f(self.project_h(), buf.as_mut_ptr()),
                 )?
             };
+            // Guarantee in-bounds NUL termination: if AE fills the whole
+            // buffer, CStr::from_ptr would read past the array.
+            buf[buf.len() - 1] = 0;
             let s = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
                 .to_string_lossy()
                 .into_owned();
@@ -436,6 +439,75 @@ impl Comp {
                 return Err(AeError::local("AEGP_CreateNullInComp returned null"));
             }
             Ok(Layer::new(h))
+        })
+    }
+
+    /// Layers currently selected in this comp's timeline.
+    ///
+    /// Uses `AEGP_GetNewCollectionFromCompSelection`; the collection is
+    /// disposed before returning. Non-layer items are skipped.
+    pub fn selected_layers(self, ctx: &crate::context::AeContext) -> Result<Vec<Layer>> {
+        ctx.call(move |ae| {
+            let mut coll: AEGP_Collection2H = std::ptr::null_mut();
+            let get = ae
+                .comp()
+                .AEGP_GetNewCollectionFromCompSelection
+                .ok_or_else(|| AeError::local("AEGP_GetNewCollectionFromCompSelection missing"))?;
+            unsafe {
+                check(
+                    ae,
+                    "AEGP_GetNewCollectionFromCompSelection",
+                    get(ae.plugin_id(), self.comp_h(), &mut coll),
+                )?
+            };
+            if coll.is_null() {
+                return Ok(Vec::new());
+            }
+            let result = (|| {
+                let suite = ae.collection();
+                let num_items = suite
+                    .AEGP_GetCollectionNumItems
+                    .ok_or_else(|| AeError::local("AEGP_GetCollectionNumItems missing"))?;
+                let get_item = suite
+                    .AEGP_GetCollectionItemByIndex
+                    .ok_or_else(|| AeError::local("AEGP_GetCollectionItemByIndex missing"))?;
+                let mut count: A_u_long = 0;
+                unsafe {
+                    check(
+                        ae,
+                        "AEGP_GetCollectionNumItems",
+                        num_items(coll, &mut count),
+                    )?
+                };
+                let mut out = Vec::with_capacity(count.min(4096) as usize);
+                for i in 0..count {
+                    let mut item: AEGP_CollectionItemV2 = unsafe { std::mem::zeroed() };
+                    unsafe {
+                        check(
+                            ae,
+                            "AEGP_GetCollectionItemByIndex",
+                            get_item(coll, i, &mut item),
+                        )?
+                    };
+                    if item.type_ == AEGP_CollectionItemType_LAYER as i8 {
+                        let h = unsafe { item.u.layer.layerH };
+                        if !h.is_null() {
+                            out.push(Layer::new(h));
+                        }
+                    }
+                }
+                Ok(out)
+            })();
+            let dispose = ae
+                .collection()
+                .AEGP_DisposeCollection
+                .ok_or_else(|| AeError::local("AEGP_DisposeCollection missing"));
+            if let Ok(d) = dispose {
+                unsafe {
+                    let _ = d(coll);
+                }
+            }
+            result
         })
     }
 

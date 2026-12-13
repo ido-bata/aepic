@@ -91,7 +91,7 @@ fn typecheck(project_dir: &Path) -> Result<(), String> {
 /// and `Function.prototype.bind`, so instead of `--bundle` we transpile each
 /// file (`--target=es5`, which emits no ES2015 syntax for ES5-style sources),
 /// strip `import`/`export` syntax, concatenate, and expose the analyzer's
-/// export names on a plain `__aepic` object.
+/// export names on a plain `_aepic` object.
 fn bundle(
     project_dir: &Path,
     files: &[PathBuf],
@@ -109,7 +109,8 @@ fn bundle(
         let js = transpile(&esbuild, project_dir, file)?;
         let stripped = strip_module_syntax(&js, file)?;
         lint_es3(&stripped, file)?;
-        out.push_str(&format!("\n// --- {} ---\n{}\n", file.display(), stripped));
+        let rel = file.strip_prefix(project_dir).unwrap_or(file);
+        out.push_str(&format!("\n// --- {} ---\n{}\n", rel.display(), stripped));
     }
     // The JSON polyfill is framework-owned and ES3-clean by inspection;
     // linting the concatenation would false-positive on its regex
@@ -119,7 +120,7 @@ fn bundle(
         .map(|n| format!("{n}: {n}"))
         .collect::<Vec<_>>()
         .join(", ");
-    out.push_str(&format!("\nvar __aepic = {{ {names} }};\n"));
+    out.push_str(&format!("\nvar _aepic = {{ {names} }};\n"));
     std::fs::write(&final_path, out).map_err(|e| e.to_string())?;
     Ok(final_path)
 }
@@ -787,7 +788,7 @@ fn generate_rust(project_dir: &Path, signatures: &[Signature]) -> Result<(), Str
          \x20       .replace('\\u{2028}', \"\\\\u2028\")\n\
          \x20       .replace('\\u{2029}', \"\\\\u2029\");\n\
          \x20   format!(\n\
-         \x20       \"{}\\n;(function(){{var r=__aepic[String({:?})].apply(null,{});return JSON.stringify(r===undefined?null:r);}})()\",\n\
+         \x20       \"{}\\n;(function(){{var r=_aepic[String({:?})].apply(null,{});return JSON.stringify(r===undefined?null:r);}})()\",\n\
          \x20       BUNDLE, name, args_json\n\
          \x20   )\n\
          }\n\n",

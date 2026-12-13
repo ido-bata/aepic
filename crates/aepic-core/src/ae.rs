@@ -25,6 +25,7 @@ mod suite {
     pub const LAYER: (&str, i32) = ("AEGP Layer Suite", 15);
     pub const STREAM: (&str, i32) = ("AEGP Stream Suite", 12);
     pub const KEYFRAME: (&str, i32) = ("AEGP Keyframe Suite", 5);
+    pub const COLLECTION: (&str, i32) = ("AEGP Collection Suite", 2);
 }
 
 /// Borrowed view of the AEGP suites aepic uses.
@@ -56,6 +57,7 @@ pub struct Ae {
     layer: *const AEGP_LayerSuite9,
     stream: *const AEGP_StreamSuite7,
     keyframe: *const AEGP_KeyframeSuite5,
+    collection: *const AEGP_CollectionSuite2,
 }
 
 impl Ae {
@@ -70,7 +72,22 @@ impl Ae {
             .as_ref()
             .ok_or_else(|| crate::error::AeError::local("null SPBasicSuite"))?;
 
-        let acquire = |name: &str, version: i32| -> Result<*const std::ffi::c_void> {
+        const SPECS: [(&str, i32); 12] = [
+            suite::REGISTER,
+            suite::COMMAND,
+            suite::PANEL,
+            suite::ITEM,
+            suite::COMP,
+            suite::UTILITY,
+            suite::MEMORY,
+            suite::PROJ,
+            suite::LAYER,
+            suite::STREAM,
+            suite::KEYFRAME,
+            suite::COLLECTION,
+        ];
+
+        let acquire_one = |name: &str, version: i32| -> Result<*const std::ffi::c_void> {
             let name_z = std::ffi::CString::new(name)
                 .map_err(|_| crate::error::AeError::local("suite name contains NUL"))?;
             let mut suite: *const std::ffi::c_void = std::ptr::null();
@@ -87,20 +104,40 @@ impl Ae {
             Ok(suite)
         };
 
+        // Acquire in SPECS order; on failure release whatever was taken so
+        // a rejected plugin init does not leak suite references.
+        let mut tables = Vec::with_capacity(SPECS.len());
+        for (name, version) in SPECS {
+            match acquire_one(name, version) {
+                Ok(p) => tables.push(p),
+                Err(e) => {
+                    if let Some(release) = spbasic.ReleaseSuite {
+                        for (n, v) in SPECS.iter().take(tables.len()) {
+                            if let Ok(nz) = std::ffi::CString::new(*n) {
+                                release(nz.as_ptr(), *v);
+                            }
+                        }
+                    }
+                    return Err(e);
+                }
+            }
+        }
+
         Ok(Ae {
             spbasic,
             plugin_id,
-            register: acquire(suite::REGISTER.0, suite::REGISTER.1)? as *const AEGP_RegisterSuite5,
-            command: acquire(suite::COMMAND.0, suite::COMMAND.1)? as *const AEGP_CommandSuite1,
-            panel: acquire(suite::PANEL.0, suite::PANEL.1)? as *const AEGP_PanelSuite1,
-            item: acquire(suite::ITEM.0, suite::ITEM.1)? as *const AEGP_ItemSuite9,
-            comp: acquire(suite::COMP.0, suite::COMP.1)? as *const AEGP_CompSuite13,
-            utility: acquire(suite::UTILITY.0, suite::UTILITY.1)? as *const AEGP_UtilitySuite6,
-            memory: acquire(suite::MEMORY.0, suite::MEMORY.1)? as *const AEGP_MemorySuite1,
-            proj: acquire(suite::PROJ.0, suite::PROJ.1)? as *const AEGP_ProjSuite6,
-            layer: acquire(suite::LAYER.0, suite::LAYER.1)? as *const AEGP_LayerSuite9,
-            stream: acquire(suite::STREAM.0, suite::STREAM.1)? as *const AEGP_StreamSuite7,
-            keyframe: acquire(suite::KEYFRAME.0, suite::KEYFRAME.1)? as *const AEGP_KeyframeSuite5,
+            register: tables[0] as *const AEGP_RegisterSuite5,
+            command: tables[1] as *const AEGP_CommandSuite1,
+            panel: tables[2] as *const AEGP_PanelSuite1,
+            item: tables[3] as *const AEGP_ItemSuite9,
+            comp: tables[4] as *const AEGP_CompSuite13,
+            utility: tables[5] as *const AEGP_UtilitySuite6,
+            memory: tables[6] as *const AEGP_MemorySuite1,
+            proj: tables[7] as *const AEGP_ProjSuite6,
+            layer: tables[8] as *const AEGP_LayerSuite9,
+            stream: tables[9] as *const AEGP_StreamSuite7,
+            keyframe: tables[10] as *const AEGP_KeyframeSuite5,
+            collection: tables[11] as *const AEGP_CollectionSuite2,
         })
     }
 
@@ -161,6 +198,11 @@ impl Ae {
     /// `AEGP_KeyframeSuite5` table.
     pub(crate) fn keyframe(&self) -> &AEGP_KeyframeSuite5 {
         unsafe { &*self.keyframe }
+    }
+
+    /// `AEGP_CollectionSuite2` table.
+    pub(crate) fn collection(&self) -> &AEGP_CollectionSuite2 {
+        unsafe { &*self.collection }
     }
 
     /// Wake AE's idle routines. Safe to call from any thread (the SDK
@@ -310,6 +352,7 @@ impl Drop for Ae {
                     suite::LAYER,
                     suite::STREAM,
                     suite::KEYFRAME,
+                    suite::COLLECTION,
                 ] {
                     if let Ok(name_z) = std::ffi::CString::new(name) {
                         acquire(name_z.as_ptr(), version);

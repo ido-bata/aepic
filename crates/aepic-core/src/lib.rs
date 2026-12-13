@@ -30,9 +30,8 @@ pub mod ffi;
 #[cfg(feature = "e2e")]
 pub mod harness;
 mod mem;
-mod model;
+pub mod model;
 pub mod plugin;
-// `model` is private; its types are re-exported at the crate root.
 pub mod script;
 
 pub use ae::{Ae, UndoGroup};

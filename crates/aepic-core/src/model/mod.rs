@@ -5,9 +5,9 @@
 //! [`AeContext`](crate::AeContext) and is marshalled onto the AE main
 //! thread. [`time`] holds the `A_Time`/`A_Ratio` conversion helpers.
 
-mod layer;
-mod project;
-mod property;
+pub mod layer;
+pub mod project;
+pub mod property;
 pub(crate) mod time;
 
 pub use layer::Layer;
