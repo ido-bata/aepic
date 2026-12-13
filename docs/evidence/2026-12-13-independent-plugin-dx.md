@@ -25,14 +25,14 @@
 
 1. `tsc --noEmit` が `Record<string, boolean>` 注釈不足を検出 → 修正（typed TS bridge が型エラーを build 時に止めることを確認）。
 2. `aepic_core::model::property` が private module で `Property`/`StreamValue` の import に失敗 → re-export パス `aepic_core::{Property, StreamValue}` に修正。**DX 上の gap**: エラーメッセージは private module を指すのみで正しい import パスを教えない → 本ブランチで `pub mod model` 化して解消済み（rustdoc / api-reference の例も同パスに統一）。
-3. 上記を除き build/test は一発通過。AE 実機 E2E は環境要因（後述）で未検証。
+3. 上記を除き build/test は一発通過。実機 E2E で framework 側 bug 3 件を発見し修正（後述）。
 
 ## フレームワーク側で不足が判明し upstream 修正したもの
 
 - **選択レイヤー列挙 API が存在しなかった**: `AEGP_GetNewCollectionFromCompSelection` + `AEGP_CollectionSuite2` を `Ae` に追加し `Comp::selected_layers` を公開（本ブランチの commit `645fc7c`）。これが無いと「選択レイヤーの一括操作」という代表シナリオが安全 API で書けなかった。
 - ExtendScript 側の選択 API は `layer.selected` のみで AEGP には存在しない → route C（typed TS）で `selectLayersByName` を実装し route B と組み合わせた。これは SDK の実態であり framework の欠陥ではないが、API matrix への記載が必要。
 
-## E2E smoke の構成（実 AE 検証待ち）
+## E2E smoke の構成
 
 `tests/smoke.mjs` を plugin 固有に書き換え済み（e2e build も compile 確認済み）。
 assertion は falsifiable に AE 側 DOM（`add_solid` / `layer_opacity` /
@@ -51,11 +51,16 @@ AEGP 呼び出し結果を独立 API surface で裏付ける:
   → `duplicate_status` poll で完了を確認し、comp の layer 数増加を DOM で裏付け
 - `session_begin`/`session_end` でユーザーの project を保護
 
-## 実 AE 検証の状況
+## 実 AE 検証の結果（AE 2027, macOS — 全項目 PASS）
 
-- bundle の build・install・e2e feature build・単体テストは完了。
-- 実 AE E2E（`aepic test --e2e`）は、検証中に発生した AE クラッシュ後の plugin scanner 障害（全 AEGP plugin が `No loaders recognized`）により未実施。**Mac の再起動待ち**。再起動後に `aepic test --e2e` で上記 smoke を実行する。
-- 併せて #33 の crash fix（`Box<Ae>` による dispatcher 安定化、`Utf16Z` 修正、executor の `catch_unwind`）も同じ実行で検証される。
+`aepic test --e2e` を実 AE 2027 で実行し、上記 smoke が **全項目 PASS** した。route B（AEGP rename/opacity/duplicate）、route C（typed TS `ramp_times`/`layer_opacity`/`layer_opacity_keyframes`）、OS-level undo（`key_os z cmd`）、background thread duplicate、session lifecycle を実機で確認。template 由来 project と **2 plugin 同時 resident** の状態でも全項目 PASS し、plugin 間の protocol 分離（plugin 別 trigger file）も実証された。
+
+実機検証で発見・修正した framework bug（いずれも本 stack に収録）:
+
+- `Layer::name` が rename 未実施 layer で空文字を返した → SDK 仕様の `utf_source_name` fallback を実装（rename/opacity/keyframe 系 assert が全てこれに起因して失敗していた）
+- `aepic test` の AE process 検出が version を区別せず AE 2026/2027 を取り違える → resolved app path で scope
+- e2e feature が `AEGP_RegisterIdleHook` を二重登録 → AE plugin verification の modal dialog が main runloop を凍結（「startup dialog?」の正体）。`PanelSpec::on_idle` で単一 dispatch idle hook に集約
+- smoke script の `Buffer.toString('utf8')` typo、`layers_by_name` の期待順（comp stack 順）を修正
 
 ## repo 収録時の差分（`examples/layerbatch/`）
 
@@ -63,7 +68,7 @@ AEGP 呼び出し結果を独立 API surface で裏付ける:
 
 - `src/generated/` を snapshot として commit し、`build.rs` に「`node_modules` 非存在時は snapshot を再利用」する fallback を追加。`bun install` 済み環境では従来通り `aepic_build::plugin::emit` が pipeline を実行する。
 - framework 側で TS bridge namespace を `__aepic` → `_aepic` に rename（commit `dbd2096`）。生成 bundle が commit されると snake_case identifier 規約に抵触するため。namespace は生成物内部の契約であり利用者 API ではない。
-- 収録後の framework 修正（analyzer の param 名 bug 修正・`export var` 対応・tsconfig 読み込み）を取り込むため `eade427` へ rev を上げて `src/generated/` を再生成。stub の引数名が `arg0..` ではなく `name`/`width`/`height`/`duration`/`count`/`step` の実名になり、typed bridge の可読性が向上したことを生成物で確認した。
+- 収録後の framework 修正（analyzer の param 名 bug 修正・`export var` 対応・tsconfig 読み込み）を取り込むため rev を更新して `src/generated/` を再生成。stub の引数名が `arg0..` ではなく `name`/`width`/`height`/`duration`/`count`/`step` の実名になり、typed bridge の可読性が向上したことを生成物で確認した。その後の実 AE 検証で見つかった `Layer::name` fallback・idle hook 二重登録・AE process scope の修正を取り込むため `7ef96cb` へ更新。
 - `tests/smoke.mjs` に異常系（未選択時 `renamed=0`）と background duplicate の invoker（`duplicate_selected` / `duplicate_status`）を追加。harness invoker は framework template 側の e2e 専用コードであり plugin コードではない。
 
 ## bolt-cep 相当 DX との対応

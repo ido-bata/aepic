@@ -98,10 +98,12 @@
 - **codegen/analyzer**: param 名が常に `argN` になる bug 修正（生成 stub が実名を持つ）、`export var f = function/arrow` の bridge 対応、optional field の `serde(default)`、Rust keyword 衝突、`export *`/`enum` 等の明示拒否、U+2028/2029 escape、numeric index signature の明示失敗、project tsconfig 読み込みによる推論型の `any` 化を解消
 - **build/CLI**: `Info.plist` の XML escape（`plugin.name` に `&`/`<`/`>` を含むと bundle が load 不能だった）、SDK path の inline comment 解釈、PiPL `vers` を `plugin.version` から encode、CLI 引数の missing-value 誤 parse 修正、digit-leading crate 名の無効 lib target 回避、`aepic package` の `HOME` 未設定 panic 解消、`doctor` の SDK resolver 重複を `aepic-sys` 共有実装へ集約、`config.toml` 変更時の bindgen 再実行を保証
 - **検証**: `cargo test --workspace` 全緑、`cargo publish --dry-run` で leaf crate の package/verify 成功（下流は未公開上流依存で想定通り失敗）、example `layerbatch` を最新 rev で再生成し named-param stub を確認
+- **実 AE で発見・修正した bug**: `Layer::name` が rename 未実施 layer で空文字を返す問題（SDK 仕様では `utf_layer_name` が空の時 `utf_source_name` へ fallback。ProjDumper.cpp 準拠に修正）、`aepic test` の AE process 検出が全 version の `After Effects` を拾う問題（resolved app path で scope）、e2e feature が `AEGP_RegisterIdleHook` を二重登録して AE plugin verification の modal dialog で main runloop を凍結する問題（`PanelSpec::on_idle` 経由で単一 dispatch idle hook に集約）
+- **実 AE E2E（AE 2027, macOS）**: `examples/layerbatch` 全項目 PASS（route B AEGP ops・route C typed bridge・OS-level undo・background duplicate・session lifecycle）。template 由来 project（`.tmp/macrotest`）も **2 plugin 同時 resident で全項目 PASS** — click/key 入力・実 undo・error path を含む。`layers_by_name` の smoke 期待値を comp stack 順に修正
 
 ## 総括
 
 - **実装済み**: 設計の全 In-Scope 項目。unsafe/FFI/SDK/OS 固有処理は framework 内に封じ込め、plugin 開発者は safe API + typed TS + CLI のみで開発できる。
 - **設計からの正当な差異**: `AeContext` の Send/Sync 設計（より安全で DX 良好）、`.bundle` copy install（symlink ではない）、E2E を内蔵 file protocol で実現（外部 ae-a8n 非依存）、`smoke.spec.ts`→`smoke.mjs`。
 - **未達（設計上 PoC 後回し）**: Windows、Notarization、ホットリロード、完全日本語 IME、Universal Binary。
-- **未検証**: 独立 plugin の実 AE E2E（環境要因で保留、再起動後に実施）。
+- **実 AE 検証済み**: 独立 plugin `examples/layerbatch` と template 由来 project の `aepic test --e2e` が実 AE 2027 で全項目 PASS。2 plugin 同時 resident の共存も確認。
