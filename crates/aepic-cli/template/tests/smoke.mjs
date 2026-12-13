@@ -283,7 +283,9 @@ if (snap?.rects?.create_button?.w > 0 && layersBefore !== null && layersBefore.l
     failures++;
   }
   const byName = await invoke('layers_by_name', { names: ['e2e-null', 'E2E Invoker'] });
-  if (byName !== null && byName.names === 'e2e-null;E2E Invoker') {
+  // Results come back in comp stack order (top layer first): 'E2E
+  // Invoker' was created after 'e2e-null', so it sits above it.
+  if (byName !== null && byName.names === 'E2E Invoker;e2e-null') {
     console.log('PASS  layers_by_name array param');
   } else {
     console.log(`FAIL  layers_by_name payload: ${JSON.stringify(byName)}`);
