@@ -9,7 +9,7 @@
 | --- | --- | --- |
 | 1 | `aepic new layerbatch` | CLI 1 コマンド。`aepic.toml` / `Cargo.toml` / `build.rs` / `src/` / `scripts/` / `tests/` 生成 |
 | 2 | `bun install` | tsc / esbuild / types-for-adobe |
-| 3 | `Cargo.toml` の framework deps を branch `34` の head rev へ変更 | v0.2.0 未 tag のため。収録版は `dbd2096`（`_aepic` rename 含む）を pin。tag 発行後は `aepic new` が自動で正しい tag を書く |
+| 3 | `Cargo.toml` の framework deps を branch `34` の head rev へ変更 | v0.2.0 未 tag のため。収録版は `eade427`（analyzer 修正群を含む）を pin。tag 発行後は `aepic new` が自動で正しい tag を書く |
 | 4 | `src/actions.rs` / `src/ui.rs` / `scripts/ae.ts` を編集 | 後述 |
 | 5 | `cargo build` → `aepic build --install` | bundle 生成・MediaCore へ install |
 | 6 | `cargo test`（unit） | logic helper 2 件 PASS |
@@ -63,6 +63,7 @@ AEGP 呼び出し結果を独立 API surface で裏付ける:
 
 - `src/generated/` を snapshot として commit し、`build.rs` に「`node_modules` 非存在時は snapshot を再利用」する fallback を追加。`bun install` 済み環境では従来通り `aepic_build::plugin::emit` が pipeline を実行する。
 - framework 側で TS bridge namespace を `__aepic` → `_aepic` に rename（commit `dbd2096`）。生成 bundle が commit されると snake_case identifier 規約に抵触するため。namespace は生成物内部の契約であり利用者 API ではない。
+- 収録後の framework 修正（analyzer の param 名 bug 修正・`export var` 対応・tsconfig 読み込み）を取り込むため `eade427` へ rev を上げて `src/generated/` を再生成。stub の引数名が `arg0..` ではなく `name`/`width`/`height`/`duration`/`count`/`step` の実名になり、typed bridge の可読性が向上したことを生成物で確認した。
 - `tests/smoke.mjs` に異常系（未選択時 `renamed=0`）と background duplicate の invoker（`duplicate_selected` / `duplicate_status`）を追加。harness invoker は framework template 側の e2e 専用コードであり plugin コードではない。
 
 ## bolt-cep 相当 DX との対応
