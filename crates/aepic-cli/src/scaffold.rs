@@ -1,7 +1,15 @@
-//! `aepic new <dir>` — scaffold a plugin project from `template/`.
+//! `aepic new <dir>` — scaffold a plugin project from the template
+//! embedded in this binary at compile time. The installed CLI carries
+//! everything it needs; no repo checkout is required at run time.
 
+use include_dir::{include_dir, Dir};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+/// `template/` at the repo root, embedded so `aepic new` works from any
+/// install location (`cargo install --git`, release tarball, checkout).
+static TEMPLATE: Dir = include_dir!("$CARGO_MANIFEST_DIR/../../template");
 
 const USAGE: &str = "\
 Usage: aepic new <dir> [--name <Display Name>]
@@ -37,16 +45,6 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../template");
-    if !template.is_dir() {
-        eprintln!(
-            "error: bundled template not found at {}",
-            template.display()
-        );
-        eprintln!("       (aepic must run from a repo checkout or installed layout)");
-        return ExitCode::FAILURE;
-    }
-
     let dir_name = dir
         .file_name()
         .and_then(|n| n.to_str())
@@ -69,10 +67,9 @@ pub fn run(args: &[String]) -> ExitCode {
     let crate_name = slug.replace('_', "-");
     let match_name = format!("AEpic_{}", pascal(&slug));
     let id = format!("com.aepic.{crate_name}");
-    let aepic_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap_or_else(|_| PathBuf::from("."));
+    // Framework deps in the generated manifest pin the git tag matching
+    // this CLI's version, keeping CLI / template / framework in lockstep.
+    let aepic_tag = format!("v{}", env!("CARGO_PKG_VERSION"));
 
     if dir.exists()
         && std::fs::read_dir(&dir)
@@ -82,8 +79,8 @@ pub fn run(args: &[String]) -> ExitCode {
         eprintln!("error: {} is not empty", dir.display());
         return ExitCode::FAILURE;
     }
-    if let Err(e) = copy_tree(
-        &template,
+    if let Err(e) = copy_dir(
+        &TEMPLATE,
         &dir,
         Path::new(""),
         &Substitutions {
@@ -91,7 +88,7 @@ pub fn run(args: &[String]) -> ExitCode {
             match_name: &match_name,
             id: &id,
             crate_name: &crate_name,
-            aepic_root: &aepic_root,
+            aepic_tag: &aepic_tag,
         },
     ) {
         eprintln!("error: scaffold failed: {e}");
@@ -121,46 +118,46 @@ struct Substitutions<'a> {
     match_name: &'a str,
     id: &'a str,
     crate_name: &'a str,
-    aepic_root: &'a Path,
+    aepic_tag: &'a str,
 }
 
-fn copy_tree(
-    src: &Path,
+fn copy_dir(
+    dir: &Dir,
     project_root: &Path,
     rel_dir: &Path,
     subs: &Substitutions,
-) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if name_str == "target" || name_str == "node_modules" || name_str == ".git" {
-            continue;
-        }
-        let from = entry.path();
-        let rel = rel_dir.join(&name);
+) -> io::Result<()> {
+    for entry in dir.entries() {
+        // `path()` is relative to the include root, not this dir;
+        // `file_name()` yields the single component to join onto rel_dir.
+        // `.tpl` sources (e.g. Cargo.toml.tpl) are written without the
+        // suffix so the template dir itself is never a cargo project.
+        let name = entry.path().file_name().unwrap_or_default();
+        let name = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(".tpl"))
+            .unwrap_or_else(|| name.to_str().unwrap_or(""));
+        let rel = rel_dir.join(name);
         let to = project_root.join(&rel);
-        let ty = entry.file_type()?;
-        if ty.is_dir() {
-            std::fs::create_dir_all(&to)?;
-            copy_tree(&from, project_root, &rel, subs)?;
-        } else {
+        if let Some(file) = entry.as_file() {
             if let Some(parent) = to.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let bytes = std::fs::read(&from)?;
-            let text = String::from_utf8_lossy(&bytes);
+            let text = String::from_utf8_lossy(file.contents());
             if text.contains("{{") {
                 let replaced = text
                     .replace("{{PLUGIN_NAME}}", subs.plugin_name)
                     .replace("{{MATCH_NAME}}", subs.match_name)
                     .replace("{{IDENTIFIER}}", subs.id)
                     .replace("{{CRATE_NAME}}", subs.crate_name)
-                    .replace("{{AEPIC_ROOT}}", &subs.aepic_root.display().to_string());
+                    .replace("{{AEPIC_TAG}}", subs.aepic_tag);
                 std::fs::write(&to, replaced)?;
             } else {
-                std::fs::write(&to, &bytes)?;
+                std::fs::write(&to, file.contents())?;
             }
+        } else if let Some(sub) = entry.as_dir() {
+            std::fs::create_dir_all(&to)?;
+            copy_dir(sub, project_root, &rel, subs)?;
         }
     }
     Ok(())

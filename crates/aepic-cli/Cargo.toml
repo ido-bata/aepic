@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 aepic-build = { path = "../aepic-build" }
 aepic-core = { path = "../aepic-core", features = ["e2e"] }
+include_dir = "0.7"
 toml = "0.8"
 
 # CGEvent bindings let `aepic test --e2e` dismiss AE's modal startup

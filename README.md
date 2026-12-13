@@ -19,15 +19,26 @@ A Rust framework and template foundation for building **Adobe After Effects AEGP
 
 ## Quick start (plugin developers)
 
-Prerequisites: Rust, [Bun](https://bun.sh/) or Node.js, the `aepic` CLI, a local **Adobe After Effects SDK** (`aepic doctor` resolves it — never bundled), and After Effects installed.
+Prerequisites: Rust (stable), [Bun](https://bun.sh/) or Node.js, and After Effects installed. The Adobe After Effects SDK is resolved locally by `aepic doctor` — **it is never bundled**.
+
+Install the CLI from the release tag (no repo checkout needed):
 
 ```sh
-aepic new my-plugin          # scaffold from the bundled template
+cargo install --git https://github.com/ido-bata/aepic --tag v0.1.0 aepic-cli
+aepic --version    # aepic 0.1.0 — CLI, template, and framework share this version
+```
+
+Scaffold and verify a project:
+
+```sh
+aepic new my-plugin          # scaffold from the template embedded in the CLI
 cd my-plugin
 bun install                  # provides tsc / esbuild / types-for-adobe
 aepic build --install        # TS check → ES3 bundle → stubs → .bundle → MediaCore
 aepic test --e2e             # launches AE in the background, runs tests/smoke.mjs
 ```
+
+The generated `Cargo.toml` pins the framework crates (`aepic-core`, `aepic-panel`, `aepic-sys`, `aepic-build`) to the same git tag as the CLI version that created it, so a project keeps resolving its dependencies after it is moved to another machine or path — no absolute paths are written into the manifest.
 
 The generated project carries its own `AGENTS.md` explaining the editable surface, the three integration routes (CPUI state / direct AEGP / typed ExtendScript bridge), and the verification commands. `aepic test --e2e` builds with the `e2e` feature — a test-only boundary that must never ship in a release build.
 
