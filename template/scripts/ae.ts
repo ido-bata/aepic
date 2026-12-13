@@ -119,3 +119,47 @@ export function compLayerNames(): string {
   }
   return names.join(";");
 }
+
+/**
+ * Active comp summary, or null when no comp is active. Exercises the
+ * bridge's nested-object + nullable return path.
+ */
+export function compInfo(): {
+  name: string;
+  width: number;
+  height: number;
+  duration: number;
+  frameRate: number;
+  layerCount: number;
+} | null {
+  var item = app.project ? app.project.activeItem : null;
+  if (!item || !(item instanceof CompItem)) return null;
+  return {
+    name: String(item.name),
+    width: item.width,
+    height: item.height,
+    duration: item.duration,
+    frameRate: item.frameRate,
+    layerCount: item.layers.length
+  };
+}
+
+/**
+ * `;`-joined names of layers in the active comp whose name appears in
+ * `names`. Exercises the array-parameter path.
+ */
+export function layersByName(names: string[]): string {
+  var item = app.project ? app.project.activeItem : null;
+  if (!item || !(item instanceof CompItem)) return "";
+  var found = [];
+  for (var i = 1; i <= item.layers.length; i++) {
+    var layerName = String(item.layers[i].name);
+    for (var j = 0; j < names.length; j++) {
+      if (names[j] === layerName) {
+        found.push(layerName);
+        break;
+      }
+    }
+  }
+  return found.join(";");
+}

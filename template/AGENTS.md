@@ -29,19 +29,31 @@ optional typed ExtendScript helpers.
   JSON-serializable values; `build.rs` typechecks (`tsc --noEmit`),
   transpiles each file to ES5 and concatenates them into one
   ExtendScript-safe bundle, and generates `src/generated/scripts.rs`
-  stubs. **Write ES5-style TypeScript** (`var`, `function`; no
+  stubs. Supported types: `string`, `number`, `boolean`, `T | null`
+  (→ `Option<T>`), `T[]`, plain objects declared in `scripts/`
+  (→ generated serde structs; camelCase fields round-trip via
+  `serde(rename)`), `Record<string, T>`, and explicit `any`
+  (→ `serde_json::Value`). Anything else — unions, tuples, functions,
+  non-local object types like `Date` or AE DOM classes — fails the
+  build with an explicit error rather than degrading silently.
+  **Write ES5-style TypeScript** (`var`, `function`; no
   `const`/`let`/arrow/classes/template literals) — ExtendScript cannot
-  parse them and the pipeline does not downlevel. Files share one
-  global scope: `import` lines are stripped, `export function` /
-  `export var` become callable `__aepic.<name>` bridge functions, and
-  `export {}` / `export default` are rejected.
+  parse them and the pipeline does not downlevel. The bundle is linted
+  for ES5+/ES6 APIs ExtendScript lacks (`Object.keys`, `.forEach`,
+  `.map`, `.includes`, getters via `Object.defineProperty`, …) and
+  rejects them at build time. Files share one global scope:
+  `import type` and named `import { a } from` are allowed (type-only
+  and global-scope resolution); side-effect, default and namespace
+  imports are rejected, as are `export {}` / `export default`.
+  `export function` / `export var` become callable
+  `__aepic.<name>` bridge functions.
   Call them as `generated::scripts::<name>(&ScriptContext::new(state.ae()), ...)`.
 
 ## Verification
 
 ```sh
 bun install          # once — provides tsc/esbuild/types-for-adobe
-aepic test --unit    # cargo test (build.rs runs the TS pipeline)
+aepic test           # = --unit: cargo test (build.rs runs the TS pipeline)
 aepic build --install
 aepic test --e2e     # builds with the e2e feature, launches AE,
                      # runs tests/smoke.mjs
@@ -69,8 +81,8 @@ append to `<trigger>.result` as `ok <payload>` / `err <message>`:
   (includes published widget `rects` for deterministic clicking)
 - `invoke <name> [json]` — named invokers registered in `ui.rs`
   (`ping`, `session_begin`, `session_end`, `ae_counts`,
-  `comp_layer_count`, `comp_layer_names`, `new_project`, `new_comp`,
-  `create_null`)
+  `comp_layer_count`, `comp_layer_names`, `comp_info`,
+  `layers_by_name`, `new_project`, `new_comp`, `create_null`)
 
 `click`/`key` inject at the PanelBackend/CPUI dispatch level — they
 exercise CPUI hit-testing, actions, AEGP calls and responder-chain

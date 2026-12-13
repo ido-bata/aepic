@@ -137,6 +137,33 @@ mod harness {
                 scripts::comp_layer_names(ctx).map(|names| json!({ "names": names }))
             })
         });
+        boundary::register_invoker("comp_info", |_| {
+            with_script_ctx(|ctx| {
+                scripts::comp_info(ctx).and_then(|c| {
+                    serde_json::to_value(c)
+                        .map_err(|e| aepic_core::script::ScriptError {
+                            aegp_code: 0,
+                            script_error: None,
+                            message: format!("encode comp_info: {e}"),
+                        })
+                })
+            })
+        });
+        boundary::register_invoker("layers_by_name", |args| {
+            let names: Vec<String> = args
+                .get("names")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            with_script_ctx(|ctx| {
+                scripts::layers_by_name(ctx, names).map(|n| json!({ "names": n }))
+            })
+        });
         boundary::register_invoker("new_project", |_| {
             with_script_ctx(|ctx| {
                 scripts::ensure_project(ctx)

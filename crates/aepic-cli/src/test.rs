@@ -27,10 +27,11 @@ use std::time::{Duration, Instant};
 use crate::project::ProjectConfig;
 
 const USAGE: &str = "\
-Usage: aepic test --unit | --e2e
+Usage: aepic test [--unit | --e2e]
 
-  --unit   cargo test (includes the TS pipeline via build.rs)
-  --e2e    build+install an e2e plugin, launch AE, run tests/smoke.mjs
+  (no flags)  same as --unit: cargo test, no AE required
+  --unit      cargo test (includes the TS pipeline via build.rs)
+  --e2e       build+install an e2e plugin, launch AE, run tests/smoke.mjs
 ";
 
 /// How long to wait for AE launch + plugin load + panel creation.
@@ -38,15 +39,12 @@ const READY_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub fn run(args: &[String]) -> ExitCode {
     let mode = match args.first().map(String::as_str) {
-        Some("--unit") => Mode::Unit,
+        // Bare `aepic test` is the AE-independent default: unit tests.
+        None | Some("--unit") => Mode::Unit,
         Some("--e2e") => Mode::E2e,
-        Some("-h") | Some("--help") | Some("help") | None => {
+        Some("-h") | Some("--help") | Some("help") => {
             print!("{USAGE}");
-            return if args.is_empty() {
-                ExitCode::from(2)
-            } else {
-                ExitCode::SUCCESS
-            };
+            return ExitCode::SUCCESS;
         }
         Some(other) => {
             eprintln!("error: unknown option '{other}'\n\n{USAGE}");
