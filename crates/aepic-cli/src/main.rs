@@ -27,6 +27,12 @@ fn main() -> ExitCode {
             print!("{USAGE}");
             ExitCode::SUCCESS
         }
+        // CLI / template / framework share one version: scaffolded
+        // projects pin framework crates to git tag `v<version>`.
+        Some("--version") | Some("-V") | Some("version") => {
+            println!("aepic {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         Some("new") => scaffold::run(&args.collect::<Vec<_>>()),
         Some("build") => build::run(&args.collect::<Vec<_>>()),
         Some("test") => test::run(&args.collect::<Vec<_>>()),

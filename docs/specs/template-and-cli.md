@@ -62,6 +62,11 @@ ae_plugins_dir = "auto"
 - `aepic test --e2e` は plugin id ごとの trigger path（`$TMPDIR/aepic-e2e-<id>.trigger`）を使い、ready marker の `ready <plugin id> <version> <build hash>` で対象 build を同定する。別プラグイン・古いビルド・破損 marker は即座に失敗し、誤 PASS しない。AE ホストは `$TMPDIR/aepic-e2e.lock` で排他利用する。
 - プロトコルの注入点は plugin 内 dispatch（CPUI / responder chain）と OS レベル（`CGEventPostToPid`）を区別する。shortcut の実 undo 等、menu equivalent が必要な検証は OS レベル経路を使う。
 
+## CLI 導入と依存解決の契約（v0.1.0）
+
+- CLI の導入経路は `cargo install --git <repo> --tag v<version> aepic-cli`。template は CLI バイナリへ compile 時に埋め込まれ、`aepic new` は repo checkout 無しで動作する。`aepic --version` が導入版を返す。
+- 生成 `Cargo.toml` の framework 依存は git tag（`v<CLI version>`）に pin し、利用者環境の絶対パスを manifest に書き込まない。生成プロジェクトは移動後も同じ依存を解決できる。
+
 ## Scope / non-scope
 
 - In: `aepic-cli` の `new`/`build`/`test` 完成、テンプレート一式、`.bundle` プラグイン仕様（Info.plist/PkgInfo/MacOS/Resources.rsrc）、署名・実コピー配置。
