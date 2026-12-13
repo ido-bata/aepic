@@ -90,11 +90,11 @@ pub fn ensure_project(ctx: &ScriptContext) -> std::result::Result<bool, ScriptEr
 
 /// `newComp` — generated from scripts entry.
 pub fn new_comp(ctx: &ScriptContext,
-    arg0: String,
-    arg1: f64,
-    arg2: f64,
-    arg3: f64) -> std::result::Result<bool, ScriptError> {
-    let args = serde_json::Value::Array(vec![serde_json::to_value(arg0).map_err(|e| err(format!("encode `newComp` argument: {e}")))?, serde_json::to_value(arg1).map_err(|e| err(format!("encode `newComp` argument: {e}")))?, serde_json::to_value(arg2).map_err(|e| err(format!("encode `newComp` argument: {e}")))?, serde_json::to_value(arg3).map_err(|e| err(format!("encode `newComp` argument: {e}")))?]);
+    name: String,
+    width: f64,
+    height: f64,
+    duration: f64) -> std::result::Result<bool, ScriptError> {
+    let args = serde_json::Value::Array(vec![serde_json::to_value(name).map_err(|e| err(format!("encode `newComp` argument: {e}")))?, serde_json::to_value(width).map_err(|e| err(format!("encode `newComp` argument: {e}")))?, serde_json::to_value(height).map_err(|e| err(format!("encode `newComp` argument: {e}")))?, serde_json::to_value(duration).map_err(|e| err(format!("encode `newComp` argument: {e}")))?]);
     let script = call_script("newComp", &args);
     let out = aepic_core::script::execute_script(ctx.ae(), &script)?;
     let text = out.ok_or_else(|| err("`newComp` returned no result".into()))?;
@@ -171,8 +171,8 @@ pub fn comp_info(ctx: &ScriptContext) -> std::result::Result<Option<TsCompInfo>,
 
 /// `layersByName` — generated from scripts entry.
 pub fn layers_by_name(ctx: &ScriptContext,
-    arg0: Vec<String>) -> std::result::Result<String, ScriptError> {
-    let args = serde_json::Value::Array(vec![serde_json::to_value(arg0).map_err(|e| err(format!("encode `layersByName` argument: {e}")))?]);
+    names: Vec<String>) -> std::result::Result<String, ScriptError> {
+    let args = serde_json::Value::Array(vec![serde_json::to_value(names).map_err(|e| err(format!("encode `layersByName` argument: {e}")))?]);
     let script = call_script("layersByName", &args);
     let out = aepic_core::script::execute_script(ctx.ae(), &script)?;
     let text = out.ok_or_else(|| err("`layersByName` returned no result".into()))?;
@@ -183,9 +183,9 @@ pub fn layers_by_name(ctx: &ScriptContext,
 
 /// `rampTimes` — generated from scripts entry.
 pub fn ramp_times(ctx: &ScriptContext,
-    arg0: f64,
-    arg1: f64) -> std::result::Result<Vec<f64>, ScriptError> {
-    let args = serde_json::Value::Array(vec![serde_json::to_value(arg0).map_err(|e| err(format!("encode `rampTimes` argument: {e}")))?, serde_json::to_value(arg1).map_err(|e| err(format!("encode `rampTimes` argument: {e}")))?]);
+    count: f64,
+    step: f64) -> std::result::Result<Vec<f64>, ScriptError> {
+    let args = serde_json::Value::Array(vec![serde_json::to_value(count).map_err(|e| err(format!("encode `rampTimes` argument: {e}")))?, serde_json::to_value(step).map_err(|e| err(format!("encode `rampTimes` argument: {e}")))?]);
     let script = call_script("rampTimes", &args);
     let out = aepic_core::script::execute_script(ctx.ae(), &script)?;
     let text = out.ok_or_else(|| err("`rampTimes` returned no result".into()))?;
@@ -196,8 +196,8 @@ pub fn ramp_times(ctx: &ScriptContext,
 
 /// `selectLayersByName` — generated from scripts entry.
 pub fn select_layers_by_name(ctx: &ScriptContext,
-    arg0: Vec<String>) -> std::result::Result<f64, ScriptError> {
-    let args = serde_json::Value::Array(vec![serde_json::to_value(arg0).map_err(|e| err(format!("encode `selectLayersByName` argument: {e}")))?]);
+    names: Vec<String>) -> std::result::Result<f64, ScriptError> {
+    let args = serde_json::Value::Array(vec![serde_json::to_value(names).map_err(|e| err(format!("encode `selectLayersByName` argument: {e}")))?]);
     let script = call_script("selectLayersByName", &args);
     let out = aepic_core::script::execute_script(ctx.ae(), &script)?;
     let text = out.ok_or_else(|| err("`selectLayersByName` returned no result".into()))?;
@@ -208,8 +208,8 @@ pub fn select_layers_by_name(ctx: &ScriptContext,
 
 /// `addSolidLayer` — generated from scripts entry.
 pub fn add_solid_layer(ctx: &ScriptContext,
-    arg0: String) -> std::result::Result<bool, ScriptError> {
-    let args = serde_json::Value::Array(vec![serde_json::to_value(arg0).map_err(|e| err(format!("encode `addSolidLayer` argument: {e}")))?]);
+    name: String) -> std::result::Result<bool, ScriptError> {
+    let args = serde_json::Value::Array(vec![serde_json::to_value(name).map_err(|e| err(format!("encode `addSolidLayer` argument: {e}")))?]);
     let script = call_script("addSolidLayer", &args);
     let out = aepic_core::script::execute_script(ctx.ae(), &script)?;
     let text = out.ok_or_else(|| err("`addSolidLayer` returned no result".into()))?;
@@ -220,8 +220,8 @@ pub fn add_solid_layer(ctx: &ScriptContext,
 
 /// `layerOpacity` — generated from scripts entry.
 pub fn layer_opacity(ctx: &ScriptContext,
-    arg0: String) -> std::result::Result<f64, ScriptError> {
-    let args = serde_json::Value::Array(vec![serde_json::to_value(arg0).map_err(|e| err(format!("encode `layerOpacity` argument: {e}")))?]);
+    name: String) -> std::result::Result<f64, ScriptError> {
+    let args = serde_json::Value::Array(vec![serde_json::to_value(name).map_err(|e| err(format!("encode `layerOpacity` argument: {e}")))?]);
     let script = call_script("layerOpacity", &args);
     let out = aepic_core::script::execute_script(ctx.ae(), &script)?;
     let text = out.ok_or_else(|| err("`layerOpacity` returned no result".into()))?;
@@ -232,8 +232,8 @@ pub fn layer_opacity(ctx: &ScriptContext,
 
 /// `layerOpacityKeyframes` — generated from scripts entry.
 pub fn layer_opacity_keyframes(ctx: &ScriptContext,
-    arg0: String) -> std::result::Result<f64, ScriptError> {
-    let args = serde_json::Value::Array(vec![serde_json::to_value(arg0).map_err(|e| err(format!("encode `layerOpacityKeyframes` argument: {e}")))?]);
+    name: String) -> std::result::Result<f64, ScriptError> {
+    let args = serde_json::Value::Array(vec![serde_json::to_value(name).map_err(|e| err(format!("encode `layerOpacityKeyframes` argument: {e}")))?]);
     let script = call_script("layerOpacityKeyframes", &args);
     let out = aepic_core::script::execute_script(ctx.ae(), &script)?;
     let text = out.ok_or_else(|| err("`layerOpacityKeyframes` returned no result".into()))?;
