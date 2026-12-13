@@ -79,7 +79,7 @@ impl App for PanelApp {
         }
         let dup = ui.button("Duplicate x3 (background)").response();
         if dup.clicked() && self.bg_rx.is_none() {
-            match actions::background_duplicate(self.state(), 3) {
+            match actions::background_duplicate(self.state(), 3, ui.waker()) {
                 Ok(rx) => {
                     self.bg_rx = Some(rx);
                     self.status = "Duplicating in background…".into();
@@ -231,7 +231,7 @@ mod harness {
         boundary::register_invoker("duplicate_selected", |args| {
             let copies = args.get("copies").and_then(Value::as_f64).unwrap_or(1.0) as usize;
             with_state(|s| {
-                actions::background_duplicate(s, copies)
+                actions::background_duplicate(s, copies, cpui::Waker::new(|| {}))
                     .map(|rx| {
                         if let Ok(mut slot) = BG_RX.lock() {
                             *slot = Some(rx);
