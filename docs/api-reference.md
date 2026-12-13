@@ -34,6 +34,18 @@ aepic_panel::plugin! {
 | `with_undo_group(name, f)` | 名前付き Undo group。ネスト可。`f` 内の全操作が 1 回の Undo step |
 | `call(f)` | escape hatch: `&Ae`（生 suite）を main thread で受け取る低レベル境界。戻り値は `Send + 'static` |
 
+## 寿命・停止契約（lifetime / shutdown）
+
+**Dispatcher の停止**: plugin の death hook で `Dispatcher::shutdown` が走り、(1) 以後の `AeContext::call` は `AEGP dispatcher shut down` で即失敗、(2) queue に残った job は実行せず全 worker を error で解放、(3) enqueue+wake は shutdown と同一 mutex で順序付けられ、解放済み `Ae` への `AEGP_CauseIdleRoutinesToBeCalled` は起きない。plugin パネルや worker が death 後に `AeContext` clone を保持していても安全に失敗する。
+
+**ハンドルの invalidation**: `Item`/`Comp`/`Layer` は各々 `HandleState`（有効性ノード）を持ち、親子関係が containment を反映する（Item → Comp → Layer）。safe API 経由の削除は伝播する:
+
+- `Item::delete` → その item・派生 `Comp`（`as_comp`/`comp.item()` で取得）・配下 `Layer` が全 clone で無効化
+- `Layer::delete` → その layer と全 clone が無効化（兄弟 layer は無効）
+- 無効化後の操作は SDK に stale handle を渡さず `AEGP handle is no longer valid` を返す
+
+**境界（保証しない範囲）**: AEGP には無効化通知・validity query が存在しないため、AE UI での削除・Undo・ExtendScript・project close は観測できない。それらの後に保持した handle の利用は best-effort（AE が error を返すことが多いが SDK 保証なし）。ハンドルは `comp.item()`/`item.as_comp()`/`comp.layers()` のように相互派生で取得すること（再 resolve した別ハンドルとは invalidation chain が繋がらない）。`call(f)` escape hatch は呼び出し側責任。
+
 ## Project / Item（`aepic_core::model::project`）
 
 - `Project`: `item(ctx)`
