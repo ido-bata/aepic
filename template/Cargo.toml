@@ -6,7 +6,8 @@ license = "MIT OR Apache-2.0"
 description = "{{PLUGIN_NAME}} — aepic After Effects panel plugin"
 
 [lib]
-crate-type = ["cdylib"]
+# rlib enables `cargo test`; the plugin artifact is the cdylib.
+crate-type = ["cdylib", "rlib"]
 
 [features]
 # Links the cdylib as a Mach-O bundle for AE (`ld -bundle`).
