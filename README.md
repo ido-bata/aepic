@@ -59,6 +59,8 @@ cargo run -p aepic-cli -- doctor   # or: `aepic doctor` once installed
 ## Documentation
 
 - [Architecture](docs/architecture.md) — crate layout, SDK resolution, verification strategy
+- [API reference](docs/api-reference.md) — public safe-API surface (`AeContext`, model types, TS bridge, CLI)
+- [AE API matrix](docs/ae-api-matrix.md) — AEGP capability coverage and known gaps
 - [Development guide](docs/development.md) — bootstrap, daily workflow, GitHub delivery model
 - [Release plan](docs/release.md) — v0.1.0 scope, release-0-1-0 integration line
 - [Specs](docs/specs/) — requirements for Spike A/B/C and the template/CLI milestone
