@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-use crate::sdk;
+use aepic_sys::sdk_resolve as sdk;
 
 pub fn run() -> ExitCode {
     let mut failures = 0;
