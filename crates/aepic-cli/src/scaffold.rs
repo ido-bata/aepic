@@ -52,6 +52,18 @@ pub fn run(args: &[String]) -> ExitCode {
         .and_then(|n| n.to_str())
         .unwrap_or("my-plugin")
         .to_string();
+    // The display name is substituted into TOML/JSON/Markdown template
+    // files verbatim; reject characters that would corrupt them.
+    if let Some(name) = &display {
+        if name.is_empty()
+            || name
+                .chars()
+                .any(|c| c.is_control() || c == '"' || c == '\\')
+        {
+            eprintln!("error: --name must not be empty or contain quotes, backslashes, or control characters");
+            return ExitCode::from(2);
+        }
+    }
     let slug = slugify(display.as_deref().unwrap_or(&dir_name));
     let plugin_name = display.unwrap_or_else(|| title_case(&slug));
     let crate_name = slug.replace('_', "-");
@@ -86,19 +98,21 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    // The generated aepic.toml must satisfy the same contract `aepic
+    // build` enforces; fail the scaffold rather than emit a project
+    // that cannot build.
+    if let Err(e) = aepic_build::project::load(&dir) {
+        eprintln!("error: generated aepic.toml failed validation: {e}");
+        return ExitCode::FAILURE;
+    }
+
     println!("created {}", dir.display());
     println!();
     println!("next steps:");
     println!("  cd {}", dir.display());
     println!("  bun install        # or: npm install");
-    println!(
-        "  cargo run -p aepic-cli --manifest-path {}/Cargo.toml -- build --install",
-        aepic_root.display()
-    );
-    println!(
-        "  cargo run -p aepic-cli --manifest-path {}/Cargo.toml -- test --e2e",
-        aepic_root.display()
-    );
+    println!("  aepic build --install");
+    println!("  aepic test --e2e");
     ExitCode::SUCCESS
 }
 

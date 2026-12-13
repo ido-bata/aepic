@@ -14,6 +14,7 @@ use aepic_sys::AEGP_GlobalRefcon;
 use cpui::{App, Ui};
 
 use crate::actions;
+use crate::generated::config::PANEL_TITLE;
 use crate::generated::scripts;
 use crate::logic;
 
@@ -47,7 +48,7 @@ impl PanelApp {
 
 impl App for PanelApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        ui.text("{{PLUGIN_NAME}}");
+        ui.text(PANEL_TITLE);
         ui.text_input(&mut self.layer_name)
             .placeholder("Null layer name");
         if ui.button("Create Null Layer").primary().clicked() {
