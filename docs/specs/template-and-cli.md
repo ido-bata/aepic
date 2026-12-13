@@ -65,7 +65,7 @@ ae_plugins_dir = "auto"
 ## CLI 導入と依存解決の契約（v0.1.0）
 
 - CLI の導入経路は `cargo install --git <repo> --tag v<version> aepic-cli`。template は CLI バイナリへ compile 時に埋め込まれ、`aepic new` は repo checkout 無しで動作する。`aepic --version` が導入版を返す。
-- 生成 `Cargo.toml` の framework 依存は git tag（`v<CLI version>`）に pin し、利用者環境の絶対パスを manifest に書き込まない。生成プロジェクトは移動後も同じ依存を解決できる。
+- 生成 `Cargo.toml` の framework 依存は crates.io `version`（`= CLI version` 系の caret req）に pin し、利用者環境の絶対パスを manifest に書き込まない。生成プロジェクトは移動後も同じ依存を解決できる。v0.1.0 では git tag pin だったが、crates.io 公開に伴い v0.2.0 から version pin に切り替えた（未公開期間の scaffold 検証は隔離 local registry で行う — `docs/release.md`）。
 
 ## Scope / non-scope
 

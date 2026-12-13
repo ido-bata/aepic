@@ -83,9 +83,10 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     let match_name = format!("AEpic_{}", pascal(&slug));
     let id = format!("com.aepic.{crate_name}");
-    // Framework deps in the generated manifest pin the git tag matching
-    // this CLI's version, keeping CLI / template / framework in lockstep.
-    let aepic_tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+    // Framework deps in the generated manifest pin the crates.io version
+    // matching this CLI's version, keeping CLI / template / framework in
+    // lockstep once the release is published.
+    let aepic_version = env!("CARGO_PKG_VERSION");
 
     if dir.exists()
         && std::fs::read_dir(&dir)
@@ -104,7 +105,7 @@ pub fn run(args: &[String]) -> ExitCode {
             match_name: &match_name,
             id: &id,
             crate_name: &crate_name,
-            aepic_tag: &aepic_tag,
+            aepic_version,
         },
     ) {
         eprintln!("error: scaffold failed: {e}");
@@ -134,7 +135,7 @@ struct Substitutions<'a> {
     match_name: &'a str,
     id: &'a str,
     crate_name: &'a str,
-    aepic_tag: &'a str,
+    aepic_version: &'a str,
 }
 
 fn copy_dir(
@@ -166,7 +167,7 @@ fn copy_dir(
                     .replace("{{MATCH_NAME}}", subs.match_name)
                     .replace("{{IDENTIFIER}}", subs.id)
                     .replace("{{CRATE_NAME}}", subs.crate_name)
-                    .replace("{{AEPIC_TAG}}", subs.aepic_tag);
+                    .replace("{{AEPIC_VERSION}}", subs.aepic_version);
                 std::fs::write(&to, replaced)?;
             } else {
                 std::fs::write(&to, file.contents())?;

@@ -34,8 +34,8 @@ issue #35 により、v0.2.0 から framework crates を crates.io に公開す�
 - **名前**: `aepic-core` / `aepic-panel` / `aepic-sys` / `aepic-build` / `aepic-cli`（crates.io API で未登録を確認済み。最終確認は publish 時）。
 - **パッケージ内容**: `cargo package --list` で検査済み。SDK・生成 FFI binding・個人パス・秘密情報は含まない。`aepic-cli` は `template/` を crate 内に同梱する（`include_dir` が crate root 外を参照しないよう `crates/aepic-cli/template/` へ移動済み）。e2e 機能は `#[cfg(feature = "e2e")]` で gate され、release binary への混入は `check_release_boundary` が拒否する。
 - **依存**: workspace 内 crate は `path + version` 併記で、公開 manifest では version 解決になる。外部依存はすべて crates.io 公開済み版に pin。
-- **template の依存解決**: `aepic new` が生成する `Cargo.toml` は **publish 実施と同じ commit で** git+tag から crates.io `version` pin へ切り替える。それ以前に切り替えると未公開 crate を参照して scaffold 直後の `cargo build` が失敗するため、切替は publish runbook の必須 step とする。
-- **version**: crates の `version` は release tag の `vX.Y.Z` と一致させる。v0.1.0 は git tag のみで crates.io には公開しない（公開済み tag の内容と crate 内容を一致させられないため。v0.1.0 を crates.io に出す場合は tag 時点の tree から別途 publish が必要）。tag 未作成の間に `cargo install --git --rev <sha>` で開発版を入れた場合、`aepic new` は `tag = "v<version>"` を生成するため、tag が存在しないか旧版を指すと scaffold 直後の build が失敗または旧 framework に pin される。release candidate 期間中の外部検証は生成 `Cargo.toml` の `tag` を検証対象 `rev` に書き換えて行う。
+- **template の依存解決**: `aepic new` が生成する `Cargo.toml` は crates.io `version` pin（`aepic-* = { version = "<CLI version>" }`、caret req）で framework crates を解決する。v0.1.0 の git+tag pin からの切替は **freeze 前に確定済み**（publish runbook の step ではない）。公開前の scaffold 検証は crates.io に存在しない crate を解決できないため、隔離 local registry（下記「registry 依存構成の freeze 前検証」）で行う。
+- **version**: crates の `version` は release tag の `vX.Y.Z` と一致させる。v0.1.0 は git tag のみで crates.io には公開しない（公開済み tag の内容と crate 内容を一致させられないため。v0.1.0 を crates.io に出す場合は tag 時点の tree から別途 publish が必要）。tag 未作成の間に `cargo install --git --rev <sha>` で開発版を入れた場合、`aepic new` は crates.io `version = "<version>"` を生成するため、**該当 version が crates.io に存在しない間は scaffold 直後の `cargo build` が失敗する**。これは意図した fail-loud であり、開発版 CLI の scaffold 検証は隔離 local registry を使う（下記）。
 - **Adobe SDK ライセンス境界**: SDK 資産は一切同梱しない（ADR-0001/0003）。`aepic-sys` は利用者環境の SDK を build 時に解決し、SDK 非依存環境では shim で build できる。`aepic doctor` / `AESDK_ROOT` / `~/.config/aepic/config.toml` で各利用者がローカル解決する。SDK 非依存の検証（`cargo build`/`test`、TS パイプライン）は SDK 無し環境でも再現できる。
 
 ## リリース手順（release candidate）
@@ -46,9 +46,17 @@ issue #35 により、v0.2.0 から framework crates を crates.io に公開す�
 4. publication invariant: version tag / GitHub Release 等「何が存在すれば released か」を project-local contract として定義し、provider から再取得して検証する。merge 成功をもって release 完了としない。
 5. crates.io 公開する release（v0.2.0 以降）では、tag・GitHub Release に加えて以下を実施する。実公開は explicit user authorization まで留保する。
    - 全 crate の `version` を tag の `vX.Y.Z` と一致させる。
-   - template の framework deps を git+tag から crates.io `version` pin へ切り替える commit を publish と同時に landing させる。
    - `cargo publish` を依存順（`aepic-sys` → `aepic-build` → `aepic-core` → `aepic-panel` → `aepic-cli`）で実行する。各 crate の publish 検証 build は上流 crate が registry に存在してから通る。
    - publish 後、隔離環境で `cargo install aepic-cli` → `aepic new` → `aepic test` を再現し、生成 project が crates.io 版 framework で build/test できることを確認する。
+
+### registry 依存構成の freeze 前検証（隔離 local registry）
+
+template が crates.io `version` pin を生成する以上、公開前に「publish 済み manifest が正しく解決されるか」を crates.io 抜きで証明する必要がある。以下の手順で local registry を組み、手動 repin 無しの install→new→build/test を再現する（v0.2.0 で実施済み）:
+
+1. `cargo package --workspace` で 5 crate の `.crate` を生成する。
+2. local registry ディレクトリを構成する: 直下に全 `.crate`（transitive deps を含む）を置き、`index/` に remote index と同形式の JSON 行を shard 配置する（`config.json` は local-registry source では不要）。transitive deps の index 行は cargo の sparse index cache（`~/.cargo/registry/index/*/. cache/`）から該当 version の行を抽出して使うと publish 時と同一の metadata になる。aepic-* 5 crate 分は packaged `Cargo.toml` から生成する（`dep:` 構文を含む feature は `features2` へ）。
+3. 検証用 `CARGO_HOME`（例: `/tmp/aepic-proof-cargo`）の `config.toml` に `[source.crates-io] replace-with = "local"` + `[source.local] local-registry = "<dir>"` を書き、隔離環境を作る。
+4. 隔離 `CARGO_HOME` で `cargo install aepic-cli`（local registry 経由で .crate を解決・build）→ `aepic new <dir>` → 生成 project は無修正のまま `cargo build` / `aepic test` が local registry の `aepic-*: 0.2.0` で解決・build できることを確認する。
 
 ## Planning tooling の deviation
 
