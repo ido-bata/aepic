@@ -186,3 +186,56 @@ pub fn append_result(line: &str) {
         let _ = writeln!(f, "{line}");
     }
 }
+
+thread_local! {
+    /// Command executor installed by the panel view; runs on the AE main
+    /// thread only, so no `Send` bound is needed.
+    static EXECUTOR: std::cell::RefCell<Option<Box<dyn Fn(&str) -> String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Serializes protocol polls so the panel timer and the AEGP idle hook
+/// cannot interleave on the same trigger file.
+static POLL_LOCK: Mutex<()> = Mutex::new(());
+
+/// Installs the command executor (the panel view) used by [`poll`].
+pub fn set_executor(exec: Box<dyn Fn(&str) -> String>) {
+    EXECUTOR.with(|slot| *slot.borrow_mut() = Some(exec));
+}
+
+/// One protocol poll cycle: mark ready, drain the trigger file, execute
+/// each command through the registered executor, append the results.
+/// Commands are left in place while no executor is installed so an early
+/// poll cannot swallow them.
+pub fn poll() {
+    let _guard = POLL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    mark_ready();
+    let has_executor = EXECUTOR.with(|slot| slot.borrow().is_some());
+    if !has_executor {
+        return;
+    }
+    let Some(commands) = take_commands() else {
+        return;
+    };
+    EXECUTOR.with(|slot| {
+        if let Some(exec) = slot.borrow().as_ref() {
+            for command in &commands {
+                let result = exec(command);
+                append_result(&result);
+            }
+        }
+    });
+}
+
+/// `AEGP_IdleHook` entry point: drains the protocol on AE's idle cycle.
+/// Unlike the panel-view `NSTimer`, idle hooks are driven by AEGPDriver
+/// and keep firing regardless of panel visibility or run-loop mode.
+#[allow(non_snake_case)]
+pub unsafe extern "C" fn e2e_idle_hook(
+    _plugin_refconP: aepic_sys::AEGP_GlobalRefcon,
+    _refconP: aepic_sys::AEGP_IdleRefcon,
+    _max_sleepPL: *mut aepic_sys::A_long,
+) -> aepic_sys::A_Err {
+    poll();
+    0
+}

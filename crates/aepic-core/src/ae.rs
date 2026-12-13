@@ -191,6 +191,20 @@ impl Ae {
         unsafe { check_aerr("AEGP_ToggleVisibility", f(name_ptr)) }
     }
 
+    /// Register an AEGP idle hook, invoked on AE's idle cycle.
+    pub fn register_idle_hook(&self, hook: AEGP_IdleHook) -> Result<()> {
+        let f = self
+            .register()
+            .AEGP_RegisterIdleHook
+            .ok_or_else(|| crate::error::AeError::local("RegisterIdleHook missing"))?;
+        unsafe {
+            check_aerr(
+                "AEGP_RegisterIdleHook",
+                f(self.plugin_id, hook, std::ptr::null_mut()),
+            )
+        }
+    }
+
     /// Whether the panel tab is shown / frontmost (for menu checkmarks).
     pub fn panel_visibility(&self, match_name: &str) -> Result<(bool, bool)> {
         let match_z = crate::error::utf8_z(match_name)?;
