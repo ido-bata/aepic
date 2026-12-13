@@ -82,7 +82,10 @@ impl AeContext {
             if h.is_null() {
                 return Err(AeError::local("no active composition"));
             }
-            Ok(Comp::new(h))
+            // Every comp tracks an item node so `comp.item().delete()`
+            // invalidates it (see `model::lifetime`).
+            let item_node = crate::model::lifetime::HandleState::root();
+            Ok(Comp::child(h, &item_node))
         })
     }
 
@@ -137,7 +140,8 @@ impl AeContext {
             if comp_h.is_null() {
                 return Err(AeError::local("AEGP_CreateComp returned null"));
             }
-            Ok(Comp::new(comp_h))
+            let item_node = crate::model::lifetime::HandleState::root();
+            Ok(Comp::child(comp_h, &item_node))
         })
     }
 

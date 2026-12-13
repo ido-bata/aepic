@@ -163,7 +163,7 @@ pub struct Keyframe {
 /// Open `which` stream on `layer`, run `f` with the raw ref, dispose.
 fn with_stream<R>(
     ae: &Ae,
-    layer: Layer,
+    layer: &Layer,
     which: AEGP_LayerStream,
     f: impl FnOnce(&Ae, AEGP_StreamRefH) -> Result<R>,
 ) -> Result<R> {
@@ -198,12 +198,14 @@ fn with_stream<R>(
 impl Layer {
     /// Read a built-in property at `time_secs` (comp time).
     pub fn property_value(
-        self,
+        &self,
         ctx: &AeContext,
         property: Property,
         time_secs: f64,
     ) -> Result<StreamValue> {
+        let this = self.clone();
         ctx.call(move |ae| {
+            this.ensure_alive()?;
             let t = time::seconds_to_time(time_secs);
             let mut val: AEGP_StreamVal2 = unsafe { std::mem::zeroed() };
             let mut ty: AEGP_StreamType = 0;
@@ -216,7 +218,7 @@ impl Layer {
                     ae,
                     "AEGP_GetLayerStreamValue",
                     f(
-                        self.layer_h(),
+                        this.layer_h(),
                         property.stream(),
                         AEGP_LTimeMode_CompTime as AEGP_LTimeMode,
                         &t,
@@ -238,16 +240,18 @@ impl Layer {
     /// Otherwise the static stream value is written (only legal on
     /// unkeyed streams — AE rejects it otherwise).
     pub fn set_property(
-        self,
+        &self,
         ctx: &AeContext,
         property: Property,
         value: StreamValue,
         time_secs: f64,
         keyframe: bool,
     ) -> Result<()> {
+        let this = self.clone();
         ctx.call(move |ae| {
+            this.ensure_alive()?;
             let t = time::seconds_to_time(time_secs);
-            with_stream(ae, self, property.stream(), |ae, stream_h| {
+            with_stream(ae, &this, property.stream(), |ae, stream_h| {
                 let mut ty: AEGP_StreamType = 0;
                 let get_ty = ae
                     .stream()
@@ -301,7 +305,7 @@ impl Layer {
 
     /// Insert or update the keyframe at `time_secs`.
     pub fn set_keyframe(
-        self,
+        &self,
         ctx: &AeContext,
         property: Property,
         value: StreamValue,
@@ -312,14 +316,16 @@ impl Layer {
 
     /// Delete the keyframe at `time_secs`, if one exists there.
     pub fn delete_keyframe(
-        self,
+        &self,
         ctx: &AeContext,
         property: Property,
         time_secs: f64,
     ) -> Result<()> {
+        let this = self.clone();
         ctx.call(move |ae| {
-            with_stream(ae, self, property.stream(), |ae, stream_h| {
-                let kfs = self.property_keyframes_inner(ae, stream_h)?;
+            this.ensure_alive()?;
+            with_stream(ae, &this, property.stream(), |ae, stream_h| {
+                let kfs = this.property_keyframes_inner(ae, stream_h)?;
                 let Some(kf) = kfs.iter().find(|k| (k.time_secs - time_secs).abs() < 1e-6) else {
                     return Ok(());
                 };
@@ -334,15 +340,17 @@ impl Layer {
 
     /// Set interpolation for the keyframe nearest `time_secs`.
     pub fn set_keyframe_interpolation(
-        self,
+        &self,
         ctx: &AeContext,
         property: Property,
         time_secs: f64,
         interpolation: Interpolation,
     ) -> Result<()> {
+        let this = self.clone();
         ctx.call(move |ae| {
-            with_stream(ae, self, property.stream(), |ae, stream_h| {
-                let kfs = self.property_keyframes_inner(ae, stream_h)?;
+            this.ensure_alive()?;
+            with_stream(ae, &this, property.stream(), |ae, stream_h| {
+                let kfs = this.property_keyframes_inner(ae, stream_h)?;
                 let Some(kf) = kfs.iter().min_by(|a, b| {
                     (a.time_secs - time_secs)
                         .abs()
@@ -369,7 +377,11 @@ impl Layer {
 
     /// Keyframe listing shared by the public methods (runs inside
     /// `with_stream` on the main thread).
-    fn property_keyframes_inner(self, ae: &Ae, stream_h: AEGP_StreamRefH) -> Result<Vec<Keyframe>> {
+    fn property_keyframes_inner(
+        &self,
+        ae: &Ae,
+        stream_h: AEGP_StreamRefH,
+    ) -> Result<Vec<Keyframe>> {
         let num_kfs = ae
             .keyframe()
             .AEGP_GetStreamNumKFs
@@ -411,10 +423,12 @@ impl Layer {
     }
 
     /// Keyframes of a property stream, in time order.
-    pub fn property_keyframes(self, ctx: &AeContext, property: Property) -> Result<Vec<Keyframe>> {
+    pub fn property_keyframes(&self, ctx: &AeContext, property: Property) -> Result<Vec<Keyframe>> {
+        let this = self.clone();
         ctx.call(move |ae| {
-            with_stream(ae, self, property.stream(), |ae, stream_h| {
-                self.property_keyframes_inner(ae, stream_h)
+            this.ensure_alive()?;
+            with_stream(ae, &this, property.stream(), |ae, stream_h| {
+                this.property_keyframes_inner(ae, stream_h)
             })
         })
     }
