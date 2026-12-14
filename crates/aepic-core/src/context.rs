@@ -56,7 +56,7 @@ impl AeContext {
                 unsafe { check(ae, "AEGP_GetProjectByIndex", get(i, &mut h))? };
                 if !h.is_null() {
                     let path = crate::model::project::project_path(ae, h).unwrap_or_default();
-                    out.push(Project::new(i, path));
+                    out.push(Project::new(ae, i, h, path)?);
                 }
             }
             Ok(out)

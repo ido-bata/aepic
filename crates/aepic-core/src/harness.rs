@@ -115,8 +115,7 @@ fn project_snapshot_json(ae: &Ae, index: i32) -> CoreResult<JsonValue> {
     if h.is_null() {
         return Ok(json!({ "index": index, "null": true }));
     }
-    let path = crate::model::project::project_path(ae, h)
-        .unwrap_or_else(|e| format!("<err {e}>"));
+    let path = crate::model::project::project_path(ae, h).unwrap_or_else(|e| format!("<err {e}>"));
     let name = unsafe {
         match ae.proj().AEGP_GetProjectName {
             Some(f) => {
