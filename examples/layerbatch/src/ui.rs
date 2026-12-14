@@ -284,6 +284,17 @@ mod harness {
                     .map(|n| json!({ "deselected": n }))
             })
         });
+        boundary::register_invoker("project_probe", |args| {
+            let action = args.get("action").and_then(Value::as_str).unwrap_or("snapshot");
+            with_state(|s| {
+                let ctx = s.context().clone();
+                let probe = match action {
+                    "switch" => ctx.call(|ae| boundary::project_switch_probe(ae)),
+                    _ => ctx.call(|ae| boundary::project_snapshot(ae)),
+                }?;
+                Ok(json!({ "probe": probe }))
+            })
+        });
     }
 
     fn state() -> Result<&'static PluginState, String> {
