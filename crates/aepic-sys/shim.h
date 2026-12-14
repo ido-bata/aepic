@@ -759,7 +759,7 @@ typedef struct AEGP_ProjSuite6
     A_Err (*f7)(void);
     A_Err (*f8)(void);
     A_Err (*f9)(void);
-    A_Err (*f10)(void);
+    A_Err (*AEGP_NewProject)(AEGP_ProjectH *new_projectPH);
     A_Err (*f11)(void);
     A_Err (*f12)(void);
     A_Err (*f13)(void);
