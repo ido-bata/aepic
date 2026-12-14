@@ -27,10 +27,11 @@ use std::time::{Duration, Instant};
 use crate::project::ProjectConfig;
 
 const USAGE: &str = "\
-Usage: aepic test --unit | --e2e
+Usage: aepic test [--unit | --e2e]
 
-  --unit   cargo test (includes the TS pipeline via build.rs)
-  --e2e    build+install an e2e plugin, launch AE, run tests/smoke.mjs
+  (no flags)  same as --unit: cargo test, no AE required
+  --unit      cargo test (includes the TS pipeline via build.rs)
+  --e2e       build+install an e2e plugin, launch AE, run tests/smoke.mjs
 ";
 
 /// How long to wait for AE launch + plugin load + panel creation.
@@ -38,15 +39,12 @@ const READY_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub fn run(args: &[String]) -> ExitCode {
     let mode = match args.first().map(String::as_str) {
-        Some("--unit") => Mode::Unit,
+        // Bare `aepic test` is the AE-independent default: unit tests.
+        None | Some("--unit") => Mode::Unit,
         Some("--e2e") => Mode::E2e,
-        Some("-h") | Some("--help") | Some("help") | None => {
+        Some("-h") | Some("--help") | Some("help") => {
             print!("{USAGE}");
-            return if args.is_empty() {
-                ExitCode::from(2)
-            } else {
-                ExitCode::SUCCESS
-            };
+            return ExitCode::SUCCESS;
         }
         Some(other) => {
             eprintln!("error: unknown option '{other}'\n\n{USAGE}");
@@ -117,7 +115,7 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
         eprintln!("error: no After Effects install found in /Applications");
         return ExitCode::FAILURE;
     };
-    let ae_was_running = ae_running();
+    let ae_was_running = ae_running(&ae_app);
     let mut app_nap = None;
     if !ae_was_running {
         println!("launching {} (background)", ae_app.display());
@@ -146,7 +144,7 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
     let _ = std::fs::remove_file(&trigger);
     let _ = std::fs::remove_file(&result);
     let _ = std::fs::remove_file(&ready);
-    let ae_pid = ae_pid();
+    let ae_pid = ae_pid(&ae_app);
     let ready_result = wait_ready(
         &ready,
         &cfg.id,
@@ -280,10 +278,12 @@ fn restore_app_nap(guard: Option<AppNapGuard>) {
     }
 }
 
-/// First live AE main-process pid, if any.
-fn ae_pid() -> Option<u32> {
+/// First live AE main-process pid for `ae_app`, if any. Scoped to the
+/// resolved bundle: with several AE versions installed, an unscoped
+/// `MacOS/After Effects` match would pick a different major version.
+fn ae_pid(ae_app: &Path) -> Option<u32> {
     let out = Command::new("pgrep")
-        .args(["-f", "MacOS/After Effects"])
+        .args(["-f", &ae_exe_pattern(ae_app)])
         .output()
         .ok()?;
     String::from_utf8_lossy(&out.stdout)
@@ -291,15 +291,21 @@ fn ae_pid() -> Option<u32> {
         .find_map(|l| l.trim().parse().ok())
 }
 
-fn ae_running() -> bool {
+fn ae_running(ae_app: &Path) -> bool {
     // Match the main executable only — crashpad/dynamiclink helpers
-    // linger after the app quits and would fake a running instance.
+    // share Contents/MacOS and linger after the app quits; they would
+    // fake a running instance.
     Command::new("pgrep")
-        .args(["-f", "MacOS/After Effects"])
+        .args(["-f", &ae_exe_pattern(ae_app)])
         .stdout(std::process::Stdio::null())
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+/// pgrep pattern for the app's main executable inside its bundle.
+fn ae_exe_pattern(ae_app: &Path) -> String {
+    format!("{}/Contents/MacOS/After Effects", ae_app.display())
 }
 
 /// Per-plugin protocol path: `$TMPDIR/aepic-e2e-<sanitized id>.trigger`.

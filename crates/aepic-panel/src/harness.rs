@@ -220,22 +220,13 @@ pub fn poll() {
     EXECUTOR.with(|slot| {
         if let Some(exec) = slot.borrow().as_ref() {
             for command in &commands {
-                let result = exec(command);
+                // `poll` is reached from `extern "C"` callbacks (idle
+                // hook, NSTimer); a plugin panic must not unwind into AE.
+                let result =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exec(command)))
+                        .unwrap_or_else(|_| "err panic in e2e command executor".to_string());
                 append_result(&result);
             }
         }
     });
-}
-
-/// `AEGP_IdleHook` entry point: drains the protocol on AE's idle cycle.
-/// Unlike the panel-view `NSTimer`, idle hooks are driven by AEGPDriver
-/// and keep firing regardless of panel visibility or run-loop mode.
-#[allow(non_snake_case)]
-pub unsafe extern "C" fn e2e_idle_hook(
-    _plugin_refconP: aepic_sys::AEGP_GlobalRefcon,
-    _refconP: aepic_sys::AEGP_IdleRefcon,
-    _max_sleepPL: *mut aepic_sys::A_long,
-) -> aepic_sys::A_Err {
-    poll();
-    0
 }

@@ -265,6 +265,34 @@ if (snap?.rects?.create_button?.w > 0 && layersBefore !== null && layersBefore.l
   if (layers !== null) console.log('PASS  invoker-created layer observed in AE');
 }
 
+// Typed bridge with richer I/O: nested nullable object return and an
+// array parameter, both through the generated stubs.
+{
+  const info = await invoke('comp_info');
+  if (
+    info !== null &&
+    info.name === 'E2E Comp' &&
+    info.width === 320 &&
+    info.height === 240 &&
+    typeof info.layerCount === 'number' &&
+    info.layerCount >= 2
+  ) {
+    console.log(`PASS  comp_info nested object (${info.name} ${info.width}x${info.height}, ${info.layerCount} layers)`);
+  } else {
+    console.log(`FAIL  comp_info payload: ${JSON.stringify(info)}`);
+    failures++;
+  }
+  const byName = await invoke('layers_by_name', { names: ['e2e-null', 'E2E Invoker'] });
+  // Results come back in comp stack order (top layer first): 'E2E
+  // Invoker' was created after 'e2e-null', so it sits above it.
+  if (byName !== null && byName.names === 'E2E Invoker;e2e-null') {
+    console.log('PASS  layers_by_name array param');
+  } else {
+    console.log(`FAIL  layers_by_name payload: ${JSON.stringify(byName)}`);
+    failures++;
+  }
+}
+
 // --- shortcut: real undo through OS-level delivery --------------------------
 
 // `key z cmd` (PanelBackend level) stops at the responder chain and

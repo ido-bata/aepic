@@ -12,7 +12,7 @@ Target release: v0.1.0 (`release-0-1-0`)
 
 - US1: `aepic new <name>` が `aepic.toml`・`AGENTS.md`・`Cargo.toml`・`build.rs`・`src/`（lib/ui/actions/logic/generated）・`scripts/`・`tests/` を持つプロジェクトを生成し、セットアップ直後がビルド可能な初期状態になる。
 - US2: `aepic build --install` が TS 検証・ES3 変換・スタブ生成・PiPL 生成・`cargo build`・`.bundle` 組立・ad-hoc 署名・開発用プラグインディレクトリ（user-level MediaCore）への実コピー install までを 1 コマンドで行う（AE 2027 は symlinked bundle を無視するためコピー必須。ADR-0009）。
-- US3: `aepic test --unit` / `--e2e` が生成プロジェクトで動作し、導線 A/B/C のスモークが通る。
+- US3: `aepic test`（フラグなし = `--unit`、AE 非依存）/ `--e2e` が生成プロジェクトで動作し、導線 A/B/C のスモークが通る。
 - US4: テンプレート同梱の `AGENTS.md` が、編集可/不可ファイル・AEGP 優先と TS 逃がしの判断基準・検証手順（`test --unit` → `build --install` → `test --e2e`）を明記し、会話履歴なしの AI/開発者が実装を開始できる。
 
 ## `aepic.toml` 最小スキーマ（元設計書 §5.2 を正本として採用）
@@ -62,10 +62,10 @@ ae_plugins_dir = "auto"
 - `aepic test --e2e` は plugin id ごとの trigger path（`$TMPDIR/aepic-e2e-<id>.trigger`）を使い、ready marker の `ready <plugin id> <version> <build hash>` で対象 build を同定する。別プラグイン・古いビルド・破損 marker は即座に失敗し、誤 PASS しない。AE ホストは `$TMPDIR/aepic-e2e.lock` で排他利用する。
 - プロトコルの注入点は plugin 内 dispatch（CPUI / responder chain）と OS レベル（`CGEventPostToPid`）を区別する。shortcut の実 undo 等、menu equivalent が必要な検証は OS レベル経路を使う。
 
-## CLI 導入と依存解決の契約（v0.1.0）
+## CLI 導入と依存解決の契約
 
-- CLI の導入経路は `cargo install --git <repo> --tag v<version> aepic-cli`。template は CLI バイナリへ compile 時に埋め込まれ、`aepic new` は repo checkout 無しで動作する。`aepic --version` が導入版を返す。
-- 生成 `Cargo.toml` の framework 依存は git tag（`v<CLI version>`）に pin し、利用者環境の絶対パスを manifest に書き込まない。生成プロジェクトは移動後も同じ依存を解決できる。
+- CLI の導入経路は v0.2.0 以降 `cargo install aepic-cli`（crates.io）。template は CLI バイナリへ compile 時に埋め込まれ、`aepic new` は repo checkout 無しで動作する。`aepic --version` が導入版を返す。公開前の release candidate では `cargo install --git <repo> --rev <freeze SHA> aepic-cli` を使う（v0.1.0 は `--tag v0.1.0`）。
+- 生成 `Cargo.toml` の framework 依存は crates.io `version`（`= CLI version` 系の caret req）に pin し、利用者環境の絶対パスを manifest に書き込まない。生成プロジェクトは移動後も同じ依存を解決できる。v0.1.0 では git tag pin だったが、crates.io 公開に伴い v0.2.0 から version pin に切り替えた（未公開期間の scaffold 検証は隔離 local registry で行う — `docs/release.md`）。
 
 ## Scope / non-scope
 

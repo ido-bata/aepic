@@ -7,9 +7,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// `template/` at the repo root, embedded so `aepic new` works from any
-/// install location (`cargo install --git`, release tarball, checkout).
-static TEMPLATE: Dir = include_dir!("$CARGO_MANIFEST_DIR/../../template");
+/// `template/` inside this crate, embedded so `aepic new` works from any
+/// install location (crates.io, `cargo install --git`, checkout). It must
+/// live under the crate root or `cargo publish` would not package it.
+static TEMPLATE: Dir = include_dir!("$CARGO_MANIFEST_DIR/template");
 
 const USAGE: &str = "\
 Usage: aepic new <dir> [--name <Display Name>]
@@ -26,7 +27,13 @@ pub fn run(args: &[String]) -> ExitCode {
         match args[i].as_str() {
             "--name" => {
                 i += 1;
-                display = args.get(i).cloned();
+                match args.get(i) {
+                    Some(v) if !v.starts_with('-') => display = Some(v.clone()),
+                    _ => {
+                        eprintln!("error: --name requires a display name\n\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
             }
             "-h" | "--help" | "help" => {
                 print!("{USAGE}");
@@ -64,12 +71,22 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     let slug = slugify(display.as_deref().unwrap_or(&dir_name));
     let plugin_name = display.unwrap_or_else(|| title_case(&slug));
-    let crate_name = slug.replace('_', "-");
+    let mut crate_name = slug.replace('_', "-");
+    // Cargo derives the lib target name from the package name; a leading
+    // digit would produce an invalid Rust identifier.
+    if crate_name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_digit())
+    {
+        crate_name = format!("plugin-{crate_name}");
+    }
     let match_name = format!("AEpic_{}", pascal(&slug));
     let id = format!("com.aepic.{crate_name}");
-    // Framework deps in the generated manifest pin the git tag matching
-    // this CLI's version, keeping CLI / template / framework in lockstep.
-    let aepic_tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+    // Framework deps in the generated manifest pin the crates.io version
+    // matching this CLI's version, keeping CLI / template / framework in
+    // lockstep once the release is published.
+    let aepic_version = env!("CARGO_PKG_VERSION");
 
     if dir.exists()
         && std::fs::read_dir(&dir)
@@ -88,7 +105,7 @@ pub fn run(args: &[String]) -> ExitCode {
             match_name: &match_name,
             id: &id,
             crate_name: &crate_name,
-            aepic_tag: &aepic_tag,
+            aepic_version,
         },
     ) {
         eprintln!("error: scaffold failed: {e}");
@@ -118,7 +135,7 @@ struct Substitutions<'a> {
     match_name: &'a str,
     id: &'a str,
     crate_name: &'a str,
-    aepic_tag: &'a str,
+    aepic_version: &'a str,
 }
 
 fn copy_dir(
@@ -150,7 +167,7 @@ fn copy_dir(
                     .replace("{{MATCH_NAME}}", subs.match_name)
                     .replace("{{IDENTIFIER}}", subs.id)
                     .replace("{{CRATE_NAME}}", subs.crate_name)
-                    .replace("{{AEPIC_TAG}}", subs.aepic_tag);
+                    .replace("{{AEPIC_VERSION}}", subs.aepic_version);
                 std::fs::write(&to, replaced)?;
             } else {
                 std::fs::write(&to, file.contents())?;

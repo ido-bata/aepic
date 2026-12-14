@@ -1,5 +1,8 @@
 # Dependencies
 /target/
+# Nested plugin projects (examples/) build into their own target dirs;
+# the anchored /target/ above only covers the workspace root.
+target/
 node_modules/
 
 # Rust

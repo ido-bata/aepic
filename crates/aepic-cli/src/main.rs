@@ -3,7 +3,6 @@ mod doctor;
 mod package;
 mod project;
 mod scaffold;
-mod sdk;
 mod test;
 
 use std::env;

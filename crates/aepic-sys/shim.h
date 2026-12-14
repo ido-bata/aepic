@@ -34,6 +34,10 @@ typedef char A_char;
 typedef uint16_t A_UTF16Char;
 typedef char A_LegacyEnumType;
 typedef int16_t AEGP_ItemType;
+typedef uint32_t A_u_long;
+typedef double A_FpLong;
+typedef int16_t A_short;
+typedef uint16_t A_u_short;
 enum
 {
     AEGP_ItemType_NONE = 0,
@@ -48,6 +52,13 @@ typedef int32_t AEGP_PluginID;
 typedef void *AEGP_MemHandle;
 typedef unsigned long AEGP_MemSize;
 typedef int32_t AEGP_MemFlag;
+
+enum
+{
+    AEGP_MemFlag_NONE = 0x0,
+    AEGP_MemFlag_CLEAR = 0x01,
+    AEGP_MemFlag_QUIET = 0x02
+};
 typedef int32_t AEGP_GetPathTypes;
 
 enum
@@ -89,8 +100,34 @@ enum
 typedef struct
 {
     A_long value;
-    uint32_t scale;
+    A_u_long scale;
 } A_Time;
+
+typedef struct
+{
+    A_long num;
+    A_u_long den;
+} A_Ratio;
+
+typedef struct
+{
+    A_FpLong x, y;
+} A_FloatPoint;
+
+typedef struct
+{
+    A_FpLong x, y, z;
+} A_FloatPoint3;
+
+typedef struct
+{
+    A_FpLong left, top, right, bottom;
+} A_FloatRect;
+
+typedef struct
+{
+    A_FpLong alphaF, redF, greenF, blueF;
+} AEGP_ColorVal;
 
 typedef struct
 {
@@ -122,6 +159,182 @@ struct _AEGP_Layer;
 typedef struct _AEGP_Layer **AEGP_LayerH;
 struct _AEGP_Project;
 typedef struct _AEGP_Project **AEGP_ProjectH;
+struct _AEGPp_Stream;
+typedef struct _AEGPp_Stream **AEGP_StreamRefH;
+struct _AEGP_Collection2;
+typedef struct _AEGP_Collection2 **AEGP_Collection2H;
+struct _AEGP_MarkerVal;
+typedef struct _AEGP_MarkerVal *AEGP_MarkerValP;
+struct _AEGP_MaskOutlineVal;
+typedef struct _AEGP_MaskOutlineVal *AEGP_MaskOutlineValH;
+struct _AEGP_TextDocument;
+typedef struct _AEGP_TextDocument *AEGP_TextDocumentH;
+
+typedef A_long AEGP_KeyframeIndex;
+typedef A_long AEGP_LayerStream;
+typedef A_long AEGP_StreamType;
+typedef A_long AEGP_StreamFlags;
+typedef A_long AEGP_KeyframeInterpolationType;
+typedef A_long AEGP_KeyInterpolationMask;
+typedef A_long AEGP_LayerFlags;
+typedef A_long AEGP_ObjectType;
+typedef A_long AEGP_LabelID;
+typedef A_long AEGP_LayerIDVal;
+typedef A_long AEGP_MaskIDVal;
+typedef A_long AEGP_ItemFlags;
+typedef A_short AEGP_LTimeMode;
+
+/* AEGP_LayerStream values (order is ABI; aliases mirror the SDK). */
+enum
+{
+    AEGP_LayerStream_NONE = -1,
+    AEGP_LayerStream_ANCHORPOINT,
+    AEGP_LayerStream_POSITION,
+    AEGP_LayerStream_SCALE,
+    AEGP_LayerStream_ROTATION,
+    AEGP_LayerStream_ROTATE_Z = AEGP_LayerStream_ROTATION,
+    AEGP_LayerStream_OPACITY,
+    AEGP_LayerStream_AUDIO,
+    AEGP_LayerStream_MARKER,
+    AEGP_LayerStream_TIME_REMAP,
+    AEGP_LayerStream_ROTATE_X,
+    AEGP_LayerStream_ROTATE_Y,
+    AEGP_LayerStream_ORIENTATION,
+    AEGP_LayerStream_ZOOM,
+    AEGP_LayerStream_DEPTH_OF_FIELD,
+    AEGP_LayerStream_FOCUS_DISTANCE,
+    AEGP_LayerStream_APERTURE,
+    AEGP_LayerStream_BLUR_LEVEL,
+    AEGP_LayerStream_INTENSITY,
+    AEGP_LayerStream_COLOR,
+    AEGP_LayerStream_CONE_ANGLE,
+    AEGP_LayerStream_CONE_FEATHER,
+    AEGP_LayerStream_SHADOW_DARKNESS,
+    AEGP_LayerStream_SHADOW_DIFFUSION,
+    AEGP_LayerStream_ACCEPTS_SHADOWS,
+    AEGP_LayerStream_ACCEPTS_LIGHTS,
+    AEGP_LayerStream_AMBIENT_COEFF,
+    AEGP_LayerStream_DIFFUSE_COEFF,
+    AEGP_LayerStream_SPECULAR_INTENSITY,
+    AEGP_LayerStream_SPECULAR_SHININESS,
+    AEGP_LayerStream_CASTS_SHADOWS,
+    AEGP_LayerStream_LIGHT_TRANSMISSION,
+    AEGP_LayerStream_METAL,
+    AEGP_LayerStream_SOURCE_TEXT,
+    AEGP_LayerStream_IRIS_SHAPE,
+    AEGP_LayerStream_IRIS_ROTATION,
+    AEGP_LayerStream_IRIS_ROUNDNESS,
+    AEGP_LayerStream_IRIS_ASPECT_RATIO,
+    AEGP_LayerStream_IRIS_DIFFRACTION_FRINGE,
+    AEGP_LayerStream_IRIS_HIGHLIGHT_GAIN,
+    AEGP_LayerStream_IRIS_HIGHLIGHT_THRESHOLD,
+    AEGP_LayerStream_IRIS_HIGHLIGHT_SATURATION,
+    AEGP_LayerStream_LIGHT_FALLOFF_TYPE,
+    AEGP_LayerStream_LIGHT_FALLOFF_START,
+    AEGP_LayerStream_LIGHT_FALLOFF_DISTANCE,
+    AEGP_LayerStream_REFLECTION_INTENSITY,
+    AEGP_LayerStream_REFLECTION_SHARPNESS,
+    AEGP_LayerStream_REFLECTION_ROLLOFF,
+    AEGP_LayerStream_TRANSPARENCY_COEFF,
+    AEGP_LayerStream_TRANSPARENCY_ROLLOFF,
+    AEGP_LayerStream_INDEX_OF_REFRACTION,
+    AEGP_LayerStream_EXTRUSION_BEVEL_STYLE,
+    AEGP_LayerStream_EXTRUSION_BEVEL_DIRECTION,
+    AEGP_LayerStream_EXTRUSION_BEVEL_DEPTH,
+    AEGP_LayerStream_EXTRUSION_HOLE_BEVEL_DEPTH,
+    AEGP_LayerStream_EXTRUSION_DEPTH,
+    AEGP_LayerStream_PLANE_CURVATURE,
+    AEGP_LayerStream_PLANE_SUBDIVISION,
+    AEGP_LayerStream_LIGHT_BACKGROUND_VISIBLE,
+    AEGP_LayerStream_LIGHT_BACKGROUND_OPACITY,
+    AEGP_LayerStream_LIGHT_BACKGROUND_BLUR,
+    AEGP_LayerStream_SHADOW_COLOR,
+    AEGP_LayerStream_NUMTYPES
+};
+
+enum
+{
+    AEGP_StreamType_NO_DATA,
+    AEGP_StreamType_ThreeD_SPATIAL,
+    AEGP_StreamType_ThreeD,
+    AEGP_StreamType_TwoD_SPATIAL,
+    AEGP_StreamType_TwoD,
+    AEGP_StreamType_OneD,
+    AEGP_StreamType_COLOR,
+    AEGP_StreamType_ARB,
+    AEGP_StreamType_MARKER,
+    AEGP_StreamType_LAYER_ID,
+    AEGP_StreamType_MASK_ID,
+    AEGP_StreamType_MASK,
+    AEGP_StreamType_TEXT_DOCUMENT
+};
+
+enum
+{
+    AEGP_LTimeMode_LayerTime,
+    AEGP_LTimeMode_CompTime
+};
+
+enum
+{
+    AEGP_LayerFlag_NONE = 0x00000000,
+    AEGP_LayerFlag_VIDEO_ACTIVE = 0x00000001,
+    AEGP_LayerFlag_AUDIO_ACTIVE = 0x00000002,
+    AEGP_LayerFlag_EFFECTS_ACTIVE = 0x00000004,
+    AEGP_LayerFlag_MOTION_BLUR = 0x00000008,
+    AEGP_LayerFlag_FRAME_BLENDING = 0x00000010,
+    AEGP_LayerFlag_LOCKED = 0x00000020,
+    AEGP_LayerFlag_SHY = 0x00000040,
+    AEGP_LayerFlag_COLLAPSE = 0x00000080,
+    AEGP_LayerFlag_AUTO_ORIENT_ROTATION = 0x00000100,
+    AEGP_LayerFlag_ADJUSTMENT_LAYER = 0x00000200,
+    AEGP_LayerFlag_TIME_REMAPPING = 0x00000400,
+    AEGP_LayerFlag_LAYER_IS_3D = 0x00000800,
+    AEGP_LayerFlag_LOOK_AT_CAMERA = 0x00001000,
+    AEGP_LayerFlag_LOOK_AT_POI = 0x00002000
+};
+
+enum
+{
+    AEGP_ObjectType_NONE = -1,
+    AEGP_ObjectType_AV,
+    AEGP_ObjectType_LIGHT,
+    AEGP_ObjectType_CAMERA,
+    AEGP_ObjectType_TEXT,
+    AEGP_ObjectType_VECTOR,
+    AEGP_ObjectType_3D_MODEL,
+    AEGP_ObjectType_RESERVED0,
+    AEGP_ObjectType_3D_PARAMETRIC_MESH,
+    AEGP_ObjectType_RESERVED1,
+    AEGP_ObjectType_NUM_TYPES
+};
+
+enum
+{
+    AEGP_StreamFlag_NONE = 0,
+    AEGP_StreamFlag_HAS_MIN = 0x01,
+    AEGP_StreamFlag_HAS_MAX = 0x02,
+    AEGP_StreamFlag_IS_SPATIAL = 0x04
+};
+
+enum
+{
+    AEGP_KeyInterp_NONE = 0,
+    AEGP_KeyInterp_LINEAR,
+    AEGP_KeyInterp_BEZIER,
+    AEGP_KeyInterp_HOLD,
+    AEGP_Interp_NUM_VALUES
+};
+
+enum
+{
+    AEGP_KeyInterpMask_NONE = 0,
+    AEGP_KeyInterpMask_LINEAR = 1 << 0,
+    AEGP_KeyInterpMask_BEZIER = 1 << 1,
+    AEGP_KeyInterpMask_HOLD = 1 << 2,
+    AEGP_KeyInterpMask_CUSTOM = 1 << 3,
+    AEGP_KeyInterpMask_ANY = 0xFFFF
+};
 
 /* 64-bit macOS: the panel container is an NSView*. Kept opaque so the shim
  * needs no Objective-C headers; aepic-panel casts to the real NSView. The
@@ -201,6 +414,141 @@ typedef A_Err (*AEGP_CreatePanelHook)(
         AEGP_PanelFunctions1 *outFunctionTable,
         AEGP_PanelRefcon *outRefcon);
 
+/* AEGP_StreamVal2 / AEGP_StreamValue2 (AE_GeneralPlug.h). */
+typedef void *A_Handle;
+typedef A_FpLong AEGP_OneDVal;
+typedef struct
+{
+    A_FpLong x, y;
+} AEGP_TwoDVal;
+typedef struct
+{
+    A_FpLong x, y, z;
+} AEGP_ThreeDVal;
+typedef A_FpLong AEGP_FourDVal[4];
+typedef A_Handle AEGP_ArbBlockVal;
+
+typedef union
+{
+    AEGP_FourDVal four_d;
+    AEGP_ThreeDVal three_d;
+    AEGP_TwoDVal two_d;
+    AEGP_OneDVal one_d;
+    AEGP_ColorVal color;
+    AEGP_ArbBlockVal arbH;
+    AEGP_MarkerValP markerP;
+    AEGP_LayerIDVal layer_id;
+    AEGP_MaskIDVal mask_id;
+    AEGP_MaskOutlineValH mask;
+    AEGP_TextDocumentH text_documentH;
+} AEGP_StreamVal2;
+
+typedef struct
+{
+    AEGP_StreamRefH streamH;
+    AEGP_StreamVal2 val;
+} AEGP_StreamValue2;
+
+/* AEGP_CollectionSuite2 item model (AE_GeneralPlug.h). The SDK typedefs
+ * the item type to A_LegacyEnumType and declares the values as plain
+ * enumerators; mirror that so SDK and shim bindings agree. */
+typedef A_LegacyEnumType AEGP_CollectionItemType;
+enum
+{
+    AEGP_CollectionItemType_NONE = 0,
+    AEGP_CollectionItemType_LAYER,
+    AEGP_CollectionItemType_MASK,
+    AEGP_CollectionItemType_EFFECT,
+    AEGP_CollectionItemType_STREAM,
+    AEGP_CollectionItemType_KEYFRAME,
+    AEGP_CollectionItemType_MASK_VERTEX,
+    AEGP_CollectionItemType_STREAMREF,
+    AEGP_CollectionItemType_END,
+    AEGP_CollectionItemType_BEGIN = AEGP_CollectionItemType_LAYER
+};
+
+struct _AEGP_Effect;
+typedef struct _AEGP_Effect **AEGP_EffectRefH;
+struct _AEGP_Mask;
+typedef struct _AEGP_Mask **AEGP_MaskRefH;
+typedef A_long AEGP_EffectIndex;
+typedef A_long AEGP_MaskIndex;
+typedef A_long AEGP_VertexIndex;
+typedef A_LegacyEnumType AEGP_StreamCollectionItemType;
+
+typedef struct
+{
+    AEGP_LayerH layerH;
+} AEGP_LayerCollectionItem;
+
+typedef struct
+{
+    AEGP_LayerH layerH;
+    AEGP_MaskIndex index;
+} AEGP_MaskCollectionItem;
+
+typedef struct
+{
+    AEGP_LayerH layerH;
+    AEGP_EffectIndex index;
+} AEGP_EffectCollectionItem;
+
+typedef struct
+{
+    AEGP_MaskCollectionItem mask;
+    A_long mask_stream;
+} AEGP_MaskStreamCollectionItem;
+
+typedef struct
+{
+    AEGP_EffectCollectionItem effect;
+    A_long param_index;
+} AEGP_EffectStreamCollectionItem;
+
+typedef struct
+{
+    AEGP_LayerH layerH;
+    AEGP_LayerStream layer_stream;
+} AEGP_LayerStreamCollectionItem;
+
+typedef struct
+{
+    AEGP_StreamCollectionItemType type;
+    union
+    {
+        AEGP_LayerStreamCollectionItem layer_stream;
+        AEGP_MaskStreamCollectionItem mask_stream;
+        AEGP_EffectStreamCollectionItem effect_stream;
+    } u;
+} AEGP_StreamCollectionItem;
+
+typedef struct
+{
+    AEGP_MaskCollectionItem mask_sel;
+    AEGP_VertexIndex index;
+} AEGP_MaskVertexCollectionItem;
+
+typedef struct
+{
+    AEGP_StreamCollectionItem stream_coll;
+    AEGP_KeyframeIndex index;
+} AEGP_KeyframeCollectionItem;
+
+typedef struct
+{
+    AEGP_CollectionItemType type;
+    union
+    {
+        AEGP_LayerCollectionItem layer;
+        AEGP_MaskCollectionItem mask;
+        AEGP_EffectCollectionItem effect;
+        AEGP_StreamCollectionItem stream;
+        AEGP_MaskVertexCollectionItem mask_vertex;
+        AEGP_KeyframeCollectionItem keyframe;
+    } u;
+    AEGP_StreamRefH stream_refH;
+} AEGP_CollectionItemV2;
+
 /* ------------------------------------------------------------------ */
 /* Suite function tables (frozen versions; field order is ABI).        */
 /* ------------------------------------------------------------------ */
@@ -266,8 +614,8 @@ typedef struct AEGP_PanelSuite1
 } AEGP_PanelSuite1;
 
 /* kAEGPItemSuite / kAEGPItemSuiteVersion9 == 14 (frozen AE 14.1).
- * Layout is preserved through AEGP_GetItemType (field 6); later fields are
- * unused by aepic today. */
+ * All 26 fields in ABI order; fields aepic does not call are `(void)`
+ * placeholders that preserve layout. */
 typedef struct AEGP_ItemSuite9
 {
     A_Err (*AEGP_GetFirstProjItem)(AEGP_ProjectH projectH, AEGP_ItemH *itemPH);
@@ -276,14 +624,34 @@ typedef struct AEGP_ItemSuite9
     A_Err (*AEGP_IsItemSelected)(AEGP_ItemH itemH, A_Boolean *selectedPB);
     A_Err (*AEGP_SelectItem)(AEGP_ItemH itemH, A_Boolean selectB, A_Boolean deselect_othersB);
     A_Err (*AEGP_GetItemType)(AEGP_ItemH itemH, AEGP_ItemType *item_typeP);
+    A_Err (*f6)(void);
+    A_Err (*AEGP_GetItemName)(AEGP_PluginID pluginID, AEGP_ItemH itemH, AEGP_MemHandle *unicode_namePH);
+    A_Err (*AEGP_SetItemName)(AEGP_ItemH itemH, const A_UTF16Char *nameZ);
+    A_Err (*AEGP_GetItemID)(AEGP_ItemH itemH, A_long *item_idPL);
+    A_Err (*f10)(void);
+    A_Err (*f11)(void);
+    A_Err (*f12)(void);
+    A_Err (*f13)(void);
+    A_Err (*AEGP_GetItemDuration)(AEGP_ItemH itemH, A_Time *durationPT);
+    A_Err (*f15)(void);
+    A_Err (*AEGP_GetItemDimensions)(AEGP_ItemH itemH, A_long *widthPL, A_long *heightPL);
+    A_Err (*f17)(void);
+    A_Err (*AEGP_DeleteItem)(AEGP_ItemH itemH);
+    A_Err (*f19)(void);
+    A_Err (*AEGP_SetItemCurrentTime)(AEGP_ItemH itemH, const A_Time *new_timePT);
+    A_Err (*f21)(void);
+    A_Err (*f22)(void);
+    A_Err (*f23)(void);
+    A_Err (*f24)(void);
+    A_Err (*f25)(void);
 } AEGP_ItemSuite9;
 
 /* kAEGPCompSuite / kAEGPCompSuiteVersion13 == 27 (frozen AE 26.3).
- * Layout is preserved through AEGP_GetMostRecentlyUsedComp (field 39);
- * later fields are unused by aepic today. */
+ * All 45 fields in ABI order. */
 typedef struct AEGP_CompSuite13
 {
     A_Err (*AEGP_GetCompFromItem)(AEGP_ItemH itemH, AEGP_CompH *compPH);
+    A_Err (*AEGP_GetItemFromComp)(AEGP_CompH compH, AEGP_ItemH *itemPH);
     A_Err (*f2)(void);
     A_Err (*f3)(void);
     A_Err (*f4)(void);
@@ -293,7 +661,7 @@ typedef struct AEGP_CompSuite13
     A_Err (*f8)(void);
     A_Err (*f9)(void);
     A_Err (*f10)(void);
-    A_Err (*f11)(void);
+    A_Err (*AEGP_GetCompFramerate)(AEGP_CompH compH, A_FpLong *fpsPF);
     A_Err (*f12)(void);
     A_Err (*f13)(void);
     A_Err (*f14)(void);
@@ -307,25 +675,30 @@ typedef struct AEGP_CompSuite13
     A_Err (*f22)(void);
     A_Err (*f23)(void);
     A_Err (*f24)(void);
-    A_Err (*f25)(void);
-    A_Err (*f26)(void);
-    A_Err (*f27)(void);
+    A_Err (*AEGP_CreateComp)(AEGP_ItemH parent_folderH0, const A_UTF16Char *utf_nameZ,
+        A_long widthL, A_long heightL, const A_Ratio *pixel_aspect_ratioPRt,
+        const A_Time *durationPT, const A_Ratio *frameratePRt, AEGP_CompH *new_compPH);
+    A_Err (*AEGP_GetNewCollectionFromCompSelection)(AEGP_PluginID plugin_id, AEGP_CompH compH,
+        AEGP_Collection2H *collectionPH);
+    A_Err (*AEGP_SetSelection)(AEGP_CompH compH, AEGP_Collection2H collectionH);
     A_Err (*f28)(void);
     A_Err (*f29)(void);
-    A_Err (*f30)(void);
-    A_Err (*f31)(void);
-    A_Err (*AEGP_CreateNullInComp)(
-            const A_UTF16Char *utf_nameZ,
-            AEGP_CompH parent_compH,
-            const A_Time *durationPT0,
-            AEGP_LayerH *new_null_solidPH);
+    A_Err (*AEGP_SetCompDuration)(AEGP_CompH compH, const A_Time *durationPT);
+    A_Err (*AEGP_CreateNullInComp)(const A_UTF16Char *utf_nameZ, AEGP_CompH parent_compH,
+        const A_Time *durationPT0, AEGP_LayerH *new_null_solidPH);
+    A_Err (*f32)(void);
     A_Err (*f33)(void);
     A_Err (*f34)(void);
-    A_Err (*f35)(void);
+    A_Err (*AEGP_SetCompDimensions)(AEGP_CompH compH, A_long widthL, A_long heightL);
     A_Err (*f36)(void);
     A_Err (*f37)(void);
-    A_Err (*f38)(void);
     A_Err (*AEGP_GetMostRecentlyUsedComp)(AEGP_CompH *compPH);
+    A_Err (*f39)(void);
+    A_Err (*f40)(void);
+    A_Err (*f41)(void);
+    A_Err (*f42)(void);
+    A_Err (*f43)(void);
+    A_Err (*f44)(void);
 } AEGP_CompSuite13;
 
 /* kAEGPUtilitySuite / kAEGPUtilitySuiteVersion6 == 13 (frozen AE 12.0).
@@ -372,6 +745,170 @@ typedef struct AEGP_UtilitySuite6
     A_Err (*f32)(void);
     A_Err (*f33)(void);
 } AEGP_UtilitySuite6;
+
+/* kAEGPProjSuite / kAEGPProjSuiteVersion6 == 9 (frozen AE 10.5). */
+typedef struct AEGP_ProjSuite6
+{
+    A_Err (*AEGP_GetNumProjects)(A_long *num_projPL);
+    A_Err (*AEGP_GetProjectByIndex)(A_long proj_indexL, AEGP_ProjectH *projPH);
+    A_Err (*AEGP_GetProjectName)(AEGP_ProjectH projH, A_char *nameZ);
+    A_Err (*AEGP_GetProjectPath)(AEGP_ProjectH projH, AEGP_MemHandle *unicode_pathPH);
+    A_Err (*AEGP_GetProjectRootFolder)(AEGP_ProjectH projH, AEGP_ItemH *root_folderPH);
+    A_Err (*f5)(void);
+    A_Err (*f6)(void);
+    A_Err (*f7)(void);
+    A_Err (*f8)(void);
+    A_Err (*f9)(void);
+    A_Err (*AEGP_NewProject)(AEGP_ProjectH *new_projectPH);
+    A_Err (*f11)(void);
+    A_Err (*f12)(void);
+    A_Err (*f13)(void);
+} AEGP_ProjSuite6;
+
+/* kAEGPLayerSuite / kAEGPLayerSuiteVersion9 == 15 (frozen AE 23.0). */
+typedef struct AEGP_LayerSuite9
+{
+    A_Err (*AEGP_GetCompNumLayers)(AEGP_CompH compH, A_long *num_layersPL);
+    A_Err (*AEGP_GetCompLayerByIndex)(AEGP_CompH compH, A_long layer_indexL, AEGP_LayerH *layerPH);
+    A_Err (*AEGP_GetActiveLayer)(AEGP_LayerH *layerPH);
+    A_Err (*AEGP_GetLayerIndex)(AEGP_LayerH layerH, A_long *layer_indexPL);
+    A_Err (*f4)(void);
+    A_Err (*f5)(void);
+    A_Err (*AEGP_GetLayerParentComp)(AEGP_LayerH layerH, AEGP_CompH *compPH);
+    A_Err (*AEGP_GetLayerName)(AEGP_PluginID pluginID, AEGP_LayerH layerH,
+        AEGP_MemHandle *utf_layer_namePH0, AEGP_MemHandle *utf_source_namePH0);
+    A_Err (*f8)(void);
+    A_Err (*f9)(void);
+    A_Err (*AEGP_GetLayerFlags)(AEGP_LayerH layerH, AEGP_LayerFlags *layer_flagsP);
+    A_Err (*AEGP_SetLayerFlag)(AEGP_LayerH layerH, AEGP_LayerFlags single_flag, A_Boolean valueB);
+    A_Err (*f12)(void);
+    A_Err (*f13)(void);
+    A_Err (*f14)(void);
+    A_Err (*AEGP_GetLayerInPoint)(AEGP_LayerH layerH, AEGP_LTimeMode time_mode, A_Time *in_pointPT);
+    A_Err (*AEGP_GetLayerDuration)(AEGP_LayerH layerH, AEGP_LTimeMode time_mode, A_Time *durationPT);
+    A_Err (*f17)(void);
+    A_Err (*f18)(void);
+    A_Err (*f19)(void);
+    A_Err (*f20)(void);
+    A_Err (*f21)(void);
+    A_Err (*f22)(void);
+    A_Err (*f23)(void);
+    A_Err (*f24)(void);
+    A_Err (*f25)(void);
+    A_Err (*f26)(void);
+    A_Err (*f27)(void);
+    A_Err (*f28)(void);
+    A_Err (*f29)(void);
+    A_Err (*f30)(void);
+    A_Err (*f31)(void);
+    A_Err (*f32)(void);
+    A_Err (*f33)(void);
+    A_Err (*f34)(void);
+    A_Err (*f35)(void);
+    A_Err (*f36)(void);
+    A_Err (*AEGP_GetLayerID)(AEGP_LayerH layerH, AEGP_LayerIDVal *id_valP);
+    A_Err (*f38)(void);
+    A_Err (*f39)(void);
+    A_Err (*AEGP_SetLayerName)(AEGP_LayerH aegp_layerH, const A_UTF16Char *new_nameZ);
+    A_Err (*f41)(void);
+    A_Err (*f42)(void);
+    A_Err (*AEGP_DeleteLayer)(AEGP_LayerH layerH);
+    A_Err (*AEGP_DuplicateLayer)(AEGP_LayerH orig_layerH, AEGP_LayerH *duplicate_layerPH);
+    A_Err (*AEGP_GetLayerFromLayerID)(AEGP_CompH parent_compH, AEGP_LayerIDVal id, AEGP_LayerH *layerPH);
+    A_Err (*f46)(void);
+    A_Err (*f47)(void);
+    A_Err (*f48)(void);
+    A_Err (*f49)(void);
+    A_Err (*f50)(void);
+    A_Err (*f51)(void);
+    A_Err (*f52)(void);
+} AEGP_LayerSuite9;
+
+/* kAEGPStreamSuite / kAEGPStreamSuiteVersion7 == 12. */
+typedef struct AEGP_StreamSuite7
+{
+    A_Err (*f0)(void);
+    A_Err (*f1)(void);
+    A_Err (*f2)(void);
+    A_Err (*AEGP_GetNewLayerStream)(AEGP_PluginID aegp_plugin_id, AEGP_LayerH layerH,
+        AEGP_LayerStream which_stream, AEGP_StreamRefH *streamPH);
+    A_Err (*f4)(void);
+    A_Err (*f5)(void);
+    A_Err (*f6)(void);
+    A_Err (*AEGP_DisposeStream)(AEGP_StreamRefH streamH);
+    A_Err (*f8)(void);
+    A_Err (*f9)(void);
+    A_Err (*f10)(void);
+    A_Err (*f11)(void);
+    A_Err (*AEGP_GetStreamType)(AEGP_StreamRefH streamH, AEGP_StreamType *stream_typeP);
+    A_Err (*AEGP_GetNewStreamValue)(AEGP_PluginID aegp_plugin_id, AEGP_StreamRefH streamH,
+        AEGP_LTimeMode time_mode, const A_Time *timePT, A_Boolean pre_expressionB,
+        AEGP_StreamValue2 *valueP);
+    A_Err (*AEGP_DisposeStreamValue)(AEGP_StreamValue2 *valueP);
+    A_Err (*AEGP_SetStreamValue)(AEGP_PluginID aegp_plugin_id, AEGP_StreamRefH streamH,
+        AEGP_StreamValue2 *valueP);
+    A_Err (*f16)(void);
+    A_Err (*f17)(void);
+    A_Err (*f18)(void);
+    A_Err (*f19)(void);
+    A_Err (*f20)(void);
+    A_Err (*AEGP_GetLayerStreamValue)(AEGP_LayerH layerH, AEGP_LayerStream which_stream,
+        AEGP_LTimeMode time_mode, const A_Time *timePT, A_Boolean pre_expressionB,
+        AEGP_StreamVal2 *stream_valP, AEGP_StreamType *stream_typeP0);
+    A_Err (*f22)(void);
+    A_Err (*f23)(void);
+    A_Err (*f24)(void);
+    A_Err (*f25)(void);
+    A_Err (*f26)(void);
+    A_Err (*f27)(void);
+} AEGP_StreamSuite7;
+
+/* kAEGPKeyframeSuite / kAEGPKeyframeSuiteVersion5 == 5 (frozen AE 22.5). */
+typedef struct AEGP_KeyframeSuite5
+{
+    A_Err (*AEGP_GetStreamNumKFs)(AEGP_StreamRefH streamH, A_long *num_kfsPL);
+    A_Err (*AEGP_GetKeyframeTime)(AEGP_StreamRefH streamH, AEGP_KeyframeIndex key_index,
+        AEGP_LTimeMode time_mode, A_Time *timePT);
+    A_Err (*AEGP_InsertKeyframe)(AEGP_StreamRefH streamH, AEGP_LTimeMode time_mode,
+        const A_Time *timePT, AEGP_KeyframeIndex *key_indexP);
+    A_Err (*AEGP_DeleteKeyframe)(AEGP_StreamRefH streamH, AEGP_KeyframeIndex key_index);
+    A_Err (*AEGP_GetNewKeyframeValue)(AEGP_PluginID aegp_plugin_id, AEGP_StreamRefH streamH,
+        AEGP_KeyframeIndex key_index, AEGP_StreamValue2 *valueP);
+    A_Err (*AEGP_SetKeyframeValue)(AEGP_StreamRefH streamH, AEGP_KeyframeIndex key_index,
+        const AEGP_StreamValue2 *valueP);
+    A_Err (*f6)(void);
+    A_Err (*f7)(void);
+    A_Err (*f8)(void);
+    A_Err (*f9)(void);
+    A_Err (*f10)(void);
+    A_Err (*f11)(void);
+    A_Err (*f12)(void);
+    A_Err (*f13)(void);
+    A_Err (*AEGP_GetKeyframeInterpolation)(AEGP_StreamRefH streamH, AEGP_KeyframeIndex key_index,
+        AEGP_KeyframeInterpolationType *in_interpP0, AEGP_KeyframeInterpolationType *out_interpP0);
+    A_Err (*AEGP_SetKeyframeInterpolation)(AEGP_StreamRefH streamH, AEGP_KeyframeIndex key_index,
+        AEGP_KeyframeInterpolationType in_interp, AEGP_KeyframeInterpolationType out_interp);
+    A_Err (*f16)(void);
+    A_Err (*f17)(void);
+    A_Err (*f18)(void);
+    A_Err (*f19)(void);
+    A_Err (*f20)(void);
+    A_Err (*f21)(void);
+} AEGP_KeyframeSuite5;
+
+/* kAEGPCollectionSuite / kAEGPCollectionSuiteVersion2 == 2 (frozen AE 6.5). */
+typedef struct AEGP_CollectionSuite2
+{
+    A_Err (*AEGP_NewCollection)(AEGP_PluginID plugin_id, AEGP_Collection2H *collectionPH);
+    A_Err (*AEGP_DisposeCollection)(AEGP_Collection2H collectionH);
+    A_Err (*AEGP_GetCollectionNumItems)(AEGP_Collection2H collectionH, A_u_long *num_itemsPL);
+    A_Err (*AEGP_GetCollectionItemByIndex)(AEGP_Collection2H collectionH, A_u_long indexL,
+        AEGP_CollectionItemV2 *collection_itemP);
+    A_Err (*AEGP_CollectionPushBack)(AEGP_Collection2H collectionH,
+        const AEGP_CollectionItemV2 *collection_itemP);
+    A_Err (*AEGP_CollectionErase)(AEGP_Collection2H collectionH, A_u_long index_firstL,
+        A_u_long index_lastL);
+} AEGP_CollectionSuite2;
 
 /* kAEGPMemorySuite / kAEGPMemorySuiteVersion1 == 1 (frozen AE 5.0). */
 typedef struct AEGP_MemorySuite1
