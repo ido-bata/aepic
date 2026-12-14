@@ -351,6 +351,29 @@ if (nameList.includes('Alpha') && nameList.includes('Gamma')) {
   }
 }
 
+// --- untitled project switch: held handles must not rebind (#50) -----------
+// Item IDs restart per project (probe-verified), so without the untitled
+// anchor a held Comp would silently resolve to the new project's
+// colliding item. Sequence: mint+stash a Comp in project A, switch to
+// untitled project B via AEGP_NewProject, then resolve the stashed
+// handle — it must fail cleanly.
+
+{
+  const hold = await invoke('untitled_rebind_probe', { phase: 'hold' });
+  const sw = await invoke('project_probe', { action: 'switch' });
+  const use = await invoke('untitled_rebind_probe', { phase: 'use' });
+  const err = typeof use?.use?.err === 'string' ? use.use.err : '';
+  if (hold?.held === true
+      && err.includes('replaced by a different project')) {
+    console.log(`PASS  untitled switch -> held comp fails cleanly ("${err}")`);
+  } else {
+    console.log(`FAIL  untitled rebind: hold=${JSON.stringify(hold)} use=${JSON.stringify(use)}`);
+    failures++;
+  }
+  // Diagnostic dump for the identity evaluation evidence.
+  console.log('PROBE switch ->', JSON.stringify(sw?.probe ?? sw));
+}
+
 // --- cleanup ----------------------------------------------------------------
 
 await cmd('invoke session_end', FIRST_TIMEOUT_MS);

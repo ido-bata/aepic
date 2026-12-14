@@ -284,6 +284,10 @@ mod harness {
                     .map(|n| json!({ "deselected": n }))
             })
         });
+        boundary::register_invoker("untitled_rebind_probe", |args| {
+            let phase = args.get("phase").and_then(Value::as_str).unwrap_or("hold");
+            with_state(|s| actions::untitled_rebind_probe(s, phase))
+        });
         boundary::register_invoker("project_probe", |args| {
             let action = args.get("action").and_then(Value::as_str).unwrap_or("snapshot");
             with_state(|s| {
