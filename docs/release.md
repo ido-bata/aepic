@@ -63,7 +63,7 @@ template が crates.io `version` pin を生成する以上、公開前に「publ
 1. `cargo package --workspace` で 5 crate の `.crate` を生成する。
 2. local registry ディレクトリを構成する: 直下に全 `.crate`（transitive deps を含む）を置き、`index/` に remote index と同形式の JSON 行を shard 配置する（`config.json` は local-registry source では不要）。transitive deps の index 行は cargo の sparse index cache（`~/.cargo/registry/index/*/. cache/`）から該当 version の行を抽出して使うと publish 時と同一の metadata になる。aepic-* 5 crate 分は packaged `Cargo.toml` から生成する（`dep:` 構文を含む feature は `features2` へ）。
 3. 検証用 `CARGO_HOME`（例: `/tmp/aepic-proof-cargo`）の `config.toml` に `[source.crates-io] replace-with = "local"` + `[source.local] local-registry = "<dir>"` を書き、隔離環境を作る。
-4. 隔離 `CARGO_HOME` で `cargo install aepic-cli`（local registry 経由で .crate を解決・build）→ `aepic new <dir>` → 生成 project は無修正のまま `cargo build` / `aepic test` が local registry の `aepic-*: 0.2.0` で解決・build できることを確認する。
+4. 隔離 `CARGO_HOME` で `cargo install aepic-cli`（local registry 経由で .crate を解決・build）→ `aepic new <dir>` → 生成 project は無修正のまま `cargo build` / `aepic test` が local registry の `aepic-*: <CLI version>` で解決・build できることを確認する。
 
 ## Planning tooling の deviation
 
