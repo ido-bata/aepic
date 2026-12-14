@@ -186,6 +186,15 @@ function layerOpacityKeyframes(name) {
   }
   return -1;
 }
+function selectedLayerNames() {
+  var item = app.project ? app.project.activeItem : null;
+  if (!item || !(item instanceof CompItem)) return "";
+  var found = [];
+  for (var i = 1; i <= item.layers.length; i++) {
+    if (item.layers[i].selected) found.push(String(item.layers[i].name));
+  }
+  return found.join(";");
+}
 function deselectAllLayers() {
   var item = app.project ? app.project.activeItem : null;
   if (!item || !(item instanceof CompItem)) return -1;
@@ -200,4 +209,4 @@ function deselectAllLayers() {
 }
 
 
-var _aepic = { aeVersion: aeVersion, projectName: projectName, itemCount: itemCount, ensureProject: ensureProject, newComp: newComp, sessionBegin: sessionBegin, sessionEnd: sessionEnd, aeCounts: aeCounts, compLayerCount: compLayerCount, compLayerNames: compLayerNames, compInfo: compInfo, layersByName: layersByName, rampTimes: rampTimes, selectLayersByName: selectLayersByName, addSolidLayer: addSolidLayer, layerOpacity: layerOpacity, layerOpacityKeyframes: layerOpacityKeyframes, deselectAllLayers: deselectAllLayers };
+var _aepic = { aeVersion: aeVersion, projectName: projectName, itemCount: itemCount, ensureProject: ensureProject, newComp: newComp, sessionBegin: sessionBegin, sessionEnd: sessionEnd, aeCounts: aeCounts, compLayerCount: compLayerCount, compLayerNames: compLayerNames, compInfo: compInfo, layersByName: layersByName, rampTimes: rampTimes, selectLayersByName: selectLayersByName, addSolidLayer: addSolidLayer, layerOpacity: layerOpacity, layerOpacityKeyframes: layerOpacityKeyframes, selectedLayerNames: selectedLayerNames, deselectAllLayers: deselectAllLayers };
