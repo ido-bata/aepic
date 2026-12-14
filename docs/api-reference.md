@@ -44,7 +44,7 @@ aepic_panel::plugin! {
 
 **削除は全経路で安全**: ID 再解決のため、safe API・AE UI・Undo・ExtendScript のどこで object が削除されても、以後の操作は解決失敗として clean な `AeError`（"no longer exists" 系）を返し、stale pointer が SDK に渡ることはない。Undo で復元された object は同じ ID を持つため、handle は正しく復活する。`Item::delete` / `Layer::delete` も同じ経路で失効する（明示的な invalidation は不要になった）。
 
-**project identity**: AEGP に project ID は存在しない。保存済み project は file path を毎回照合し、別 project へのすり替わりを拒否する。**残余リスク**: 未保存 project（path が空）は照合できないため、「未保存 project を閉じて別の未保存 project を開く」間に保持した handle が item ID 衝突で誤再束縛する可能性が残る。AEGP が提供する最強の project identity であり、この狭い条件のみが保証外。
+**project identity**: AEGP に project ID は存在せず、`AEGP_ProjectH` は project 切替で slot 再利用される（実測）。保存済み project は file path を毎回照合する。未保存 project（path が空）は **untitled anchor** で補強する: 取得時に root folder の `AEGP_ItemH` pointer 値を記録し、毎回の解決で照合する（pointer 値の比較のみで dereference はしない）。item にも取得時 pointer の hint を持たせ、untitled project では ID + pointer の両方が一致した時だけ解決する。これにより「未保存 project を閉じて別の未保存 project を開く」際の item ID 衝突による誤再束縛を防ぐ（AE 2027 で実測・e2e 検証済み）。残余は malloc レベルの pointer 再利用の一致のみで、AEGP が提供する情報ではこれが限界。
 
 **Dispatcher の停止**: plugin の death hook で `Dispatcher::shutdown` が走り、(1) 以後の `AeContext::call` は `AEGP dispatcher shut down` で即失敗、(2) queue に残った job は実行せず全 worker を error で解放、(3) enqueue+wake は shutdown と同一 mutex で順序付けられ、解放済み `Ae` への `AEGP_CauseIdleRoutinesToBeCalled` は起きない。plugin パネルや worker が death 後に `AeContext` clone を保持していても安全に失敗する。shutdown は `PluginState::drop` が field 解放より先に明示実行するため、`death_hook`/`StateGuard`/panic unwind の全経路で `Ae` suite 解放前に dispatcher が止まる。
 

@@ -21,9 +21,12 @@
 
 `AEGP_*H` pointer は dispatch 内にしか存在しない。handle 型は identity のみ保持:
 
-- `Project` = `{ index, path }` — `AEGP_GetProjectByIndex` で再解決し、
-  保存済み project は path を毎回照合
-- `Item` = `{ project, ItemKey }` — `RootFolder` または `AEGP_GetItemID`。
+- `Project` = `{ index, path, anchor? }` — `AEGP_GetProjectByIndex` で
+  再解決し、保存済み project は path を毎回照合。untitled project は
+  `UntitledAnchor { proj_ptr, root_ptr }`（pointer 値・compare-only）を
+  追加照合（#50、`docs/evidence/2026-12-14-untitled-project-identity.md`）
+- `Item` = `{ project, ItemKey }` — `RootFolder` または
+  `AEGP_GetItemID` + 取得時 `AEGP_ItemH` 値の ptr hint（untitled のみ照合）。
   再解決は project の flat item stream を走査して ID 一致を探す
 - `Comp` = item を backing に持つ（comp は project item そのもの）
 - `Layer` = `{ comp, layer_id }` — comp 解決後 `AEGP_GetLayerFromLayerID`
@@ -41,9 +44,9 @@ stale pointer が SDK に届かない。Undo による削除復元は同じ ID �
   cache するな」指針に反し、かつ UI/Undo/ES 経由の削除を観測できない
   ため保証が不完全だった
 
-残余（AEGP に手段がない）: 未保存 project 同士の遷移では project identity
-を照合できず、item ID 衝突時に理論上 rebind し得る。文書化済み
-（`docs/api-reference.md` §寿命・停止契約）。
+残余だった未保存 project 同士の遷移は #50 で実機計測のうえ untitled
+anchor（root folder pointer 照合 + item ptr hint）を実装し、誤再束縛を
+防止した。記録: `docs/evidence/2026-12-14-untitled-project-identity.md`。
 
 ## 検証（実 AE 2027、examples/layerbatch e2e）
 
