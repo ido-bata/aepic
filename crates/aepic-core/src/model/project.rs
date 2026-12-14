@@ -41,7 +41,7 @@ pub struct Project {
 }
 
 /// How an [`Item`] re-resolves to an `AEGP_ItemH`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ItemKey {
     /// The project's (virtual) root folder — resolved directly, never
     /// appears in the project-item enumeration.
@@ -685,6 +685,69 @@ impl Comp {
             })();
             let dispose = ae
                 .collection()
+                .AEGP_DisposeCollection
+                .ok_or_else(|| missing("AEGP_DisposeCollection"));
+            if let Ok(d) = dispose {
+                unsafe {
+                    let _ = d(coll);
+                }
+            }
+            result
+        })
+    }
+
+    /// Replace this comp's layer selection with `layers`.
+    ///
+    /// Uses `AEGP_NewCollection` + `AEGP_CollectionPushBack` +
+    /// `AEGP_SetSelection` (CompSuite13 / CollectionSuite2). Every layer
+    /// is re-resolved fresh on the AE main thread, and layers belonging
+    /// to a different comp are rejected before any SDK mutation. The
+    /// collection is disposed after `AEGP_SetSelection`, which does not
+    /// adopt it.
+    pub fn set_selected_layers(
+        &self,
+        ctx: &crate::context::AeContext,
+        layers: &[Layer],
+    ) -> Result<()> {
+        let this = self.clone();
+        let layers = layers.to_vec();
+        ctx.call(move |ae| {
+            let comp_h = this.resolve(ae)?;
+            for l in &layers {
+                if l.comp.item.key != this.item.key {
+                    return Err(AeError::local("layer belongs to a different comp"));
+                }
+            }
+            let suite = ae.collection();
+            let new = suite
+                .AEGP_NewCollection
+                .ok_or_else(|| missing("AEGP_NewCollection"))?;
+            let mut coll: AEGP_Collection2H = std::ptr::null_mut();
+            unsafe { check(ae, "AEGP_NewCollection", new(ae.plugin_id(), &mut coll))? };
+            if coll.is_null() {
+                return Err(AeError::local("AEGP_NewCollection returned null"));
+            }
+            let result = (|| {
+                let push = suite
+                    .AEGP_CollectionPushBack
+                    .ok_or_else(|| missing("AEGP_CollectionPushBack"))?;
+                for l in &layers {
+                    let layer_h = l.resolve(ae)?;
+                    let mut item: AEGP_CollectionItemV2 = unsafe { std::mem::zeroed() };
+                    item.type_ = AEGP_CollectionItemType_LAYER as i8;
+                    item.u.layer.layerH = layer_h;
+                    item.stream_refH = std::ptr::null_mut();
+                    unsafe {
+                        check(ae, "AEGP_CollectionPushBack", push(coll, &item))?;
+                    }
+                }
+                let set = ae
+                    .comp()
+                    .AEGP_SetSelection
+                    .ok_or_else(|| missing("AEGP_SetSelection"))?;
+                unsafe { check(ae, "AEGP_SetSelection", set(comp_h, coll)) }
+            })();
+            let dispose = suite
                 .AEGP_DisposeCollection
                 .ok_or_else(|| missing("AEGP_DisposeCollection"));
             if let Ok(d) = dispose {

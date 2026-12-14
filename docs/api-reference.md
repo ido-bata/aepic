@@ -62,9 +62,9 @@ aepic_panel::plugin! {
 
 ## Comp（`aepic_core::model::project::Comp`）
 
-`name` / `dimensions` / `fps` / `duration_secs` / `num_layers` / `layer(index)` / `active_layer` / `create_null(name)` / `selected_layers` / `set_dimensions` / `set_duration_secs`
+`name` / `dimensions` / `fps` / `duration_secs` / `num_layers` / `layer(index)` / `active_layer` / `create_null(name)` / `selected_layers` / `set_selected_layers(&[Layer])` / `set_dimensions` / `set_duration_secs`
 
-`selected_layers` は comp のタイムラインで現在選択されているレイヤーを返す（`AEGP_CollectionSuite2`）。選択の**設定**は `AEGP_SetSelection`（CompSuite13）が存在するが aepic は未 wrap で、現状は script bridge の `layer.selected` を使う（aepic 未対応であり SDK 制約ではない）。
+`selected_layers` は comp のタイムラインで現在選択されているレイヤーを返す（`AEGP_CollectionSuite2`）。`set_selected_layers` は選択を置き換える（`AEGP_NewCollection` + `AEGP_CollectionPushBack` + `AEGP_SetSelection`、CompSuite13）。別 comp の layer を渡すと mutation 前にエラーになる。
 
 ## Layer（`aepic_core::model::layer::Layer`）
 
