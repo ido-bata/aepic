@@ -102,7 +102,8 @@ pub fn stale_layer_probe(state: &PluginState) -> Result<serde_json::Value> {
     let comp = ctx.new_comp(project.clone(), "E2E Stale Probe", 64, 64, 1.0, 30.0)?;
     comp.create_null(&ctx, "probe")?;
     // Independent handle to the same layer, minted before the delete.
-    let held = comp.layer(&ctx, 1)?;
+    // Index 0 is the topmost (only) layer in SDK ordering.
+    let held = comp.layer(&ctx, 0)?;
     let es_remove = |body: &str| {
         let script = format!(
             "var p = app.project; for (var i = 1; i <= p.numItems; i++) {{ var it = p.item(i); if (it instanceof CompItem && it.name == 'E2E Stale Probe') {{ {body} }} }}"

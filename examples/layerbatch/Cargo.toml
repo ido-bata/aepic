@@ -18,9 +18,9 @@ e2e = ["plugin-bundle", "aepic-panel/e2e"]
 [dependencies]
 # Framework crates resolve from the public repo at the release tag that
 # matches the CLI version that scaffolded this project (`aepic --version`).
-aepic-core = { git = "https://github.com/ido-bata/aepic", rev = "0fcd94612e70701e9d3ce7093a90cf992159d0f0" }
-aepic-panel = { git = "https://github.com/ido-bata/aepic", rev = "0fcd94612e70701e9d3ce7093a90cf992159d0f0" }
-aepic-sys = { git = "https://github.com/ido-bata/aepic", rev = "0fcd94612e70701e9d3ce7093a90cf992159d0f0" }
+aepic-core = { git = "https://github.com/ido-bata/aepic", rev = "69bee616ea8805d02f1c2921e1765e04bf518b34" }
+aepic-panel = { git = "https://github.com/ido-bata/aepic", rev = "69bee616ea8805d02f1c2921e1765e04bf518b34" }
+aepic-sys = { git = "https://github.com/ido-bata/aepic", rev = "69bee616ea8805d02f1c2921e1765e04bf518b34" }
 cpui = "0.1.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -28,7 +28,7 @@ serde_json = "1"
 [target.'cfg(target_os = "macos")'.dependencies]
 
 [build-dependencies]
-aepic-build = { git = "https://github.com/ido-bata/aepic", rev = "0fcd94612e70701e9d3ce7093a90cf992159d0f0" }
+aepic-build = { git = "https://github.com/ido-bata/aepic", rev = "69bee616ea8805d02f1c2921e1765e04bf518b34" }
 
 # Standalone project: never absorb into a parent cargo workspace.
 [workspace]
