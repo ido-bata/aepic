@@ -16,12 +16,14 @@
 //! deletion restores the same ID ("never changes during the lifetime of
 //! the project"), so the handle correctly refers to the restored object.
 //!
-//! Residual: `AEGP` exposes no project ID. Saved projects are verified
-//! by file path on every resolution; untitled projects (empty path)
-//! cannot be distinguished from a different unsaved project, so a
-//! handle held across "close untitled project → open another untitled
-//! project" may rebind if item IDs collide. This is the narrowest
-//! remaining gap; AEGP offers no stronger project identity.
+//! Residual: `AEGP` exposes no project ID and recycles `AEGP_ProjectH`
+//! slots, so untitled projects (empty path) get a heuristic anchor —
+//! the root folder's `AEGP_ItemH` pointer value, captured at acquisition
+//! and compared (never dereferenced) on every resolution. Empirically
+//! (AE 2027) a closed-then-reopened untitled project gets a different
+//! root-folder pointer while item IDs restart and collide, so held
+//! handles now fail cleanly instead of rebinding. The residual is a
+//! malloc-level pointer reuse coincidence; AEGP offers nothing stronger.
 
 use aepic_sys::*;
 
@@ -32,23 +34,39 @@ use crate::error::{AeError, Result};
 use crate::mem::{MemHandle, Utf16Z};
 use crate::model::layer::Layer;
 
+/// Heuristic anchor for unsaved projects. Pointer *values* captured at
+/// acquisition and compared on resolve — never dereferenced, so they
+/// carry no stale-pointer risk. `AEGP_ProjectH` alone is insufficient
+/// (AE recycles the slot across `AEGP_NewProject`); the root folder's
+/// `AEGP_ItemH` is a fresh per-project allocation that stays stable
+/// while the project is open.
+#[derive(Clone, Copy)]
+struct UntitledAnchor {
+    proj_ptr: usize,
+    root_ptr: usize,
+}
+
 /// Identity of an open project: its index plus a snapshot of its file
-/// path (empty for unsaved projects). Plain data — `Send + Sync`.
+/// path (empty for unsaved projects). Untitled projects additionally
+/// carry an [`UntitledAnchor`]. Plain data — `Send + Sync`.
 #[derive(Clone)]
 pub struct Project {
     index: i32,
     path: String,
+    anchor: Option<UntitledAnchor>,
 }
 
 /// How an [`Item`] re-resolves to an `AEGP_ItemH`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ItemKey {
-    /// The project's (virtual) root folder — resolved directly, never
-    /// appears in the project-item enumeration.
+    /// The project's root folder — resolved directly via
+    /// `AEGP_GetProjectRootFolder`.
     RootFolder,
-    /// `AEGP_GetItemID` value; re-resolved by scanning the project's
-    /// flat item stream (which includes folder contents).
-    Id(A_long),
+    /// `AEGP_GetItemID` value plus the `AEGP_ItemH` pointer observed at
+    /// acquisition. The pointer is a compare-only hint: for untitled
+    /// projects it distinguishes a recycled item-ID slot after a
+    /// project switch; it is never dereferenced.
+    Id { id: A_long, ptr: usize },
 }
 
 /// A project item (comp, footage, folder, ...). Identity is the item's
@@ -92,13 +110,45 @@ pub(crate) fn project_path(ae: &Ae, project_h: AEGP_ProjectH) -> Result<String> 
     unsafe { MemHandle::new(ae, path_h) }.read_utf16(ae)
 }
 
+/// Root folder's `AEGP_ItemH` as an opaque pointer value (never
+/// dereferenced — compare-only identity hint for untitled projects).
+fn root_folder_ptr(ae: &Ae, project_h: AEGP_ProjectH) -> Result<usize> {
+    let mut h = std::ptr::null_mut();
+    let f = ae
+        .proj()
+        .AEGP_GetProjectRootFolder
+        .ok_or_else(|| missing("AEGP_GetProjectRootFolder"))?;
+    unsafe { check(ae, "AEGP_GetProjectRootFolder", f(project_h, &mut h))? };
+    if h.is_null() {
+        return Err(AeError::local("project has no root folder"));
+    }
+    Ok(h as usize)
+}
+
 impl Project {
-    pub(crate) fn new(index: i32, path: String) -> Self {
-        Project { index, path }
+    /// Capture a project identity token. `h` is the live
+    /// `AEGP_ProjectH` for `index`; when the project is unsaved an
+    /// [`UntitledAnchor`] is recorded so later resolutions can detect a
+    /// different untitled project taking over the index.
+    pub(crate) fn new(ae: &Ae, index: i32, h: AEGP_ProjectH, path: String) -> Result<Project> {
+        let anchor = if path.is_empty() {
+            Some(UntitledAnchor {
+                proj_ptr: h as usize,
+                root_ptr: root_folder_ptr(ae, h)?,
+            })
+        } else {
+            None
+        };
+        Ok(Project {
+            index,
+            path,
+            anchor,
+        })
     }
 
     /// Re-resolve the project handle, verifying file-path identity when
-    /// the project was saved at acquisition time.
+    /// the project was saved at acquisition time and the untitled
+    /// anchor when it was not.
     pub(crate) fn resolve(&self, ae: &Ae) -> Result<AEGP_ProjectH> {
         let mut h = std::ptr::null_mut();
         let f = ae
@@ -113,6 +163,16 @@ impl Project {
             return Err(AeError::local(
                 "project was replaced by a different project",
             ));
+        }
+        if let Some(anchor) = self.anchor {
+            // `AEGP_ProjectH` is slot-recycled across project switches,
+            // so the pointer alone proves nothing; the root folder's
+            // item pointer is the discriminating signal.
+            if h as usize != anchor.proj_ptr || root_folder_ptr(ae, h)? != anchor.root_ptr {
+                return Err(AeError::local(
+                    "project was replaced by a different project",
+                ));
+            }
         }
         Ok(h)
     }
@@ -130,7 +190,7 @@ impl Project {
         if h.is_null() {
             return Err(AeError::local("no project is open"));
         }
-        Ok(Project::new(0, project_path(ae, h)?))
+        Project::new(ae, 0, h, project_path(ae, h)?)
     }
 
     /// Root folder item of the project (identity token; resolution is a
@@ -199,7 +259,10 @@ impl Item {
         unsafe { check(ae, "AEGP_GetItemID", f(item_h, &mut id))? };
         Ok(Item {
             project: project.clone(),
-            key: ItemKey::Id(id),
+            key: ItemKey::Id {
+                id,
+                ptr: item_h as usize,
+            },
         })
     }
 
@@ -219,9 +282,18 @@ impl Item {
             }
             return Ok(h);
         }
-        let ItemKey::Id(want) = self.key else {
+        let ItemKey::Id {
+            id: want,
+            ptr: want_ptr,
+        } = self.key
+        else {
             unreachable!()
         };
+        // Untitled projects have no path identity; item IDs restart per
+        // project, so a matching ID alone can belong to a different
+        // project. The acquisition-time pointer hint (compare-only)
+        // rejects that rebind.
+        let untitled = self.project.anchor.is_some();
         let mut cur: AEGP_ItemH = std::ptr::null_mut();
         let first = ae
             .item()
@@ -236,6 +308,9 @@ impl Item {
                 .ok_or_else(|| missing("AEGP_GetItemID"))?;
             unsafe { check(ae, "AEGP_GetItemID", get_id(cur, &mut id))? };
             if id == want {
+                if untitled && cur as usize != want_ptr {
+                    return Err(AeError::local("project item no longer exists"));
+                }
                 return Ok(cur);
             }
             let mut next: AEGP_ItemH = std::ptr::null_mut();
@@ -574,7 +649,7 @@ impl Comp {
             if h.is_null() {
                 return Ok(None);
             }
-            let ItemKey::Id(want_item) = this.item.key else {
+            let ItemKey::Id { id: want_item, .. } = this.item.key else {
                 return Ok(None);
             };
             let mut parent_comp = std::ptr::null_mut();

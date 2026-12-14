@@ -130,6 +130,47 @@ pub fn stale_layer_probe(state: &PluginState) -> Result<serde_json::Value> {
     }))
 }
 
+/// #50 proof: holds a `Comp` handle across an untitled-project switch
+/// (`project_probe {action:"switch"}`) and verifies the safe API fails
+/// cleanly instead of rebinding to the new project's colliding item ID.
+/// `phase` is `"hold"` (mint + stash) or `"use"` (resolve the stashed
+/// handle and report the outcome).
+static HELD_COMP: std::sync::Mutex<Option<aepic_core::Comp>> =
+    std::sync::Mutex::new(None);
+
+pub fn untitled_rebind_probe(
+    state: &PluginState,
+    phase: &str,
+) -> Result<serde_json::Value> {
+    let ctx = state.context().clone();
+    match phase {
+        "hold" => {
+            let project = ctx.project()?;
+            let comp = ctx.new_comp(project, "E2E Held Comp", 64, 64, 1.0, 30.0)?;
+            *HELD_COMP
+                .lock()
+                .map_err(|_| aepic_core::AeError::local("held comp slot poisoned"))? =
+                Some(comp);
+            Ok(serde_json::json!({ "held": true }))
+        }
+        "use" => {
+            let comp = HELD_COMP
+                .lock()
+                .map_err(|_| aepic_core::AeError::local("held comp slot poisoned"))?
+                .take()
+                .ok_or_else(|| aepic_core::AeError::local("no held comp"))?;
+            let outcome = comp
+                .num_layers(&ctx)
+                .map(|n| serde_json::json!({ "ok": n }))
+                .unwrap_or_else(|e| serde_json::json!({ "err": e.to_string() }));
+            Ok(serde_json::json!({ "use": outcome }))
+        }
+        other => Err(aepic_core::AeError::local(format!(
+            "unknown phase {other:?}"
+        ))),
+    }
+}
+
 /// Duplicates every selected layer `copies` times. Runs on a background
 /// thread — `AeContext` is `Send`, so AEGP calls serialize through the
 /// dispatcher while the UI stays responsive. `wake` is invoked on
