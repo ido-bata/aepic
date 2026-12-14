@@ -178,7 +178,7 @@ typedef A_long AEGP_KeyframeInterpolationType;
 typedef A_long AEGP_KeyInterpolationMask;
 typedef A_long AEGP_LayerFlags;
 typedef A_long AEGP_ObjectType;
-typedef A_long AEGP_LabelID;
+typedef A_char AEGP_LabelID;
 typedef A_long AEGP_LayerIDVal;
 typedef A_long AEGP_MaskIDVal;
 typedef A_long AEGP_ItemFlags;
@@ -292,6 +292,30 @@ enum
     AEGP_LayerFlag_LAYER_IS_3D = 0x00000800,
     AEGP_LayerFlag_LOOK_AT_CAMERA = 0x00001000,
     AEGP_LayerFlag_LOOK_AT_POI = 0x00002000
+};
+
+enum
+{
+    AEGP_Label_NONE = -1, /* undefined sentinel value */
+    AEGP_Label_NO_LABEL = 0,
+    AEGP_Label_1,
+    AEGP_Label_2,
+    AEGP_Label_3,
+    AEGP_Label_4,
+    AEGP_Label_5,
+    AEGP_Label_6,
+    AEGP_Label_7,
+    AEGP_Label_8,
+    AEGP_Label_9,
+    AEGP_Label_10,
+    AEGP_Label_11,
+    AEGP_Label_12,
+    AEGP_Label_13,
+    AEGP_Label_14,
+    AEGP_Label_15,
+    AEGP_Label_16,
+
+    AEGP_Label_NUMTYPES
 };
 
 enum
@@ -815,8 +839,8 @@ typedef struct AEGP_LayerSuite9
     A_Err (*AEGP_DeleteLayer)(AEGP_LayerH layerH);
     A_Err (*AEGP_DuplicateLayer)(AEGP_LayerH orig_layerH, AEGP_LayerH *duplicate_layerPH);
     A_Err (*AEGP_GetLayerFromLayerID)(AEGP_CompH parent_compH, AEGP_LayerIDVal id, AEGP_LayerH *layerPH);
-    A_Err (*f46)(void);
-    A_Err (*f47)(void);
+    A_Err (*AEGP_GetLayerLabel)(AEGP_LayerH layerH, AEGP_LabelID *labelP);
+    A_Err (*AEGP_SetLayerLabel)(AEGP_LayerH layerH, AEGP_LabelID label);
     A_Err (*f48)(void);
     A_Err (*f49)(void);
     A_Err (*f50)(void);

@@ -13,6 +13,6 @@ pub mod project;
 pub mod property;
 pub(crate) mod time;
 
-pub use layer::Layer;
+pub use layer::{LabelId, Layer};
 pub use project::{Comp, Item, ItemKind, Project};
 pub use property::{Interpolation, Keyframe, Property, StreamValue};

@@ -20,6 +20,57 @@ fn missing(what: &str) -> AeError {
     AeError::local(format!("{what} missing"))
 }
 
+/// An AE label slot (`AEGP_LabelID`): `0` is "no label", `1..=16` are
+/// the label colors AE offers in its label menus.
+///
+/// AE exposes no API for the user-configured label colors or names, so
+/// consumers should present labels by number rather than claiming a
+/// color/name matches the user's AE preferences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LabelId(i8);
+
+impl LabelId {
+    /// "No label" (`AEGP_Label_NO_LABEL`).
+    pub const NO_LABEL: LabelId = LabelId(0);
+    /// Highest valid label slot (`AEGP_Label_16`).
+    pub const MAX: i8 = 16;
+    /// Every settable label: no-label first, then the 16 color slots.
+    pub const ALL: [LabelId; 17] = [
+        LabelId(0),
+        LabelId(1),
+        LabelId(2),
+        LabelId(3),
+        LabelId(4),
+        LabelId(5),
+        LabelId(6),
+        LabelId(7),
+        LabelId(8),
+        LabelId(9),
+        LabelId(10),
+        LabelId(11),
+        LabelId(12),
+        LabelId(13),
+        LabelId(14),
+        LabelId(15),
+        LabelId(16),
+    ];
+
+    /// Validate a raw `AEGP_LabelID` value; `None` for out-of-range
+    /// values such as the `AEGP_Label_NONE` (-1) sentinel.
+    pub const fn new(raw: i8) -> Option<LabelId> {
+        if raw >= 0 && raw <= Self::MAX {
+            Some(LabelId(raw))
+        } else {
+            None
+        }
+    }
+
+    /// The raw `AEGP_LabelID` value.
+    pub const fn raw(self) -> i8 {
+        self.0
+    }
+}
+
 /// A layer in a composition. Index ordering is the SDK's: 0-based with
 /// index 0 = the topmost layer (`AEGP_GetCompLayerByIndex` semantics).
 ///
@@ -169,6 +220,44 @@ impl Layer {
                 .AEGP_SetLayerFlag
                 .ok_or_else(|| missing("AEGP_SetLayerFlag"))?;
             unsafe { check(ae, "AEGP_SetLayerFlag", set(h, flag, on as A_Boolean)) }
+        })
+    }
+
+    /// Current label slot (`AEGP_GetLayerLabel`).
+    pub fn label(&self, ctx: &AeContext) -> Result<LabelId> {
+        let this = self.clone();
+        ctx.call(move |ae| {
+            let h = this.resolve(ae)?;
+            let mut raw: AEGP_LabelID = 0;
+            let f = ae
+                .layer()
+                .AEGP_GetLayerLabel
+                .ok_or_else(|| missing("AEGP_GetLayerLabel"))?;
+            unsafe { check(ae, "AEGP_GetLayerLabel", f(h, &mut raw))? };
+            LabelId::new(raw).ok_or_else(|| {
+                AeError::local(format!("AEGP_GetLayerLabel returned invalid label {raw}"))
+            })
+        })
+    }
+
+    /// Set the label slot (`AEGP_SetLayerLabel`, undoable). Invalid
+    /// slots are rejected before dispatch; a stale layer fails
+    /// resolution inside [`Self::resolve`] before any mutation.
+    pub fn set_label(&self, ctx: &AeContext, label: LabelId) -> Result<()> {
+        if LabelId::new(label.raw()).is_none() {
+            return Err(AeError::local(format!(
+                "invalid label slot {}",
+                label.raw()
+            )));
+        }
+        let this = self.clone();
+        ctx.call(move |ae| {
+            let h = this.resolve(ae)?;
+            let f = ae
+                .layer()
+                .AEGP_SetLayerLabel
+                .ok_or_else(|| missing("AEGP_SetLayerLabel"))?;
+            unsafe { check(ae, "AEGP_SetLayerLabel", f(h, label.raw())) }
         })
     }
 
