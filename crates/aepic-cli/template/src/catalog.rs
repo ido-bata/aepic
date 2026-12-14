@@ -168,9 +168,9 @@ fn media_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
     section(
         ui,
         "Media",
-        "assets/sample.png is include_bytes!-ed into the binary — no \
+        "assets/sample.png.b64 is include_str!-ed into the binary — no \
          CWD, checkout path, or URL involved. Swap the file or the \
-         include! path to change the artwork.",
+         include_str! path to change the artwork.",
     );
     ui.row().gap(8).items_center().children(|ui| {
         ui.select(&mut s.fit, &FIT_OPTIONS).w(120);
