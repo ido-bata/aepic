@@ -115,7 +115,10 @@ pub fn stale_layer_probe(state: &PluginState) -> Result<serde_json::Value> {
     es_remove("if (it.numLayers > 0) { it.layer(1).remove(); }")?;
     let layer_name_err = held.name(&ctx).err().map(|e| e.to_string());
     let layer_index_err = held.index(&ctx).err().map(|e| e.to_string());
-    let comp_after_layer_delete = comp.num_layers(&ctx).map_err(|e| e.to_string());
+    let comp_after_layer_delete = comp
+        .num_layers(&ctx)
+        .map(|n| serde_json::json!(n))
+        .unwrap_or_else(|e| serde_json::json!({ "err": e.to_string() }));
     // Delete the whole comp item out-of-band; the Comp handle must fail too.
     es_remove("it.remove();")?;
     let comp_err = comp.num_layers(&ctx).err().map(|e| e.to_string());
