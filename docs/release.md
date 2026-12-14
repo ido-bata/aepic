@@ -2,11 +2,15 @@
 
 ## 現在の release
 
-- **v0.2.0** — macOS Apple Silicon 優先の PoC + crates.io 公開。統合線は `release-0-2-0`。
-- release PR: `release-0-2-0 -> main`（Draft PR #42）。`main` への merge には explicit user authorization が必要。
-- GitHub Milestone `v0.2.0` が release に含める Issue の portfolio view。freeze SHA は PR #42 body を参照。
+- **v0.3.0** — Starter Experience: `aepic new` が実用 layer-label App と動作する Components catalog を生成。統合線は `release-0-3-0`。正本 spec は [specs/starter-experience.md](specs/starter-experience.md)。
+- release PR: `release-0-3-0 -> main`（Draft PR #59）。`main` への merge と crates.io 公開には explicit user authorization が必要。
+- GitHub Milestone `v0.3.0` が release に含める Issue の portfolio view（#54 親、#55/#56/#57 子、関連 #52）。
 
-## スコープ（PoC 完成条件）
+### 前回 release（v0.2.0、公開済み）
+
+- macOS Apple Silicon 優先の PoC + crates.io 公開。統合線は `release-0-2-0`、release PR #42。crates は crates.io に公開済みで、version pin の生成 `Cargo.toml` が利用者環境でそのまま解決される。
+
+## スコープ（PoC 完了条件、v0.1.0〜v0.2.0）
 
 元設計書 §8 の到達点をそのまま維持する:
 
@@ -44,8 +48,8 @@ issue #35 により、v0.2.0 から framework crates を crates.io に公開す�
 ## リリース手順（release candidate）
 
 1. scope と current SHA を freeze し、候補外 ticket の landing を保留する。
-2. 対象 SHA で `mise run validate:release` と、該当する実機検証（AE 実機 E2E、署名・配置確認）を実行する。未実施項目は成功扱いせず記録する。
-3. release PR（`release-0-2-0 -> main`）を Ready にし、explicit user authorization を得て merge commit で merge する。
+2. 対象 SHA で `mise run validate:release` と、該当する実機検証（AE 実機 E2E、署名・配置確認、v0.3.0 では生成物の実画面証跡）を実行する。未実施項目は成功扱いせず記録する。
+3. release PR（`release-0-3-0 -> main`）を Ready にし、explicit user authorization を得て merge commit で merge する。
 4. publication invariant: version tag / GitHub Release 等「何が存在すれば released か」を project-local contract として定義し、provider から再取得して検証する。merge 成功をもって release 完了としない。
 5. crates.io 公開する release（v0.2.0 以降）では、tag・GitHub Release に加えて以下を実施する。実公開は explicit user authorization まで留保する。
    - 全 crate の `version` を tag の `vX.Y.Z` と一致させる。
@@ -59,7 +63,7 @@ template が crates.io `version` pin を生成する以上、公開前に「publ
 1. `cargo package --workspace` で 5 crate の `.crate` を生成する。
 2. local registry ディレクトリを構成する: 直下に全 `.crate`（transitive deps を含む）を置き、`index/` に remote index と同形式の JSON 行を shard 配置する（`config.json` は local-registry source では不要）。transitive deps の index 行は cargo の sparse index cache（`~/.cargo/registry/index/*/. cache/`）から該当 version の行を抽出して使うと publish 時と同一の metadata になる。aepic-* 5 crate 分は packaged `Cargo.toml` から生成する（`dep:` 構文を含む feature は `features2` へ）。
 3. 検証用 `CARGO_HOME`（例: `/tmp/aepic-proof-cargo`）の `config.toml` に `[source.crates-io] replace-with = "local"` + `[source.local] local-registry = "<dir>"` を書き、隔離環境を作る。
-4. 隔離 `CARGO_HOME` で `cargo install aepic-cli`（local registry 経由で .crate を解決・build）→ `aepic new <dir>` → 生成 project は無修正のまま `cargo build` / `aepic test` が local registry の `aepic-*: 0.2.0` で解決・build できることを確認する。
+4. 隔離 `CARGO_HOME` で `cargo install aepic-cli`（local registry 経由で .crate を解決・build）→ `aepic new <dir>` → 生成 project は無修正のまま `cargo build` / `aepic test` が local registry の `aepic-*: <CLI version>` で解決・build できることを確認する。
 
 ## Planning tooling の deviation
 

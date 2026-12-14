@@ -37,10 +37,10 @@ mise が使えない環境では、同等 version の Rust（`rust-toolchain.tom
 ## GitHub delivery
 
 - Issue / PR / docs は日本語、code・commit は英語。
-- 1 Issue = 1 ticket branch（branch 名は Issue 番号のみ）。base は原則 current release train（現在は `release-0-2-0`）、hard dependency があれば immediate predecessor branch への stacked PR。
+- 1 Issue = 1 ticket branch（branch 名は Issue 番号のみ）。base は原則 current release train（現在は `release-0-3-0`）、hard dependency があれば immediate predecessor branch への stacked PR。
 - 最初の meaningful commit → push → PR 作成を一連の手順とする。active は Draft、readiness 達成で Ready。
 - ticket PR は merge commit のみで landing。landing 後に Issue を明示 close し、依存がなければ branch を削除する。
-- `main` は release PR（現在は `release-0-2-0 -> main`）経由でのみ更新し、release merge には explicit user authorization が必要。
+- `main` は release PR（現在は `release-0-3-0 -> main`）経由でのみ更新し、release merge には explicit user authorization が必要。
 
 規約の正本は [.agents/skills/github-delivery/SKILL.md](../.agents/skills/github-delivery/SKILL.md)。
 

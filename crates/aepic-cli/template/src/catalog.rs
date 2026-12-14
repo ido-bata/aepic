@@ -114,11 +114,11 @@ pub fn render(ui: &mut Ui<'_>, s: &mut CatalogState) {
         .h_fill()
         .gap(14)
         .children(|ui| {
-            // Widgets before media: the interactive demos stay near the
-            // top so they are reachable without scrolling (and so the
-            // e2e click targets are never clipped below the fold).
-            layout_section(ui);
+            // Widgets first: the interactive demos stay near the top so
+            // they are reachable without scrolling (and so the e2e click
+            // targets are never clipped below the fold).
             widgets_section(ui, s);
+            layout_section(ui);
             media_section(ui, s);
         });
 }
@@ -168,9 +168,9 @@ fn media_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
     section(
         ui,
         "Media",
-        "assets/sample.png is include_bytes!-ed into the binary — no \
+        "assets/sample.png.b64 is include_str!-ed into the binary — no \
          CWD, checkout path, or URL involved. Swap the file or the \
-         include! path to change the artwork.",
+         include_str! path to change the artwork.",
     );
     ui.row().gap(8).items_center().children(|ui| {
         ui.select(&mut s.fit, &FIT_OPTIONS).w(120);
@@ -257,6 +257,8 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         let resp = ui.checkbox(&mut s.checked, "Checkbox demo").response();
         #[cfg(feature = "e2e")]
         s.rects.push(("catalog_checkbox".into(), resp.rect()));
+        #[cfg(not(feature = "e2e"))]
+        let _ = resp;
         ui.toggle(&mut s.toggle_on, "Toggle demo");
         ui.switch(&mut s.switch_on, "Switch demo");
         ui.row().gap(12).children(|ui| {
@@ -277,6 +279,8 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
             .response();
         #[cfg(feature = "e2e")]
         s.rects.push(("catalog_text".into(), resp.rect()));
+        #[cfg(not(feature = "e2e"))]
+        let _ = resp;
         ui.row().gap(8).items_center().children(|ui| {
             ui.number_input(&mut s.count, 1.0..=99.0);
             ui.text("1–99").text_sm().muted();

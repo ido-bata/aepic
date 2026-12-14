@@ -5,13 +5,13 @@
 ## プロジェクトの目的と境界
 
 - `aepic` は、After Effects 向け AEGP＋ドッキングパネル型プラグインを bolt-cep 相当の DX で開発するための Rust フレームワーク兼テンプレート基盤（Public OSS、`ido-bata/aepic`）。
-- v0.1.0 は macOS Apple Silicon 優先の PoC。エフェクトプラグイン（PF）は対象外。詳細は [docs/aepic-design-v0.1.md](docs/aepic-design-v0.1.md)（要求の原文保存）と [docs/specs/](docs/specs/)（受入条件の正本）。
+- macOS Apple Silicon 優先の PoC 系譜。エフェクトプラグイン（PF）は対象外。v0.3.0 は Starter Experience（`aepic new` が実用 App＋Components catalog を生成）。詳細は [docs/aepic-design-v0.1.md](docs/aepic-design-v0.1.md)（要求の原文保存）と [docs/specs/](docs/specs/)（受入条件の正本）。
 - Adobe AE SDK のヘッダ・生成済み FFI バインディングはリポジトリ・テンプレート・配布物に**同梱しない**。各利用者のローカル SDK を `aepic doctor` / `AESDK_ROOT` / `~/.config/aepic/config.toml` で解決する。
 
 ## 正本の所在
 
 - released / 統合済み source: `main`
-- 現在の release 統合線: `release-0-1-0`（v0.1.0）
+- 現在の release 統合線: `release-0-3-0`（v0.3.0）
 - durable な作業単位・受入条件・依存関係: GitHub Issues（Issue dependency が canonical）
 - review / 統合 evidence: GitHub Pull Requests
 - 設計判断: [docs/adr/](docs/adr/)、要求: [docs/specs/](docs/specs/)
@@ -33,9 +33,9 @@ worktree を使う場合は作成・削除時に `mise run worktree:setup` / `mi
 
 - 1 top-level Issue = 1 durable ticket branch。branch 名は **Issue 番号のみ**（`<issue-number>`）。
 - 最初の meaningful commit を直ちに remote へ publish し、head SHA 一致を確認してから PR を作る。active なら Draft、readiness 条件を満たせば Ready。
-- independent ticket PR の base は target release branch（現在は `release-0-1-0`）。hard dependency がある場合は immediate predecessor branch を base にする stacked PR。
+- independent ticket PR の base は target release branch（現在は `release-0-3-0`）。hard dependency がある場合は immediate predecessor branch を base にする stacked PR。
 - ticket PR は merge commit のみで landing し、landing 後に Issue を明示 close・安全なら branch 削除する。
-- `main` への統合は `release-0-1-0 -> main` の release PR のみで、**explicit user authorization が必須**。詳細は [github-delivery](.agents/skills/github-delivery/SKILL.md) Skill。
+- `main` への統合は `release-0-3-0 -> main` の release PR のみで、**explicit user authorization が必須**。詳細は [github-delivery](.agents/skills/github-delivery/SKILL.md) Skill。
 - Issue / PR / docs は日本語、source code・commit message は英語。
 
 ## Skill の使い分け（能力 → 担当）
