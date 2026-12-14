@@ -55,7 +55,8 @@ impl AeContext {
                     .ok_or_else(|| AeError::local("AEGP_GetProjectByIndex missing"))?;
                 unsafe { check(ae, "AEGP_GetProjectByIndex", get(i, &mut h))? };
                 if !h.is_null() {
-                    out.push(Project::new(h));
+                    let path = crate::model::project::project_path(ae, h).unwrap_or_default();
+                    out.push(Project::new(i, path));
                 }
             }
             Ok(out)
@@ -82,7 +83,8 @@ impl AeContext {
             if h.is_null() {
                 return Err(AeError::local("no active composition"));
             }
-            Comp::resolve(ae, h)
+            let project = Project::foreground(ae)?;
+            Comp::from_raw(ae, &project, h)
         })
     }
 
@@ -108,7 +110,8 @@ impl AeContext {
     ) -> Result<Comp> {
         let name = name.to_string();
         self.call(move |ae| {
-            let root = project.root_folder(ae)?;
+            let root = project.root_folder();
+            let root_h = root.resolve(ae)?;
             let name16 = crate::mem::Utf16Z::new(&name);
             let duration = crate::model::time::seconds_to_time(duration_secs);
             let rate = crate::model::time::ratio(fps);
@@ -123,7 +126,7 @@ impl AeContext {
                     ae,
                     "AEGP_CreateComp",
                     f(
-                        root.item_h(),
+                        root_h,
                         name16.as_ptr(),
                         width,
                         height,
@@ -137,12 +140,17 @@ impl AeContext {
             if comp_h.is_null() {
                 return Err(AeError::local("AEGP_CreateComp returned null"));
             }
-            Comp::resolve(ae, comp_h)
+            Comp::from_raw(ae, &project, comp_h)
         })
     }
 
-    /// Create a new empty project. AEGP exposes no project-creation API;
-    /// this goes through the scripting engine (`app.newProject`).
+    /// Create a new empty project.
+    ///
+    /// AEGP does expose `AEGP_NewProject` (ProjSuite6), but it takes no
+    /// name and closes the current project without saving; this goes
+    /// through the scripting engine (`app.newProject`) to preserve the
+    /// `name` argument. Like the AEGP call, the current project is
+    /// closed without saving.
     pub fn new_project(&self, name: &str) -> Result<()> {
         let script = format!(
             "app.newProject(\"{}\")",

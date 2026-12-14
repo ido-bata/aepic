@@ -34,33 +34,29 @@ aepic_panel::plugin! {
 | `project_items(project)` | project item 列挙 |
 | `layers(comp)` | comp の全レイヤー |
 | `new_comp(project, name, w, h, duration_secs, fps)` | comp 作成 |
-| `new_project(name)` | project 作成（script bridge 経由。AEGP に API なし） |
+| `new_project(name)` | project 作成（script bridge 経由。`AEGP_NewProject` は名称指定不可のため） |
 | `with_undo_group(name, f)` | 名前付き Undo group。ネスト可。`f` 内の全操作が 1 回の Undo step |
 | `call(f)` | escape hatch: `&Ae`（生 suite）を main thread で受け取る低レベル境界。戻り値は `Send + 'static` |
 
-## 寿命・停止契約（lifetime / shutdown）
+## 寿命・停止契約（identity / shutdown）
 
-**Dispatcher の停止**: plugin の death hook で `Dispatcher::shutdown` が走り、(1) 以後の `AeContext::call` は `AEGP dispatcher shut down` で即失敗、(2) queue に残った job は実行せず全 worker を error で解放、(3) enqueue+wake は shutdown と同一 mutex で順序付けられ、解放済み `Ae` への `AEGP_CauseIdleRoutinesToBeCalled` は起きない。plugin パネルや worker が death 後に `AeContext` clone を保持していても安全に失敗する。
+**handle は identity token であり pointer ではない**: `Project` は project index + file path、`Item`/`Comp` は `AEGP_GetItemID` の安定 ID、`Layer` は comp + `AEGP_GetLayerID`（"never changes during the lifetime of the project"）を保持する。`AEGP_*H` の生 pointer は dispatch 内にしか存在せず、全メソッドが呼出毎に AE メインスレッド上で新鮮な handle を再解決する。これは SDK Guide "Data Types" の「callback をまたぐ handle キャッシュは推奨しない」という指針と一致する。
 
-**ハンドルの invalidation**: `Item`/`Comp`/`Layer` は各々 `HandleState`（有効性ノード）を持ち、親子関係が containment を反映する（Item → Comp → Layer）。safe API 経由の削除は伝播する:
+**削除は全経路で安全**: ID 再解決のため、safe API・AE UI・Undo・ExtendScript のどこで object が削除されても、以後の操作は解決失敗として clean な `AeError`（"no longer exists" 系）を返し、stale pointer が SDK に渡ることはない。Undo で復元された object は同じ ID を持つため、handle は正しく復活する。`Item::delete` / `Layer::delete` も同じ経路で失効する（明示的な invalidation は不要になった）。
 
-- `Item::delete` → その item・派生 `Comp`（`as_comp`/`comp.item()` で取得）・配下 `Layer` が全 clone で無効化
-- `Layer::delete` → その layer と全 clone が無効化（兄弟 layer は無効）
-- 有効性ノードは raw handle pointer で process 内 global registry に intern されるため、同一 AE object を別経路・別 `AeContext` で再解決した handle（例: 2 回の `comp.layer(i)`）にも delete が伝播する。pointer が別 object に再利用された場合は新しい node が割り当てられる
-- 無効化後の操作は SDK に stale handle を渡さず `AEGP handle is no longer valid` を返す
-- shutdown は `PluginState::drop` が field 解放より先に明示実行するため、`death_hook`/`StateGuard`/panic unwind の全経路で `Ae` suite 解放前に dispatcher が止まる
+**project identity**: AEGP に project ID は存在しない。保存済み project は file path を毎回照合し、別 project へのすり替わりを拒否する。**残余リスク**: 未保存 project（path が空）は照合できないため、「未保存 project を閉じて別の未保存 project を開く」間に保持した handle が item ID 衝突で誤再束縛する可能性が残る。AEGP が提供する最強の project identity であり、この狭い条件のみが保証外。
 
-**設計比較と境界（保証しない範囲）**: safe API が無効な SDK pointer を渡さないことを目標に、代替案を検討した:
+**Dispatcher の停止**: plugin の death hook で `Dispatcher::shutdown` が走り、(1) 以後の `AeContext::call` は `AEGP dispatcher shut down` で即失敗、(2) queue に残った job は実行せず全 worker を error で解放、(3) enqueue+wake は shutdown と同一 mutex で順序付けられ、解放済み `Ae` への `AEGP_CauseIdleRoutinesToBeCalled` は起きない。plugin パネルや worker が death 後に `AeContext` clone を保持していても安全に失敗する。shutdown は `PluginState::drop` が field 解放より先に明示実行するため、`death_hook`/`StateGuard`/panic unwind の全経路で `Ae` suite 解放前に dispatcher が止まる。
 
-- *永続 ID による再解決* — 不可。AEGP に ID→handle の逆引き API が存在しない（`AEGP_GetItemID` は取得のみ、`AEGP_RQM_ItemId` は render queue 専用）。Layer には安定 ID がなく index は mutation でずれる。
-- *スコープ付き借用*（dispatch 境界で handle を失効）— plugin が idle callback を跨いで `Project`/`Comp` を保持する通常パターンを拒否するため不採用。
-- *採用案* — containment invalidation 木 + pointer interning。safe API 経由の削除は必ず node を kill し、SDK 呼出前に `ensure_alive` が拒否する。
+**設計比較（SDK 正本で再検証済み）**:
 
-AEGP には無効化通知・validity query が存在しないため、**safe API を通らない mutation**（AE UI での削除・Undo・ExtendScript・project close）はどの設計でも観測不能であり、それらの後に保持した handle の利用は safe contract の外（`call(f)` escape hatch と同じ caller-beware 領域）とする。
+- *ID 再解決（採用）* — `AEGP_GetLayerID`/`AEGP_GetLayerFromLayerID`（LayerSuite9）と `AEGP_GetItemID` + project 全域 flat 列挙（ItemSuite9、folder 内容を含む）で、item/layer/comp の逆引き再解決を実現。project は index + path 照合。pointer を一切 cache しないため SDK 推奨形に一致し、UI/Undo/ES 経由の削除にも安全。
+- *短寿命借用*（dispatch 境界で handle 失効）— idle callback を跨いで `Project`/`Comp` を保持する通常 plugin パターンを拒否するため不採用。ID 保持は「pointer を保持しない」点で同等の安全性を持ちながら DX を維持する。
+- *pointer キャッシュ + invalidation 木（旧案・棄却）* — AEGP に無効化通知がなく、UI/Undo/ES/project close の mutation を観測できないため、通常利用で stale pointer を渡しうる。元設計 §4.2 の危険領域隔離を満たさない。
 
 ## Project / Item（`aepic_core::model::project`）
 
-- `Project`: `item(ctx)`
+- `Project`: `name`（item 列挙は `AeContext::project_items`、root folder は内部用）
 - `Item`: `kind` / `name` / `set_name` / `select` / `is_selected` / `as_comp` / `duration_secs` / `dimensions` / `delete`
 - `ItemKind`: `Comp` / `Folder` / `Footage` / `None` / `Other(i16)`
 
@@ -68,7 +64,7 @@ AEGP には無効化通知・validity query が存在しないため、**safe AP
 
 `name` / `dimensions` / `fps` / `duration_secs` / `num_layers` / `layer(index)` / `active_layer` / `create_null(name)` / `selected_layers` / `set_dimensions` / `set_duration_secs`
 
-`selected_layers` は comp のタイムラインで現在選択されているレイヤーを返す（`AEGP_CollectionSuite2`）。選択の**設定**は AEGP に API がなく、script bridge の `layer.selected` を使う。
+`selected_layers` は comp のタイムラインで現在選択されているレイヤーを返す（`AEGP_CollectionSuite2`）。選択の**設定**は `AEGP_SetSelection`（CompSuite13）が存在するが aepic は未 wrap で、現状は script bridge の `layer.selected` を使う（aepic 未対応であり SDK 制約ではない）。
 
 ## Layer（`aepic_core::model::layer::Layer`）
 
