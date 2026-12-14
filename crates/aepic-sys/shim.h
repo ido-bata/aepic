@@ -752,7 +752,7 @@ typedef struct AEGP_ProjSuite6
     A_Err (*AEGP_GetNumProjects)(A_long *num_projPL);
     A_Err (*AEGP_GetProjectByIndex)(A_long proj_indexL, AEGP_ProjectH *projPH);
     A_Err (*AEGP_GetProjectName)(AEGP_ProjectH projH, A_char *nameZ);
-    A_Err (*f3)(void);
+    A_Err (*AEGP_GetProjectPath)(AEGP_ProjectH projH, AEGP_MemHandle *unicode_pathPH);
     A_Err (*AEGP_GetProjectRootFolder)(AEGP_ProjectH projH, AEGP_ItemH *root_folderPH);
     A_Err (*f5)(void);
     A_Err (*f6)(void);
@@ -806,7 +806,7 @@ typedef struct AEGP_LayerSuite9
     A_Err (*f34)(void);
     A_Err (*f35)(void);
     A_Err (*f36)(void);
-    A_Err (*f37)(void);
+    A_Err (*AEGP_GetLayerID)(AEGP_LayerH layerH, AEGP_LayerIDVal *id_valP);
     A_Err (*f38)(void);
     A_Err (*f39)(void);
     A_Err (*AEGP_SetLayerName)(AEGP_LayerH aegp_layerH, const A_UTF16Char *new_nameZ);
@@ -814,7 +814,7 @@ typedef struct AEGP_LayerSuite9
     A_Err (*f42)(void);
     A_Err (*AEGP_DeleteLayer)(AEGP_LayerH layerH);
     A_Err (*AEGP_DuplicateLayer)(AEGP_LayerH orig_layerH, AEGP_LayerH *duplicate_layerPH);
-    A_Err (*f45)(void);
+    A_Err (*AEGP_GetLayerFromLayerID)(AEGP_CompH parent_compH, AEGP_LayerIDVal id, AEGP_LayerH *layerPH);
     A_Err (*f46)(void);
     A_Err (*f47)(void);
     A_Err (*f48)(void);

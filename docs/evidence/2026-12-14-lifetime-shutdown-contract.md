@@ -1,5 +1,11 @@
 # 寿命・停止契約の検証記録（issue #40）
 
+> **Superseded（issue #48）**: AC2 の handle 設計は SDK 前提の再検証で誤りが
+> 判明し、pointer+invalidation から **identity 保持・呼出毎再解決**へ再設計
+> された。現行契約は `docs/api-reference.md` §寿命・停止契約 と
+> `docs/evidence/2026-12-15-handle-identity.md` を参照。本書の AC1
+> （dispatcher shutdown）と AC3/AC4 は引き続き有効。
+
 対象: dispatcher shutdown 契約と `Item`/`Comp`/`Layer` の handle invalidation。
 実装は PR #41（branch `40`）。ここでは受入条件ごとの検証方法と結果を記録する。
 

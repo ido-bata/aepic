@@ -1,63 +1,84 @@
 //! Layer handles and operations.
 //!
-//! Lifetime contract: see the `lifetime` module — `delete` invalidates
-//! the layer and all its clones; layers derived from a `Comp` die with
-//! that comp's item.
-
-use std::sync::Arc;
+//! Lifetime contract: see the `project` module — a `Layer` stores its
+//! comp plus the layer's stable `AEGP_LayerIDVal` ("never changes during
+//! the lifetime of the project"). Every method re-resolves a fresh
+//! `AEGP_LayerH` on the AE main thread, so a layer deleted anywhere —
+//! safe API, AE UI, undo, ExtendScript — fails resolution with a clean
+//! [`AeError`] instead of dereferencing a stale pointer.
 
 use aepic_sys::*;
 
-use super::lifetime::HandleState;
 use super::time;
+use crate::ae::Ae;
 use crate::context::{check, AeContext};
 use crate::error::{AeError, Result};
 use crate::mem::{MemHandle, Utf16Z};
 use crate::model::project::Comp;
 
-/// A layer in a composition. 1-based index ordering matches AE's timeline
-/// (index 1 is the bottom layer).
+fn missing(what: &str) -> AeError {
+    AeError::local(format!("{what} missing"))
+}
+
+/// A layer in a composition. Index ordering is the SDK's: 0-based with
+/// index 0 = the topmost layer (`AEGP_GetCompLayerByIndex` semantics).
 ///
-/// `Send + Sync`: the handle is an opaque AE-owned token; it is only
-/// dereferenced inside `AeContext::call` on the main thread. The handle
-/// is invalidated when the layer is deleted through the safe API, when
-/// its comp's item is deleted, or when the dispatcher shuts down.
+/// `Send + Sync`: the handle is an identity token (comp + stable layer
+/// ID), not an `AEGP_LayerH` pointer; raw handles exist only inside a
+/// dispatched call on the AE main thread.
 #[derive(Clone)]
 pub struct Layer {
-    pub(crate) h: AEGP_LayerH,
-    pub(crate) state: Arc<HandleState>,
+    pub(crate) comp: Comp,
+    pub(crate) layer_id: AEGP_LayerIDVal,
 }
 
 impl Layer {
-    /// Handle carrying an already-resolved validity node (e.g. from
-    /// [`HandleState::intern`]).
-    pub(crate) fn with_state(h: AEGP_LayerH, state: Arc<HandleState>) -> Self {
-        Layer { h, state }
+    /// Wrap a live `AEGP_LayerH`, capturing its stable layer ID.
+    pub(crate) fn from_raw(ae: &Ae, comp: &Comp, layer_h: AEGP_LayerH) -> Result<Layer> {
+        let mut id: AEGP_LayerIDVal = 0;
+        let f = ae
+            .layer()
+            .AEGP_GetLayerID
+            .ok_or_else(|| missing("AEGP_GetLayerID"))?;
+        unsafe { check(ae, "AEGP_GetLayerID", f(layer_h, &mut id))? };
+        Ok(Layer {
+            comp: comp.clone(),
+            layer_id: id,
+        })
     }
 
-    pub(crate) fn layer_h(&self) -> AEGP_LayerH {
-        self.h
-    }
-
-    /// Fails once this layer (or a tracked ancestor) has been deleted
-    /// through the safe API.
-    pub(crate) fn ensure_alive(&self) -> Result<()> {
-        self.state.ensure_alive()
+    /// Re-resolve the layer handle: comp identity → `AEGP_CompH`, then
+    /// `AEGP_GetLayerFromLayerID`.
+    pub(crate) fn resolve(&self, ae: &Ae) -> Result<AEGP_LayerH> {
+        let comp_h = self.comp.resolve(ae)?;
+        let mut h = std::ptr::null_mut();
+        let f = ae
+            .layer()
+            .AEGP_GetLayerFromLayerID
+            .ok_or_else(|| missing("AEGP_GetLayerFromLayerID"))?;
+        // A nonzero A_Err here means the layer ID is not in the comp
+        // (deleted via any path); surface it as a clean not-found error
+        // rather than a generic suite failure.
+        let err = unsafe { f(comp_h, self.layer_id, &mut h) };
+        if err != 0 || h.is_null() {
+            return Err(AeError::local(format!(
+                "layer no longer exists in its comp (AEGP_GetLayerFromLayerID A_Err {err})"
+            )));
+        }
+        Ok(h)
     }
 
     /// Layer name.
     pub fn name(&self, ctx: &AeContext) -> Result<String> {
         let this = self.clone();
         ctx.call(move |ae| {
-            let h = this.layer_h();
-            let st = &this.state;
-            st.ensure_alive()?;
+            let h = this.resolve(ae)?;
             let mut name_h: AEGP_MemHandle = std::ptr::null_mut();
             let mut source_h: AEGP_MemHandle = std::ptr::null_mut();
             let f = ae
                 .layer()
                 .AEGP_GetLayerName
-                .ok_or_else(|| AeError::local("AEGP_GetLayerName missing"))?;
+                .ok_or_else(|| missing("AEGP_GetLayerName"))?;
             unsafe {
                 check(
                     ae,
@@ -92,73 +113,47 @@ impl Layer {
         let name = name.to_string();
         let this = self.clone();
         ctx.call(move |ae| {
-            let h = this.layer_h();
-            let st = &this.state;
-            st.ensure_alive()?;
+            let h = this.resolve(ae)?;
             let z = Utf16Z::new(&name);
             let f = ae
                 .layer()
                 .AEGP_SetLayerName
-                .ok_or_else(|| AeError::local("AEGP_SetLayerName missing"))?;
+                .ok_or_else(|| missing("AEGP_SetLayerName"))?;
             unsafe { check(ae, "AEGP_SetLayerName", f(h, z.as_ptr())) }
         })
     }
 
-    /// 1-based index within its comp.
+    /// 0-based index within its comp (0 = topmost layer, matching
+    /// `AEGP_GetLayerIndex`).
     pub fn index(&self, ctx: &AeContext) -> Result<i32> {
         let this = self.clone();
         ctx.call(move |ae| {
-            let h = this.layer_h();
-            let st = &this.state;
-            st.ensure_alive()?;
+            let h = this.resolve(ae)?;
             let mut i: i32 = 0;
             let f = ae
                 .layer()
                 .AEGP_GetLayerIndex
-                .ok_or_else(|| AeError::local("AEGP_GetLayerIndex missing"))?;
+                .ok_or_else(|| missing("AEGP_GetLayerIndex"))?;
             unsafe { check(ae, "AEGP_GetLayerIndex", f(h, &mut i))? };
             Ok(i)
         })
     }
 
-    /// The comp containing this layer. When the layer was obtained from a
-    /// `Comp`, the returned comp reuses that comp's validity node.
-    pub fn comp(&self, ctx: &AeContext) -> Result<Comp> {
-        let this = self.clone();
-        let comp_node = self.state.parent().cloned();
-        // The comp's parent node is its item's node; interning the comp
-        // pointer under it returns the same node `Comp` resolutions share.
-        let item_node = comp_node.as_ref().and_then(|c| c.parent().cloned());
-        ctx.call(move |ae| {
-            let h = this.layer_h();
-            let st = &this.state;
-            st.ensure_alive()?;
-            let mut comp_h = std::ptr::null_mut();
-            let f = ae
-                .layer()
-                .AEGP_GetLayerParentComp
-                .ok_or_else(|| AeError::local("AEGP_GetLayerParentComp missing"))?;
-            unsafe { check(ae, "AEGP_GetLayerParentComp", f(h, &mut comp_h))? };
-            if comp_h.is_null() {
-                return Err(AeError::local("layer has no parent comp"));
-            }
-            let node = HandleState::intern(comp_h as usize, item_node.as_ref());
-            Ok(Comp::with_state(comp_h, node))
-        })
+    /// The comp containing this layer (same identity; no dispatch).
+    pub fn comp(&self, _ctx: &AeContext) -> Result<Comp> {
+        Ok(self.comp.clone())
     }
 
     /// Layer flags (`AEGP_LayerFlag_*` bits).
     pub fn flags(&self, ctx: &AeContext) -> Result<i32> {
         let this = self.clone();
         ctx.call(move |ae| {
-            let h = this.layer_h();
-            let st = &this.state;
-            st.ensure_alive()?;
+            let h = this.resolve(ae)?;
             let mut f: AEGP_LayerFlags = 0;
             let get = ae
                 .layer()
                 .AEGP_GetLayerFlags
-                .ok_or_else(|| AeError::local("AEGP_GetLayerFlags missing"))?;
+                .ok_or_else(|| missing("AEGP_GetLayerFlags"))?;
             unsafe { check(ae, "AEGP_GetLayerFlags", get(h, &mut f))? };
             Ok(f)
         })
@@ -168,13 +163,11 @@ impl Layer {
     pub fn set_flag(&self, ctx: &AeContext, flag: i32, on: bool) -> Result<()> {
         let this = self.clone();
         ctx.call(move |ae| {
-            let h = this.layer_h();
-            let st = &this.state;
-            st.ensure_alive()?;
+            let h = this.resolve(ae)?;
             let set = ae
                 .layer()
                 .AEGP_SetLayerFlag
-                .ok_or_else(|| AeError::local("AEGP_SetLayerFlag missing"))?;
+                .ok_or_else(|| missing("AEGP_SetLayerFlag"))?;
             unsafe { check(ae, "AEGP_SetLayerFlag", set(h, flag, on as A_Boolean)) }
         })
     }
@@ -193,14 +186,12 @@ impl Layer {
     pub fn in_point_secs(&self, ctx: &AeContext) -> Result<f64> {
         let this = self.clone();
         ctx.call(move |ae| {
-            let h = this.layer_h();
-            let st = &this.state;
-            st.ensure_alive()?;
+            let h = this.resolve(ae)?;
             let mut t = A_Time { value: 0, scale: 0 };
             let f = ae
                 .layer()
                 .AEGP_GetLayerInPoint
-                .ok_or_else(|| AeError::local("AEGP_GetLayerInPoint missing"))?;
+                .ok_or_else(|| missing("AEGP_GetLayerInPoint"))?;
             unsafe {
                 check(
                     ae,
@@ -216,14 +207,12 @@ impl Layer {
     pub fn duration_secs(&self, ctx: &AeContext) -> Result<f64> {
         let this = self.clone();
         ctx.call(move |ae| {
-            let h = this.layer_h();
-            let st = &this.state;
-            st.ensure_alive()?;
+            let h = this.resolve(ae)?;
             let mut t = A_Time { value: 0, scale: 0 };
             let f = ae
                 .layer()
                 .AEGP_GetLayerDuration
-                .ok_or_else(|| AeError::local("AEGP_GetLayerDuration missing"))?;
+                .ok_or_else(|| missing("AEGP_GetLayerDuration"))?;
             unsafe {
                 check(
                     ae,
@@ -235,48 +224,35 @@ impl Layer {
         })
     }
 
-    /// Delete the layer. The layer and all its clones are invalidated.
+    /// Delete the layer. Afterwards the layer and all its clones fail
+    /// resolution with a clean error.
     pub fn delete(&self, ctx: &AeContext) -> Result<()> {
         let this = self.clone();
         ctx.call(move |ae| {
-            let h = this.layer_h();
-            let st = &this.state;
-            st.ensure_alive()?;
+            let h = this.resolve(ae)?;
             let f = ae
                 .layer()
                 .AEGP_DeleteLayer
-                .ok_or_else(|| AeError::local("AEGP_DeleteLayer missing"))?;
-            unsafe { check(ae, "AEGP_DeleteLayer", f(h))? };
-            st.kill();
-            Ok(())
+                .ok_or_else(|| missing("AEGP_DeleteLayer"))?;
+            unsafe { check(ae, "AEGP_DeleteLayer", f(h)) }
         })
     }
 
-    /// Duplicate the layer (placed directly above the original). The
-    /// duplicate inherits this layer's comp as its tracked container.
+    /// Duplicate the layer (placed directly above the original).
     pub fn duplicate(&self, ctx: &AeContext) -> Result<Layer> {
         let this = self.clone();
-        let parent = self.state.parent().cloned();
         ctx.call(move |ae| {
-            let h = this.layer_h();
-            let st = &this.state;
-            st.ensure_alive()?;
+            let h = this.resolve(ae)?;
             let mut dup_h = std::ptr::null_mut();
             let f = ae
                 .layer()
                 .AEGP_DuplicateLayer
-                .ok_or_else(|| AeError::local("AEGP_DuplicateLayer missing"))?;
+                .ok_or_else(|| missing("AEGP_DuplicateLayer"))?;
             unsafe { check(ae, "AEGP_DuplicateLayer", f(h, &mut dup_h))? };
             if dup_h.is_null() {
                 return Err(AeError::local("AEGP_DuplicateLayer returned null"));
             }
-            let node = HandleState::intern(dup_h as usize, parent.as_ref());
-            Ok(Layer::with_state(dup_h, node))
+            Layer::from_raw(ae, &this.comp, dup_h)
         })
     }
 }
-
-// SAFETY: see struct docs — tokens are only used on the main thread
-// through the dispatcher.
-unsafe impl Send for Layer {}
-unsafe impl Sync for Layer {}

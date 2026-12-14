@@ -230,6 +230,17 @@ export function layerOpacityKeyframes(name: string): number {
   return -1;
 }
 
+/** `;`-joined names of the selected layers in the active comp. */
+export function selectedLayerNames(): string {
+  var item = app.project ? app.project.activeItem : null;
+  if (!item || !(item instanceof CompItem)) return "";
+  var found = [];
+  for (var i = 1; i <= item.layers.length; i++) {
+    if (item.layers[i].selected) found.push(String(item.layers[i].name));
+  }
+  return found.join(";");
+}
+
 /** Deselects every layer in the active comp; returns layers touched. */
 export function deselectAllLayers(): number {
   var item = app.project ? app.project.activeItem : null;

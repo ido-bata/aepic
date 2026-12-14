@@ -170,6 +170,20 @@ mod harness {
                     .map(|n| json!({ "selected": n }))
             })
         });
+        boundary::register_invoker("select_layers_native", |args| {
+            let names: Vec<String> = args
+                .get("names")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            with_state(|s| actions::select_layers_native(s, &names).map(|n| json!({ "selected": n })))
+        });
+        boundary::register_invoker("selected_layer_names", |_| {
+            with_script_ctx(|ctx| {
+                crate::generated::scripts::selected_layer_names(ctx)
+                    .map(|names| json!({ "names": names }))
+            })
+        });
         boundary::register_invoker("rename_selected", |args| {
             let prefix = args.get("prefix").and_then(Value::as_str).unwrap_or("pre-");
             with_state(|s| {
@@ -260,6 +274,9 @@ mod harness {
                     Ok(json!({ "state": "error", "message": "worker disconnected" }))
                 }
             }
+        });
+        boundary::register_invoker("stale_layer_probe", |_| {
+            with_state(actions::stale_layer_probe)
         });
         boundary::register_invoker("deselect_all", |_| {
             with_script_ctx(|ctx| {

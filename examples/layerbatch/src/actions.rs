@@ -70,6 +70,66 @@ pub fn add_opacity_ramp(
     })
 }
 
+/// Selects layers in the active comp by name through the native AEGP
+/// path (`AEGP_SetSelection` + CollectionSuite2), returning how many
+/// matched. This is the route-B counterpart of the ExtendScript
+/// `select_layers_by_name` bridge.
+pub fn select_layers_native(state: &PluginState, names: &[String]) -> Result<usize> {
+    let ctx = state.context().clone();
+    let wanted: std::collections::HashSet<String> = names.iter().cloned().collect();
+    ctx.with_undo_group("LayerBatch: select layers", move |ctx| {
+        let comp = ctx.active_comp()?;
+        let layers = ctx.layers(comp.clone())?;
+        let mut matched = Vec::new();
+        for layer in layers {
+            if wanted.contains(&layer.name(ctx)?) {
+                matched.push(layer);
+            }
+        }
+        comp.set_selected_layers(ctx, &matched)?;
+        Ok(matched.len())
+    })
+}
+
+/// §4.2 proof for the identity-anchored handle model: holds `Layer`
+/// and `Comp` handles across out-of-band ExtendScript deletes and
+/// verifies every subsequent safe-API call fails with a clean error —
+/// identity re-resolution finds nothing, so no stale AEGP pointer is
+/// ever dereferenced.
+pub fn stale_layer_probe(state: &PluginState) -> Result<serde_json::Value> {
+    let ctx = state.context().clone();
+    let project = ctx.project()?;
+    let comp = ctx.new_comp(project.clone(), "E2E Stale Probe", 64, 64, 1.0, 30.0)?;
+    comp.create_null(&ctx, "probe")?;
+    // Independent handle to the same layer, minted before the delete.
+    // Index 0 is the topmost (only) layer in SDK ordering.
+    let held = comp.layer(&ctx, 0)?;
+    let es_remove = |body: &str| {
+        let script = format!(
+            "var p = app.project; for (var i = 1; i <= p.numItems; i++) {{ var it = p.item(i); if (it instanceof CompItem && it.name == 'E2E Stale Probe') {{ {body} }} }}"
+        );
+        aepic_core::script::execute_script(state.ae(), &script)
+            .map_err(|e| aepic_core::AeError::local(format!("es script: {e}")))
+    };
+    // ES `layer(1)` is top-first; with a single layer it is the null.
+    es_remove("if (it.numLayers > 0) { it.layer(1).remove(); }")?;
+    let layer_name_err = held.name(&ctx).err().map(|e| e.to_string());
+    let layer_index_err = held.index(&ctx).err().map(|e| e.to_string());
+    let comp_after_layer_delete = comp
+        .num_layers(&ctx)
+        .map(|n| serde_json::json!(n))
+        .unwrap_or_else(|e| serde_json::json!({ "err": e.to_string() }));
+    // Delete the whole comp item out-of-band; the Comp handle must fail too.
+    es_remove("it.remove();")?;
+    let comp_err = comp.num_layers(&ctx).err().map(|e| e.to_string());
+    Ok(serde_json::json!({
+        "layer_name_err": layer_name_err,
+        "layer_index_err": layer_index_err,
+        "comp_layers_after_layer_delete": comp_after_layer_delete,
+        "comp_err_after_item_delete": comp_err,
+    }))
+}
+
 /// Duplicates every selected layer `copies` times. Runs on a background
 /// thread — `AeContext` is `Send`, so AEGP calls serialize through the
 /// dispatcher while the UI stays responsive. `wake` is invoked on

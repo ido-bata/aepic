@@ -242,6 +242,17 @@ pub fn layer_opacity_keyframes(ctx: &ScriptContext,
     serde_json::from_value(value).map_err(|e| err(format!("decode `layerOpacityKeyframes` result: {e}")))
 }
 
+/// `selectedLayerNames` — generated from scripts entry.
+pub fn selected_layer_names(ctx: &ScriptContext) -> std::result::Result<String, ScriptError> {
+    let args = serde_json::Value::Array(vec![]);
+    let script = call_script("selectedLayerNames", &args);
+    let out = aepic_core::script::execute_script(ctx.ae(), &script)?;
+    let text = out.ok_or_else(|| err("`selectedLayerNames` returned no result".into()))?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| err(format!("decode `selectedLayerNames` result JSON: {e}")))?;
+    serde_json::from_value(value).map_err(|e| err(format!("decode `selectedLayerNames` result: {e}")))
+}
+
 /// `deselectAllLayers` — generated from scripts entry.
 pub fn deselect_all_layers(ctx: &ScriptContext) -> std::result::Result<f64, ScriptError> {
     let args = serde_json::Value::Array(vec![]);

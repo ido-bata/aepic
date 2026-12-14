@@ -160,13 +160,15 @@ pub struct Keyframe {
     pub interpolation: Interpolation,
 }
 
-/// Open `which` stream on `layer`, run `f` with the raw ref, dispose.
+/// Open `which` stream on `layer`'s resolved handle, run `f` with the
+/// raw ref, dispose.
 fn with_stream<R>(
     ae: &Ae,
     layer: &Layer,
     which: AEGP_LayerStream,
     f: impl FnOnce(&Ae, AEGP_StreamRefH) -> Result<R>,
 ) -> Result<R> {
+    let layer_h = layer.resolve(ae)?;
     let mut stream_h: AEGP_StreamRefH = std::ptr::null_mut();
     let get = ae
         .stream()
@@ -176,7 +178,7 @@ fn with_stream<R>(
         check(
             ae,
             "AEGP_GetNewLayerStream",
-            get(ae.plugin_id(), layer.layer_h(), which, &mut stream_h),
+            get(ae.plugin_id(), layer_h, which, &mut stream_h),
         )?
     };
     if stream_h.is_null() {
@@ -205,7 +207,7 @@ impl Layer {
     ) -> Result<StreamValue> {
         let this = self.clone();
         ctx.call(move |ae| {
-            this.ensure_alive()?;
+            let layer_h = this.resolve(ae)?;
             let t = time::seconds_to_time(time_secs);
             let mut val: AEGP_StreamVal2 = unsafe { std::mem::zeroed() };
             let mut ty: AEGP_StreamType = 0;
@@ -218,7 +220,7 @@ impl Layer {
                     ae,
                     "AEGP_GetLayerStreamValue",
                     f(
-                        this.layer_h(),
+                        layer_h,
                         property.stream(),
                         AEGP_LTimeMode_CompTime as AEGP_LTimeMode,
                         &t,
@@ -249,7 +251,6 @@ impl Layer {
     ) -> Result<()> {
         let this = self.clone();
         ctx.call(move |ae| {
-            this.ensure_alive()?;
             let t = time::seconds_to_time(time_secs);
             with_stream(ae, &this, property.stream(), |ae, stream_h| {
                 let mut ty: AEGP_StreamType = 0;
@@ -323,7 +324,6 @@ impl Layer {
     ) -> Result<()> {
         let this = self.clone();
         ctx.call(move |ae| {
-            this.ensure_alive()?;
             with_stream(ae, &this, property.stream(), |ae, stream_h| {
                 let kfs = this.property_keyframes_inner(ae, stream_h)?;
                 let Some(kf) = kfs.iter().find(|k| (k.time_secs - time_secs).abs() < 1e-6) else {
@@ -348,7 +348,6 @@ impl Layer {
     ) -> Result<()> {
         let this = self.clone();
         ctx.call(move |ae| {
-            this.ensure_alive()?;
             with_stream(ae, &this, property.stream(), |ae, stream_h| {
                 let kfs = this.property_keyframes_inner(ae, stream_h)?;
                 let Some(kf) = kfs.iter().min_by(|a, b| {
@@ -426,7 +425,6 @@ impl Layer {
     pub fn property_keyframes(&self, ctx: &AeContext, property: Property) -> Result<Vec<Keyframe>> {
         let this = self.clone();
         ctx.call(move |ae| {
-            this.ensure_alive()?;
             with_stream(ae, &this, property.stream(), |ae, stream_h| {
                 this.property_keyframes_inner(ae, stream_h)
             })

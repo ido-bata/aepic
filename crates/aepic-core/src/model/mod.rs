@@ -1,14 +1,14 @@
 //! Typed domain model for the safe AEGP API.
 //!
-//! Handles ([`Item`], [`Project`], [`Comp`], [`Layer`]) wrap raw AEGP
-//! pointers behind `Send + Sync` tokens; every operation takes an
-//! [`AeContext`](crate::AeContext) and is marshalled onto the AE main
-//! thread. Each handle carries a `HandleState` validity node (see the
-//! `lifetime` module) so framework-observable deletions invalidate the
-//! handle and its descendants. [`time`] holds the `A_Time`/`A_Ratio` helpers.
+//! Handles ([`Item`], [`Project`], [`Comp`], [`Layer`]) are identity
+//! tokens — stable AEGP IDs plus project identity, never cached raw
+//! pointers. Every operation takes an [`AeContext`](crate::AeContext)
+//! and re-resolves fresh `AEGP_*H` handles on the AE main thread, so
+//! objects deleted by any path (safe API, AE UI, undo, ExtendScript)
+//! fail with a clean error rather than a stale-pointer dereference.
+//! [`time`] holds the `A_Time`/`A_Ratio` helpers.
 
 pub mod layer;
-pub(crate) mod lifetime;
 pub mod project;
 pub mod property;
 pub(crate) mod time;

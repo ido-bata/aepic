@@ -305,6 +305,52 @@ if (nameList.includes('Alpha') && nameList.includes('Gamma')) {
   }
 }
 
+// --- native selection: AEGP_SetSelection path ------------------------------
+// `select_layers_native` drives Comp::set_selected_layers (route B);
+// `selected_layer_names` observes the result through the ES DOM.
+
+{
+  await invoke('deselect_all');
+  const r = await invoke('select_layers_native', { names: ['ui-pre-Alpha', 'Gamma'] });
+  const sel = await invoke('selected_layer_names');
+  const got = typeof sel?.names === 'string' ? sel.names.split(';').filter(Boolean).sort() : [];
+  const want = ['Gamma', 'ui-pre-Alpha'];
+  if (r?.selected === 2 && JSON.stringify(got) === JSON.stringify(want)) {
+    console.log(`PASS  native AEGP selection -> selected=${r.selected}, DOM=${JSON.stringify(got)}`);
+  } else {
+    console.log(`FAIL  native selection: selected=${JSON.stringify(r)} names=${JSON.stringify(got)}`);
+    failures++;
+  }
+  // Empty selection clears the timeline selection.
+  const r2 = await invoke('select_layers_native', { names: [] });
+  const sel2 = await invoke('selected_layer_names');
+  if (r2?.selected === 0 && sel2?.names === '') {
+    console.log('PASS  native selection clear -> 0 selected');
+  } else {
+    console.log(`FAIL  native selection clear: ${JSON.stringify(r2)} names=${JSON.stringify(sel2)}`);
+    failures++;
+  }
+}
+
+// --- stale handles: out-of-band ES deletes must fail cleanly --------------
+// Holds Layer/Comp handles across ExtendScript deletes (invisible to AEGP)
+// and asserts every subsequent safe-API call returns a clean error instead
+// of dereferencing a stale pointer (design doc §4.2 proof).
+
+{
+  const r = await invoke('stale_layer_probe');
+  const layerErr = typeof r?.layer_name_err === 'string' && r.layer_name_err.includes('no longer');
+  const indexErr = typeof r?.layer_index_err === 'string' && r.layer_index_err.includes('no longer');
+  const compOk = r?.comp_layers_after_layer_delete === 0;
+  const compErr = typeof r?.comp_err_after_item_delete === 'string'
+    && r.comp_err_after_item_delete.includes('no longer');
+  if (layerErr && indexErr && compOk && compErr) {
+    console.log('PASS  stale handles -> clean errors, comp survives layer delete');
+  } else {
+    console.log(`FAIL  stale_layer_probe: ${JSON.stringify(r)}`); failures++;
+  }
+}
+
 // --- cleanup ----------------------------------------------------------------
 
 await cmd('invoke session_end', FIRST_TIMEOUT_MS);
