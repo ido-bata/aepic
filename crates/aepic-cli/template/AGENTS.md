@@ -9,7 +9,9 @@ optional typed ExtendScript helpers.
 | Path | Editable? | Purpose |
 | --- | --- | --- |
 | `aepic.toml` | yes | plugin identity, panel, scripts entry, dev paths |
-| `src/ui.rs` | yes | CPUI UI — the three integration routes live here |
+| `src/ui.rs` | yes | CPUI UI — view switch, label tool, routes (route A/B/C) |
+| `src/catalog.rs` | yes | Components catalog sample (grid/media/widgets); safe to delete |
+| `assets/` | yes | bundled artwork loaded via `include_bytes!`; see its README |
 | `src/actions.rs` | yes | AEGP operations (route B: direct AE API) |
 | `src/logic.rs` | yes | pure helpers; unit tests at the bottom |
 | `scripts/ae.ts` (+ `scripts/*.ts`) | yes | typed ExtendScript exports (route C: TS bridge) |
@@ -84,7 +86,8 @@ append to `<trigger>.result` as `ok <payload>` / `err <message>`:
 - `invoke <name> [json]` — named invokers registered in `ui.rs`
   (`ping`, `session_begin`, `session_end`, `ae_counts`,
   `comp_layer_count`, `comp_layer_names`, `comp_info`,
-  `layers_by_name`, `new_project`, `new_comp`, `create_null`)
+  `layers_by_name`, `layer_labels`, `new_project`, `new_comp`,
+  `create_null`, `apply_label`, `select_layers`)
 
 `click`/`key` inject at the PanelBackend/CPUI dispatch level — they
 exercise CPUI hit-testing, actions, AEGP calls and responder-chain

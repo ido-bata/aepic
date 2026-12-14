@@ -145,6 +145,22 @@ export function compInfo(): {
 }
 
 /**
+ * `name=label;...` for every layer of the active comp (top to bottom),
+ * or "" when no comp is active. Independent ExtendScript-DOM readback of
+ * the label slots the panel writes through AEGP — used by e2e to verify
+ * `AEGP_SetLayerLabel` results on a different API surface.
+ */
+export function layerLabels(): string {
+  var item = app.project ? app.project.activeItem : null;
+  if (!item || !(item instanceof CompItem)) return "";
+  var parts = [];
+  for (var i = 1; i <= item.layers.length; i++) {
+    parts.push(String(item.layers[i].name) + "=" + String(item.layers[i].label));
+  }
+  return parts.join(";");
+}
+
+/**
  * `;`-joined names of layers in the active comp whose name appears in
  * `names`. Exercises the array-parameter path.
  */

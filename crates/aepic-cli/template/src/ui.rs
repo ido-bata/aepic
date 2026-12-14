@@ -1,22 +1,69 @@
 //! CPUI panel UI — the editable surface of this plugin.
 //!
-//! Three integration routes live here:
+//! The panel is a small layer-label tool plus the three integration
+//! routes every aepic project starts with:
 //! - Route A (CPUI state): the text input and status line below.
-//! - Route B (AEGP direct): `actions::create_null_layer`.
+//! - Route B (AEGP direct): `actions::create_null_layer` /
+//!   `actions::apply_label_to_selection`.
 //! - Route C (TS bridge): `generated::scripts` functions.
 //!
-//! Under the `e2e` feature the same state is published to the test
-//! boundary (`aepic_core::harness`) so `aepic test --e2e` can assert on
-//! it without any UI automation.
+//! AE selection state is polled on a timer (`POLL_INTERVAL`) because
+//! CPUI only renders on demand; frames with no visual change produce no
+//! pixels, so the poll is cheap. Under the `e2e` feature the same state
+//! is published to the test boundary (`aepic_core::harness`) so
+//! `aepic test --e2e` can assert on it without any UI automation.
+
+use std::time::{Duration, Instant};
 
 use aepic_core::plugin::PluginState;
+use aepic_core::LabelId;
 use aepic_sys::AEGP_GlobalRefcon;
-use cpui::{App, Ui};
+use cpui::{App, Color, Font, Rect, Ui};
 
 use crate::actions;
+use crate::catalog::{self, CatalogState};
 use crate::generated::config::PANEL_TITLE;
 use crate::generated::scripts;
 use crate::logic;
+
+/// How often the panel re-reads AE selection state. Fast enough that
+/// timeline clicks feel live, slow enough that idle polling is cheap.
+const POLL_INTERVAL: Duration = Duration::from_millis(400);
+
+/// Top-level panel screens: the label tool (the app) and the components
+/// catalog (the widget gallery).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Labels,
+    Components,
+}
+
+impl View {
+    fn name(self) -> &'static str {
+        match self {
+            View::Labels => "labels",
+            View::Components => "components",
+        }
+    }
+}
+
+/// One selected layer as shown in the panel.
+struct LayerRow {
+    name: String,
+    label: Option<LabelId>,
+    locked: bool,
+}
+
+/// What the panel currently knows about AE. Refreshed by [`PanelApp::refresh`].
+#[derive(Default)]
+struct AeSnapshot {
+    /// Active comp name; `None` when no comp is active.
+    comp_name: Option<String>,
+    /// Selected layers of the active comp (empty when none/unavailable).
+    layers: Vec<LayerRow>,
+    /// Selection-level error (e.g. collection failure), shown muted.
+    error: Option<String>,
+}
 
 /// The panel's CPUI application state.
 pub struct PanelApp {
@@ -24,8 +71,22 @@ pub struct PanelApp {
     refcon: AEGP_GlobalRefcon,
     /// Text input contents, used as the created layer's name.
     layer_name: String,
-    /// Last action outcome, shown under the button.
+    /// Last action outcome, shown under the controls.
     status: String,
+    /// Last AE snapshot; see [`AeSnapshot`].
+    ae: AeSnapshot,
+    /// Active screen; see [`View`].
+    view: View,
+    /// Catalog widget state; see [`catalog`].
+    catalog: CatalogState,
+    /// Throttle for [`PanelApp::refresh`].
+    last_poll: Instant,
+    /// Named widget rects from the last rendered frame, for the e2e
+    /// boundary (`e2e` feature only). Keys match the `rects` map the
+    /// `state` protocol command returns (`label_7`, `nav_components`,
+    /// `name_input`, ...).
+    #[cfg(feature = "e2e")]
+    widget_rects: Vec<(String, Rect)>,
 }
 
 impl PanelApp {
@@ -36,6 +97,12 @@ impl PanelApp {
             refcon,
             layer_name: String::new(),
             status: String::new(),
+            ae: AeSnapshot::default(),
+            view: View::Labels,
+            catalog: CatalogState::default(),
+            last_poll: Instant::now() - POLL_INTERVAL,
+            #[cfg(feature = "e2e")]
+            widget_rects: Vec::new(),
         }
     }
 
@@ -44,37 +111,257 @@ impl PanelApp {
         // lifetime; `ui()` runs on the AE main thread.
         unsafe { PluginState::from_global_refcon(self.refcon) }
     }
+
+    /// Re-read comp/selection state from AE. Every call is a synchronous
+    /// main-thread AEGP dispatch, so it is throttled by the caller.
+    fn refresh(&mut self) {
+        let ctx = self.state().context().clone();
+        let comp = match ctx.active_comp() {
+            Ok(comp) => comp,
+            Err(_) => {
+                self.ae = AeSnapshot::default();
+                return;
+            }
+        };
+        let comp_name = comp.name(&ctx).ok();
+        let mut snapshot = AeSnapshot {
+            comp_name,
+            layers: Vec::new(),
+            error: None,
+        };
+        match comp.selected_layers(&ctx) {
+            Ok(selected) => {
+                for layer in selected {
+                    snapshot.layers.push(LayerRow {
+                        name: layer.name(&ctx).unwrap_or_else(|_| "?".to_string()),
+                        label: layer.label(&ctx).ok(),
+                        locked: layer.locked(&ctx).unwrap_or(false),
+                    });
+                }
+            }
+            Err(e) => snapshot.error = Some(format!("selection: {e}")),
+        }
+        self.ae = snapshot;
+    }
+
+    /// Poll AE state at most once per [`POLL_INTERVAL`].
+    fn maybe_refresh(&mut self) {
+        if self.last_poll.elapsed() >= POLL_INTERVAL {
+            self.last_poll = Instant::now();
+            self.refresh();
+        }
+    }
+
+    /// Apply `label` to the current selection and report the outcome.
+    fn apply_label(&mut self, label: LabelId) {
+        self.status = match actions::apply_label_to_selection(self.state(), label) {
+            Ok(report) => {
+                let mut msg = format!("Label {} applied to {} layer(s)", logic::label_name(label), report.applied);
+                if report.skipped_locked > 0 {
+                    msg.push_str(&format!(", {} locked skipped", report.skipped_locked));
+                }
+                msg
+            }
+            Err(e) => format!("Failed: {e}"),
+        };
+        self.refresh();
+    }
+
+    /// Layer-label section: comp/selection summary, per-layer rows and
+    /// the label chip picker.
+    fn render_labels(&mut self, ui: &mut Ui<'_>) {
+        ui.heading("Layer Labels");
+        ui.column().gap(2).children(|ui| {
+            match &self.ae.comp_name {
+                Some(name) => {
+                    ui.text(format!("Comp: {name}"));
+                }
+                None => {
+                    ui.text("No active composition").muted();
+                }
+            }
+            let count = self.ae.layers.len();
+            let summary = if count == 1 {
+                "1 layer selected".to_string()
+            } else {
+                format!("{count} layers selected")
+            };
+            ui.text(summary).text_sm().muted();
+            if let Some(err) = &self.ae.error {
+                ui.text(err).text_sm().muted();
+            }
+        });
+
+        // Per-layer rows: name, current label, lock marker.
+        let labels: Vec<Option<LabelId>> = self.ae.layers.iter().map(|l| l.label).collect();
+        let uniform = match logic::summarize_labels(&labels) {
+            logic::LabelSummary::Uniform(id) => Some(id),
+            _ => None,
+        };
+        if !self.ae.layers.is_empty() {
+            ui.scroll()
+                .max_h(140.0)
+                .gap(1)
+                .children(|ui| {
+                    for row in &self.ae.layers {
+                        ui.row().gap(6).children(|ui| {
+                            let name = row.name.clone();
+                            ui.text(name).text_sm().w_fill();
+                            let label_text = row
+                                .label
+                                .map(logic::label_name)
+                                .unwrap_or_else(|| "?".to_string());
+                            ui.text(label_text).text_sm().muted();
+                            if row.locked {
+                                ui.text("locked").text_sm().muted();
+                            }
+                        });
+                    }
+                });
+        }
+
+        // Label chips: click applies to the whole selection in one
+        // undoable step. The chip matching the uniform current label is
+        // highlighted; mixed selections highlight nothing.
+        ui.text("Apply label:").text_sm().muted();
+        ui.row().flex_wrap().gap(4).children(|ui| {
+            for id in LabelId::ALL {
+                let active = uniform == Some(id);
+                let response = label_chip(ui, id, active);
+                #[cfg(feature = "e2e")]
+                self.widget_rects
+                    .push((format!("label_{}", id.raw()), response.rect()));
+                if response.clicked() && !self.ae.layers.is_empty() {
+                    self.apply_label(id);
+                }
+            }
+        });
+        ui.text("Colors are aepic reference swatches; AE's own label colors are user preferences.")
+            .text_sm()
+            .muted();
+    }
+
+    /// Top-level screen switcher. The segmented control is itself a
+    /// catalog widget, so the chrome doubles as a live example.
+    fn render_nav(&mut self, ui: &mut Ui<'_>) {
+        ui.segmented(&mut self.view).w_fill().children(|group| {
+            let labels = group.item(View::Labels, "Labels").response();
+            let components = group.item(View::Components, "Components").response();
+            #[cfg(feature = "e2e")]
+            {
+                self.widget_rects
+                    .push(("nav_labels".to_string(), labels.rect()));
+                self.widget_rects
+                    .push(("nav_components".to_string(), components.rect()));
+            }
+            #[cfg(not(feature = "e2e"))]
+            let _ = (labels, components);
+        });
+    }
+
+    /// Developer routes section: the A/B/C integration examples every
+    /// generated project starts with.
+    fn render_routes(&mut self, ui: &mut Ui<'_>) {
+        ui.separator();
+        ui.heading("Routes");
+        ui.column().gap(4).children(|ui| {
+            let name_input = ui
+                .text_input(&mut self.layer_name)
+                .placeholder("Null layer name")
+                .response();
+            let create_button = ui.button("Create Null Layer").primary().response();
+            if create_button.clicked() {
+                self.status = actions::create_null_layer(self.state(), &self.layer_name)
+                    .map(|_| format!("Created '{}'", logic::layer_name_or_default(&self.layer_name)))
+                    .unwrap_or_else(|e| format!("Failed: {e}"));
+                self.refresh();
+            }
+            let script_button = ui.button("TS: AE version").response();
+            if script_button.clicked() {
+                self.status = scripts_status(self.state());
+            }
+            if !self.status.is_empty() {
+                ui.text(&self.status).text_sm();
+            }
+            #[cfg(feature = "e2e")]
+            {
+                self.widget_rects.push((
+                    "name_input".to_string(),
+                    name_input.rect(),
+                ));
+                self.widget_rects.push((
+                    "create_button".to_string(),
+                    create_button.rect(),
+                ));
+                self.widget_rects.push((
+                    "script_button".to_string(),
+                    script_button.rect(),
+                ));
+            }
+            #[cfg(not(feature = "e2e"))]
+            let _ = (name_input, create_button, script_button);
+        });
+    }
+}
+
+/// One clickable label chip: a colored rounded square with the slot
+/// number (or "None"). Returns the response so the caller can read the
+/// rect (e2e) and the click.
+fn label_chip(ui: &mut Ui<'_>, id: LabelId, active: bool) -> cpui::Response {
+    let fill = Color::hex(logic::label_color(id));
+    let ink = Color::hex(logic::label_text_color(id));
+    let caption = logic::label_name(id);
+    let size = 30.0f32;
+    ui.canvas(size, size).paint(move |p| {
+        let (w, h) = p.size();
+        let hovered = p.response().hovered() || active;
+        let rect = Rect::new(0.0, 0.0, w, h);
+        if hovered {
+            // Border ring: an outer rounded rect in the theme border
+            // color with the fill inset on top.
+            p.rounded(rect, 6.0, p.theme().border_strong);
+            p.rounded(
+                Rect::new(2.0, 2.0, w - 4.0, h - 4.0),
+                4.0,
+                fill,
+            );
+        } else {
+            p.rounded(rect, 6.0, fill);
+        }
+        let font = Font::ui(11.0);
+        let tw = p.measure(font, &caption);
+        p.text(font, ((w - tw) / 2.0, (h - 11.0) / 2.0), caption, ink);
+    })
 }
 
 impl App for PanelApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        ui.text(PANEL_TITLE);
-        let name_input = ui
-            .text_input(&mut self.layer_name)
-            .placeholder("Null layer name")
-            .response();
-        let create_button = ui.button("Create Null Layer").primary().response();
-        if create_button.clicked() {
-            self.status = actions::create_null_layer(self.state(), &self.layer_name)
-                .map(|_| format!("Created '{}'", logic::layer_name_or_default(&self.layer_name)))
-                .unwrap_or_else(|e| format!("Failed: {e}"));
+        self.maybe_refresh();
+        // Keep polling while the panel is open so AE-side selection
+        // changes show up without user input in the panel.
+        ui.request_repaint_after(POLL_INTERVAL);
+
+        #[cfg(feature = "e2e")]
+        self.widget_rects.clear();
+
+        ui.title(PANEL_TITLE);
+        self.render_nav(ui);
+        match self.view {
+            View::Labels => {
+                self.render_labels(ui);
+                self.render_routes(ui);
+            }
+            View::Components => catalog::render(ui, &mut self.catalog),
         }
-        let script_button = ui.button("TS: AE version").response();
-        if script_button.clicked() {
-            self.status = scripts_status(self.state());
-        }
-        if !self.status.is_empty() {
-            ui.text(&self.status);
-        }
-        #[cfg(not(feature = "e2e"))]
-        let _ = name_input;
+
         #[cfg(feature = "e2e")]
         harness::publish(
             &self.status,
             &self.layer_name,
-            name_input.rect(),
-            create_button.rect(),
-            script_button.rect(),
+            self.view,
+            &self.ae,
+            &self.widget_rects,
+            &self.catalog,
         );
     }
 }
@@ -164,6 +451,11 @@ mod harness {
                 scripts::layers_by_name(ctx, names).map(|n| json!({ "names": n }))
             })
         });
+        boundary::register_invoker("layer_labels", |_| {
+            with_script_ctx(|ctx| {
+                scripts::layer_labels(ctx).map(|labels| json!({ "labels": labels }))
+            })
+        });
         boundary::register_invoker("new_project", |_| {
             with_script_ctx(|ctx| {
                 scripts::ensure_project(ctx)
@@ -199,6 +491,69 @@ mod harness {
                 .map(|_| json!({ "created": name }))
                 .map_err(|e| e.to_string())
         });
+        boundary::register_invoker("apply_label", |args| {
+            let raw = args.get("label").and_then(Value::as_i64).unwrap_or(-1);
+            let Some(label) = LabelId::new(raw as i8) else {
+                return Err(format!("invalid label slot {raw}"));
+            };
+            let refcon = REFCON.lock().ok().and_then(|s| *s);
+            let Some(refcon) = refcon else {
+                return Err("plugin state not initialized".into());
+            };
+            // SAFETY: same contract as `PanelApp::state`.
+            let state =
+                unsafe { PluginState::from_global_refcon(refcon as AEGP_GlobalRefcon) };
+            actions::apply_label_to_selection(state, label)
+                .map(|r| json!({ "applied": r.applied, "skipped_locked": r.skipped_locked }))
+                .map_err(|e| e.to_string())
+        });
+        boundary::register_invoker("select_layers", |args| {
+            // Select layers of the active comp by name through the safe
+            // API so e2e can build multi-layer selections deterministically.
+            let names: Vec<String> = args
+                .get("names")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let refcon = REFCON.lock().ok().and_then(|s| *s);
+            let Some(refcon) = refcon else {
+                return Err("plugin state not initialized".into());
+            };
+            // SAFETY: same contract as `PanelApp::state`.
+            let state =
+                unsafe { PluginState::from_global_refcon(refcon as AEGP_GlobalRefcon) };
+            select_layers_by_name(state, &names)
+        });
+    }
+
+    /// Replace the active comp's layer selection with the layers named
+    /// in `names` (matched against display names). Returns the count.
+    fn select_layers_by_name(
+        state: &PluginState,
+        names: &[String],
+    ) -> Result<Value, String> {
+        let ctx = state.context().clone();
+        let comp = ctx.active_comp().map_err(|e| e.to_string())?;
+        let all = ctx.layers(comp.clone()).map_err(|e| e.to_string())?;
+        let mut picked = Vec::new();
+        for want in names {
+            let found = all
+                .iter()
+                .find(|l| l.name(&ctx).map(|n| n == *want).unwrap_or(false))
+                .cloned();
+            match found {
+                Some(l) => picked.push(l),
+                None => return Err(format!("no layer named {want:?}")),
+            }
+        }
+        comp.set_selected_layers(&ctx, &picked)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({ "selected": picked.len() }))
     }
 
     /// Runs `f` with a `ScriptContext` built from the stored refcon.
@@ -218,24 +573,63 @@ mod harness {
     }
 
     /// Called from `ui()` every frame; keeps the published snapshot cheap.
-    /// Widget rects come from last frame's layout (empty on frame one);
-    /// `aepic test` clicks their centers to drive the real input path.
+    /// Widget rects come from this frame's layout; `aepic test` clicks
+    /// their centers to drive the real input path.
+    #[allow(clippy::too_many_arguments)]
     pub fn publish(
         status: &str,
         layer_name: &str,
-        name_input: cpui::Rect,
-        create_button: cpui::Rect,
-        script_button: cpui::Rect,
+        view: View,
+        ae: &AeSnapshot,
+        widget_rects: &[(String, cpui::Rect)],
+        catalog: &CatalogState,
     ) {
         if let Ok(mut slot) = SNAPSHOT.lock() {
+            let layers: Vec<Value> = ae
+                .layers
+                .iter()
+                .map(|l| {
+                    json!({
+                        "name": l.name,
+                        "label": l.label.map(|id| id.raw()),
+                        "locked": l.locked,
+                    })
+                })
+                .collect();
+            let mut rects = json!({});
+            if let Value::Object(map) = &mut rects {
+                for (name, rect) in widget_rects {
+                    map.insert(name.clone(), rect_json(*rect));
+                }
+                // Catalog rects are only fresh while the catalog view is
+                // on screen; elsewhere they would be stale coordinates.
+                if matches!(view, View::Components) {
+                    for (name, rect) in &catalog.rects {
+                        map.insert(name.clone(), rect_json(*rect));
+                    }
+                }
+            }
             *slot = Some(json!({
                 "status": status,
                 "layer_name": layer_name,
-                "rects": {
-                    "name_input": rect_json(name_input),
-                    "create_button": rect_json(create_button),
-                    "script_button": rect_json(script_button),
+                "view": view.name(),
+                "comp": ae.comp_name,
+                "selection_error": ae.error,
+                "layers": layers,
+                "catalog": {
+                    "checked": catalog.checked,
+                    "toggle_on": catalog.toggle_on,
+                    "switch_on": catalog.switch_on,
+                    "radio": catalog.radio,
+                    "select": catalog.select,
+                    "count": catalog.count,
+                    "level": catalog.level,
+                    "tab": catalog.tab,
+                    "clicks": catalog.clicks,
+                    "fit": catalog.fit,
+                    "text_len": catalog.text.len(),
                 },
+                "rects": rects,
             }));
         }
     }
