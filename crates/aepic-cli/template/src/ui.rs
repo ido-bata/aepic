@@ -21,6 +21,7 @@ use aepic_sys::AEGP_GlobalRefcon;
 use cpui::{App, Color, Font, Rect, Ui};
 
 use crate::actions;
+use crate::catalog::{self, CatalogState};
 use crate::generated::config::PANEL_TITLE;
 use crate::generated::scripts;
 use crate::logic;
@@ -28,6 +29,23 @@ use crate::logic;
 /// How often the panel re-reads AE selection state. Fast enough that
 /// timeline clicks feel live, slow enough that idle polling is cheap.
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
+
+/// Top-level panel screens: the label tool (the app) and the components
+/// catalog (the widget gallery).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Labels,
+    Components,
+}
+
+impl View {
+    fn name(self) -> &'static str {
+        match self {
+            View::Labels => "labels",
+            View::Components => "components",
+        }
+    }
+}
 
 /// One selected layer as shown in the panel.
 struct LayerRow {
@@ -57,12 +75,18 @@ pub struct PanelApp {
     status: String,
     /// Last AE snapshot; see [`AeSnapshot`].
     ae: AeSnapshot,
+    /// Active screen; see [`View`].
+    view: View,
+    /// Catalog widget state; see [`catalog`].
+    catalog: CatalogState,
     /// Throttle for [`PanelApp::refresh`].
     last_poll: Instant,
-    /// Label-chip rects from the last rendered frame, for the e2e
-    /// boundary (`e2e` feature only).
+    /// Named widget rects from the last rendered frame, for the e2e
+    /// boundary (`e2e` feature only). Keys match the `rects` map the
+    /// `state` protocol command returns (`label_7`, `nav_components`,
+    /// `name_input`, ...).
     #[cfg(feature = "e2e")]
-    label_rects: Vec<(i8, Rect)>,
+    widget_rects: Vec<(String, Rect)>,
 }
 
 impl PanelApp {
@@ -74,9 +98,11 @@ impl PanelApp {
             layer_name: String::new(),
             status: String::new(),
             ae: AeSnapshot::default(),
+            view: View::Labels,
+            catalog: CatalogState::default(),
             last_poll: Instant::now() - POLL_INTERVAL,
             #[cfg(feature = "e2e")]
-            label_rects: Vec::new(),
+            widget_rects: Vec::new(),
         }
     }
 
@@ -199,15 +225,12 @@ impl PanelApp {
         // highlighted; mixed selections highlight nothing.
         ui.text("Apply label:").text_sm().muted();
         ui.row().flex_wrap().gap(4).children(|ui| {
-            #[cfg(feature = "e2e")]
-            {
-                self.label_rects.clear();
-            }
             for id in LabelId::ALL {
                 let active = uniform == Some(id);
                 let response = label_chip(ui, id, active);
                 #[cfg(feature = "e2e")]
-                self.label_rects.push((id.raw(), response.rect()));
+                self.widget_rects
+                    .push((format!("label_{}", id.raw()), response.rect()));
                 if response.clicked() && !self.ae.layers.is_empty() {
                     self.apply_label(id);
                 }
@@ -216,6 +239,24 @@ impl PanelApp {
         ui.text("Colors are aepic reference swatches; AE's own label colors are user preferences.")
             .text_sm()
             .muted();
+    }
+
+    /// Top-level screen switcher. The segmented control is itself a
+    /// catalog widget, so the chrome doubles as a live example.
+    fn render_nav(&mut self, ui: &mut Ui<'_>) {
+        ui.segmented(&mut self.view).w_fill().children(|group| {
+            let labels = group.item(View::Labels, "Labels").response();
+            let components = group.item(View::Components, "Components").response();
+            #[cfg(feature = "e2e")]
+            {
+                self.widget_rects
+                    .push(("nav_labels".to_string(), labels.rect()));
+                self.widget_rects
+                    .push(("nav_components".to_string(), components.rect()));
+            }
+            #[cfg(not(feature = "e2e"))]
+            let _ = (labels, components);
+        });
     }
 
     /// Developer routes section: the A/B/C integration examples every
@@ -242,18 +283,23 @@ impl PanelApp {
             if !self.status.is_empty() {
                 ui.text(&self.status).text_sm();
             }
-            #[cfg(not(feature = "e2e"))]
-            let _ = name_input;
             #[cfg(feature = "e2e")]
-            harness::publish(
-                &self.status,
-                &self.layer_name,
-                name_input.rect(),
-                create_button.rect(),
-                script_button.rect(),
-                &self.ae,
-                &self.label_rects,
-            );
+            {
+                self.widget_rects.push((
+                    "name_input".to_string(),
+                    name_input.rect(),
+                ));
+                self.widget_rects.push((
+                    "create_button".to_string(),
+                    create_button.rect(),
+                ));
+                self.widget_rects.push((
+                    "script_button".to_string(),
+                    script_button.rect(),
+                ));
+            }
+            #[cfg(not(feature = "e2e"))]
+            let _ = (name_input, create_button, script_button);
         });
     }
 }
@@ -295,9 +341,28 @@ impl App for PanelApp {
         // changes show up without user input in the panel.
         ui.request_repaint_after(POLL_INTERVAL);
 
+        #[cfg(feature = "e2e")]
+        self.widget_rects.clear();
+
         ui.title(PANEL_TITLE);
-        self.render_labels(ui);
-        self.render_routes(ui);
+        self.render_nav(ui);
+        match self.view {
+            View::Labels => {
+                self.render_labels(ui);
+                self.render_routes(ui);
+            }
+            View::Components => catalog::render(ui, &mut self.catalog),
+        }
+
+        #[cfg(feature = "e2e")]
+        harness::publish(
+            &self.status,
+            &self.layer_name,
+            self.view,
+            &self.ae,
+            &self.widget_rects,
+            &self.catalog,
+        );
     }
 }
 
@@ -508,17 +573,16 @@ mod harness {
     }
 
     /// Called from `ui()` every frame; keeps the published snapshot cheap.
-    /// Widget rects come from last frame's layout (empty on frame one);
-    /// `aepic test` clicks their centers to drive the real input path.
+    /// Widget rects come from this frame's layout; `aepic test` clicks
+    /// their centers to drive the real input path.
     #[allow(clippy::too_many_arguments)]
     pub fn publish(
         status: &str,
         layer_name: &str,
-        name_input: cpui::Rect,
-        create_button: cpui::Rect,
-        script_button: cpui::Rect,
+        view: View,
         ae: &AeSnapshot,
-        label_rects: &[(i8, cpui::Rect)],
+        widget_rects: &[(String, cpui::Rect)],
+        catalog: &CatalogState,
     ) {
         if let Ok(mut slot) = SNAPSHOT.lock() {
             let layers: Vec<Value> = ae
@@ -532,25 +596,39 @@ mod harness {
                     })
                 })
                 .collect();
-            let mut rects = json!({
-                "name_input": rect_json(name_input),
-                "create_button": rect_json(create_button),
-                "script_button": rect_json(script_button),
-            });
+            let mut rects = json!({});
             if let Value::Object(map) = &mut rects {
-                for (raw, rect) in label_rects {
-                    map.insert(
-                        format!("label_{raw}"),
-                        rect_json(*rect),
-                    );
+                for (name, rect) in widget_rects {
+                    map.insert(name.clone(), rect_json(*rect));
+                }
+                // Catalog rects are only fresh while the catalog view is
+                // on screen; elsewhere they would be stale coordinates.
+                if matches!(view, View::Components) {
+                    for (name, rect) in &catalog.rects {
+                        map.insert(name.clone(), rect_json(*rect));
+                    }
                 }
             }
             *slot = Some(json!({
                 "status": status,
                 "layer_name": layer_name,
+                "view": view.name(),
                 "comp": ae.comp_name,
                 "selection_error": ae.error,
                 "layers": layers,
+                "catalog": {
+                    "checked": catalog.checked,
+                    "toggle_on": catalog.toggle_on,
+                    "switch_on": catalog.switch_on,
+                    "radio": catalog.radio,
+                    "select": catalog.select,
+                    "count": catalog.count,
+                    "level": catalog.level,
+                    "tab": catalog.tab,
+                    "clicks": catalog.clicks,
+                    "fit": catalog.fit,
+                    "text_len": catalog.text.len(),
+                },
                 "rects": rects,
             }));
         }

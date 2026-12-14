@@ -398,6 +398,113 @@ if (snap?.rects?.create_button?.w > 0 && layersBefore !== null && layersBefore.l
   }
 }
 
+// --- components catalog ----------------------------------------------------
+//
+// The catalog is a second top-level view behind the segmented nav. We
+// drive it entirely through published widget rects: switch views, then
+// click a checkbox and a button and read the widget state back from the
+// `state` snapshot. No AE objects are touched by this section.
+
+{
+  const waitView = async (name) => {
+    const deadline = Date.now() + POLL_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const s = await state();
+      if (s?.view === name) return s;
+      await sleep(300);
+    }
+    return null;
+  };
+  const clickRect = async (key) => {
+    const deadline = Date.now() + POLL_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const s = await state();
+      const r = s?.rects?.[key];
+      if (r?.w > 0) {
+        const c = center(r);
+        await cmd(`click ${c.x} ${c.y}`);
+        return true;
+      }
+      await sleep(300);
+    }
+    return false;
+  };
+
+  const snap = await state();
+  if (snap?.view !== 'labels') {
+    console.log(`FAIL  expected labels view, got ${snap?.view}`);
+    failures++;
+  } else {
+    console.log('PASS  default view is labels');
+  }
+
+  if (await clickRect('nav_components')) {
+    const s = await waitView('components');
+    if (s !== null) {
+      console.log('PASS  nav switches to components catalog');
+      // Fresh catalog rects must be published for this view.
+      if ((await state())?.rects?.catalog_checkbox?.w > 0) {
+        console.log('PASS  catalog widget rects published');
+      } else {
+        console.log('FAIL  catalog_checkbox rect missing');
+        failures++;
+      }
+
+      // Click the demo checkbox; widget state flips in the snapshot.
+      if (await clickRect('catalog_checkbox')) {
+        const deadline = Date.now() + POLL_TIMEOUT_MS;
+        let ok = false;
+        while (Date.now() < deadline) {
+          const s2 = await state();
+          if (s2?.catalog?.checked === true) { ok = true; break; }
+          await sleep(300);
+        }
+        if (ok) console.log('PASS  catalog checkbox toggles via UI click');
+        else { console.log('FAIL  checkbox state never flipped'); failures++; }
+      } else {
+        console.log('FAIL  catalog_checkbox rect never appeared');
+        failures++;
+      }
+
+      // Click the counter button; clicks increments.
+      if (await clickRect('catalog_button')) {
+        const deadline = Date.now() + POLL_TIMEOUT_MS;
+        let ok = false;
+        while (Date.now() < deadline) {
+          const s2 = await state();
+          if (s2?.catalog?.clicks >= 1) { ok = true; break; }
+          await sleep(300);
+        }
+        if (ok) console.log('PASS  catalog button click counted');
+        else { console.log('FAIL  button clicks never incremented'); failures++; }
+      } else {
+        console.log('FAIL  catalog_button rect never appeared');
+        failures++;
+      }
+
+      // Back to the label tool; label rects must be fresh again.
+      if (await clickRect('nav_labels')) {
+        const s = await waitView('labels');
+        if (s !== null && s.rects?.label_7?.w > 0) {
+          console.log('PASS  nav returns to labels view');
+        } else {
+          console.log('FAIL  labels view did not restore label rects');
+          failures++;
+        }
+      } else {
+        console.log('FAIL  nav_labels rect never appeared');
+        failures++;
+      }
+    } else {
+      console.log('FAIL  view never became components');
+      failures++;
+    }
+  } else {
+    console.log('FAIL  nav_components rect never appeared');
+    failures++;
+  }
+}
+
 // --- negative path ----------------------------------------------------------
 
 {
