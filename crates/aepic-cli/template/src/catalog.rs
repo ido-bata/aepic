@@ -114,11 +114,11 @@ pub fn render(ui: &mut Ui<'_>, s: &mut CatalogState) {
         .h_fill()
         .gap(14)
         .children(|ui| {
-            // Widgets before media: the interactive demos stay near the
-            // top so they are reachable without scrolling (and so the
-            // e2e click targets are never clipped below the fold).
-            layout_section(ui);
+            // Widgets first: the interactive demos stay near the top so
+            // they are reachable without scrolling (and so the e2e click
+            // targets are never clipped below the fold).
             widgets_section(ui, s);
+            layout_section(ui);
             media_section(ui, s);
         });
 }
