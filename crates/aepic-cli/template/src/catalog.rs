@@ -257,6 +257,8 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         let resp = ui.checkbox(&mut s.checked, "Checkbox demo").response();
         #[cfg(feature = "e2e")]
         s.rects.push(("catalog_checkbox".into(), resp.rect()));
+        #[cfg(not(feature = "e2e"))]
+        let _ = resp;
         ui.toggle(&mut s.toggle_on, "Toggle demo");
         ui.switch(&mut s.switch_on, "Switch demo");
         ui.row().gap(12).children(|ui| {
@@ -277,6 +279,8 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
             .response();
         #[cfg(feature = "e2e")]
         s.rects.push(("catalog_text".into(), resp.rect()));
+        #[cfg(not(feature = "e2e"))]
+        let _ = resp;
         ui.row().gap(8).items_center().children(|ui| {
             ui.number_input(&mut s.count, 1.0..=99.0);
             ui.text("1–99").text_sm().muted();

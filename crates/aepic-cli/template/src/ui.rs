@@ -39,6 +39,8 @@ enum View {
 }
 
 impl View {
+    /// Snapshot label for the e2e `state` payload.
+    #[cfg(feature = "e2e")]
     fn name(self) -> &'static str {
         match self {
             View::Labels => "labels",
