@@ -489,7 +489,8 @@ impl Comp {
         })
     }
 
-    /// All layers, bottom to top.
+    /// All layers in SDK order: index 0 is the topmost layer
+    /// (`AEGP_GetCompLayerByIndex` semantics), down to the bottom layer.
     pub(crate) fn layers(&self, ae: &Ae) -> Result<Vec<Layer>> {
         let comp_h = self.resolve(ae)?;
         let n = {
@@ -502,7 +503,7 @@ impl Comp {
             n
         };
         let mut out = Vec::with_capacity(n.max(0) as usize);
-        for i in 1..=n {
+        for i in 0..n {
             let mut h = std::ptr::null_mut();
             let f = ae
                 .layer()
@@ -516,11 +517,25 @@ impl Comp {
         Ok(out)
     }
 
-    /// Layer at 1-based `index` (AE's layer ordering: 1 = bottom).
+    /// Layer at 0-based `index` (SDK order: 0 = topmost layer, matching
+    /// `AEGP_GetCompLayerByIndex`). Out-of-range indices are rejected
+    /// before the FFI call — AE reports out-of-range layer indices via
+    /// its plugin verification path, which raises a modal dialog.
     pub fn layer(&self, ctx: &crate::context::AeContext, index: i32) -> Result<Layer> {
         let this = self.clone();
         ctx.call(move |ae| {
             let comp_h = this.resolve(ae)?;
+            let mut n: i32 = 0;
+            let num = ae
+                .layer()
+                .AEGP_GetCompNumLayers
+                .ok_or_else(|| missing("AEGP_GetCompNumLayers"))?;
+            unsafe { check(ae, "AEGP_GetCompNumLayers", num(comp_h, &mut n))? };
+            if index < 0 || index >= n {
+                return Err(AeError::local(format!(
+                    "layer index {index} out of range (comp has {n} layers)"
+                )));
+            }
             let mut layer_h = std::ptr::null_mut();
             let f = ae
                 .layer()

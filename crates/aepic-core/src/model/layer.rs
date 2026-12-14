@@ -20,8 +20,8 @@ fn missing(what: &str) -> AeError {
     AeError::local(format!("{what} missing"))
 }
 
-/// A layer in a composition. 1-based index ordering matches AE's timeline
-/// (index 1 is the bottom layer).
+/// A layer in a composition. Index ordering is the SDK's: 0-based with
+/// index 0 = the topmost layer (`AEGP_GetCompLayerByIndex` semantics).
 ///
 /// `Send + Sync`: the handle is an identity token (comp + stable layer
 /// ID), not an `AEGP_LayerH` pointer; raw handles exist only inside a
@@ -124,7 +124,8 @@ impl Layer {
         })
     }
 
-    /// 1-based index within its comp.
+    /// 0-based index within its comp (0 = topmost layer, matching
+    /// `AEGP_GetLayerIndex`).
     pub fn index(&self, ctx: &AeContext) -> Result<i32> {
         let this = self.clone();
         ctx.call(move |ae| {

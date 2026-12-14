@@ -64,6 +64,8 @@ aepic_panel::plugin! {
 
 `name` / `dimensions` / `fps` / `duration_secs` / `num_layers` / `layer(index)` / `active_layer` / `create_null(name)` / `selected_layers` / `set_selected_layers(&[Layer])` / `set_dimensions` / `set_duration_secs`
 
+レイヤー index は SDK と同じ **0-based・0 = 最前面（topmost）**。`Comp::layers` / `AeContext::layers` はこの順（top → bottom）で返す。範囲外 index は FFI 呼出前に `AeError` になる（AE は範囲外 index を plugin verification の modal dialog で報告するため、事前検査が安全性の一部）。
+
 `selected_layers` は comp のタイムラインで現在選択されているレイヤーを返す（`AEGP_CollectionSuite2`）。`set_selected_layers` は選択を置き換える（`AEGP_NewCollection` + `AEGP_CollectionPushBack` + `AEGP_SetSelection`、CompSuite13）。別 comp の layer を渡すと mutation 前にエラーになる。
 
 ## Layer（`aepic_core::model::layer::Layer`）
