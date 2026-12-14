@@ -20,6 +20,19 @@ optional typed ExtendScript helpers.
 | `src/generated/` | generated | do not edit; produced by `build.rs` |
 | `tests/smoke.mjs` | yes | E2E assertions over the file protocol |
 
+## Starter contents
+
+The panel opens on the **Labels** view: a working layer-label tool
+(select layers in the AE timeline, click a label chip; one undo step
+reverts the batch). The **Components** view (`src/catalog.rs`) is a
+live gallery of the pinned CPUI widget set — grid/layout, a bundled
+sample image (`assets/`, `include_str!` + `Bitmap::from_png`), and
+interactive controls with disabled/empty states. It is sample code:
+delete `mod catalog;` and the `View::Components` branch in `ui.rs` to
+ship the app without the gallery. For the full CPUI API beyond the
+catalog, read the `cpui` crate source in your cargo registry — the
+catalog demonstrates the common subset, not all of it.
+
 ## The three routes
 
 - **Route A — CPUI state**: UI state lives in `PanelApp`; assert it in
@@ -37,7 +50,9 @@ optional typed ExtendScript helpers.
   (→ `Option<T>`), `T[]`, plain objects declared in `scripts/`
   (→ generated serde structs; camelCase fields round-trip via
   `serde(rename)`), `Record<string, T>`, and explicit `any`
-  (→ `serde_json::Value`). Anything else — unions, tuples, functions,
+  (→ `serde_json::Value`). TS `number` maps to Rust `f64` (there is
+  no integer/float distinction in ExtendScript). Anything else —
+  unions, tuples, functions,
   non-local object types like `Date` or AE DOM classes — fails the
   build with an explicit error rather than degrading silently.
   **Write ES5-style TypeScript** (`var`, `function`; no
@@ -82,12 +97,16 @@ append to `<trigger>.result` as `ok <payload>` / `err <message>`:
 - `key_os <name> [mods]` — OS-level CGEvent into AE's event stream;
   reaches menu key equivalents (`key` stops at the responder chain)
 - `state` — the JSON snapshot published by `ui.rs`'s harness module
-  (includes published widget `rects` for deterministic clicking)
-- `invoke <name> [json]` — named invokers registered in `ui.rs`
-  (`ping`, `session_begin`, `session_end`, `ae_counts`,
-  `comp_layer_count`, `comp_layer_names`, `comp_info`,
+  (includes published widget `rects` for deterministic clicking).
+  Rects describe the latest published frame: after any layout change
+  (view switch, selection change, resize), re-fetch `state` before
+  clicking — a stale coordinate can land on an unrelated widget.
+- `invoke <name> [json]` — named invokers registered in `ui.rs`.
+  This project's set: `ping`, `session_begin`, `session_end`,
+  `ae_counts`, `comp_layer_count`, `comp_layer_names`, `comp_info`,
   `layers_by_name`, `layer_labels`, `new_project`, `new_comp`,
-  `create_null`, `apply_label`, `select_layers`)
+  `create_null`, `apply_label`, `select_layers`. The list is
+  per-project — add/remove invokers as the app's test surface changes.
 
 `click`/`key` inject at the PanelBackend/CPUI dispatch level — they
 exercise CPUI hit-testing, actions, AEGP calls and responder-chain
