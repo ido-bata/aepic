@@ -56,15 +56,14 @@ impl Layer {
             .layer()
             .AEGP_GetLayerFromLayerID
             .ok_or_else(|| missing("AEGP_GetLayerFromLayerID"))?;
-        unsafe {
-            check(
-                ae,
-                "AEGP_GetLayerFromLayerID",
-                f(comp_h, self.layer_id, &mut h),
-            )?
-        };
-        if h.is_null() {
-            return Err(AeError::local("layer no longer exists in its comp"));
+        // A nonzero A_Err here means the layer ID is not in the comp
+        // (deleted via any path); surface it as a clean not-found error
+        // rather than a generic suite failure.
+        let err = unsafe { f(comp_h, self.layer_id, &mut h) };
+        if err != 0 || h.is_null() {
+            return Err(AeError::local(format!(
+                "layer no longer exists in its comp (AEGP_GetLayerFromLayerID A_Err {err})"
+            )));
         }
         Ok(h)
     }
