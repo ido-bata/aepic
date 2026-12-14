@@ -11,6 +11,7 @@
 #![cfg(target_os = "macos")]
 
 mod actions;
+mod catalog;
 mod ui;
 mod logic;
 
