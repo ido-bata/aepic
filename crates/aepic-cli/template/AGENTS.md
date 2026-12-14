@@ -84,7 +84,8 @@ append to `<trigger>.result` as `ok <payload>` / `err <message>`:
 - `invoke <name> [json]` — named invokers registered in `ui.rs`
   (`ping`, `session_begin`, `session_end`, `ae_counts`,
   `comp_layer_count`, `comp_layer_names`, `comp_info`,
-  `layers_by_name`, `new_project`, `new_comp`, `create_null`)
+  `layers_by_name`, `layer_labels`, `new_project`, `new_comp`,
+  `create_null`, `apply_label`, `select_layers`)
 
 `click`/`key` inject at the PanelBackend/CPUI dispatch level — they
 exercise CPUI hit-testing, actions, AEGP calls and responder-chain
