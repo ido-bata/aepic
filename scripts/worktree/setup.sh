@@ -68,9 +68,16 @@ printf 'WORKTREE_KEY=%s\nPORT=%s\n' "$key" "$port" > "$tmp"
 [ ! -L "$env_file" ] || exit 1
 mv "$tmp" "$env_file"
 
-# Materialize the project toolchain when the project declares one.
+# Materialize the project toolchain when the project declares one and its tools
+# do not resolve yet. `mise install --locked` also evaluates the user's global
+# config, so running it on every worktree fails on hosts whose global config
+# declares tools this repository does not pin. The mise store is shared between
+# worktrees, so a normal worktree only needs the check; a fresh machine still
+# gets the locked install.
 if [ -f mise.toml ] && command -v mise >/dev/null 2>&1; then
-  if [ -f mise.lock ]; then
+  if mise exec -- rustc --version >/dev/null 2>&1 && mise exec -- bun --version >/dev/null 2>&1; then
+    :
+  elif [ -f mise.lock ]; then
     mise install --locked
   else
     mise install
