@@ -11,7 +11,7 @@ optional typed ExtendScript helpers.
 | `aepic.toml` | yes | plugin identity, panel, scripts entry, dev paths |
 | `src/ui.rs` | yes | CPUI UI — view switch, label tool, routes (route A/B/C) |
 | `src/catalog.rs` | yes | Components catalog sample (grid/media/widgets); safe to delete |
-| `assets/` | yes | bundled artwork loaded via `include_bytes!`; see its README |
+| `assets/` | yes | bundled artwork loaded via `include_bytes!`; see its NOTES.md |
 | `src/actions.rs` | yes | AEGP operations (route B: direct AE API) |
 | `src/logic.rs` | yes | pure helpers; unit tests at the bottom |
 | `scripts/ae.ts` (+ `scripts/*.ts`) | yes | typed ExtendScript exports (route C: TS bridge) |
