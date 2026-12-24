@@ -14,3 +14,9 @@ still type-checks in environments without the TypeScript toolchain
 (e.g. `cargo clippy` on a fresh checkout). After editing
 `layerbatch/scripts/`, run `bun install` once and rebuild — `build.rs`
 regenerates the snapshot, which should be committed again.
+
+Directory notes are named `NOTES.md` and the plugin guide is
+`PLUGIN-GUIDE.md` rather than `README.md` / `AGENTS.md`: an `AGENTS.md`
+inside the template or an example would collide with this repository's
+root dispatcher, and generated projects get their own root `AGENTS.md`
+from `crates/aepic-cli/template/AGENTS.md.tpl`.

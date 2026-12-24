@@ -8,8 +8,8 @@ root=$(git rev-parse --show-toplevel)
 cd "$root"
 
 key=""
-if [ -f .worktree.env ]; then
-  key=$(sed -n 's/^WORKTREE_KEY=//p' .worktree.env)
+if [ -f .tmp/worktree.env ]; then
+  key=$(sed -n 's/^WORKTREE_KEY=//p' .tmp/worktree.env)
 fi
 : "${key:=$(git branch --show-current)}"
 
