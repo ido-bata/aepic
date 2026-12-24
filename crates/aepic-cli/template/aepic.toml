@@ -7,7 +7,7 @@ version = "0.1.0"
 [panel]
 title = "{{PLUGIN_NAME}}"
 menu = "Window"
-default_size = [320, 480]
+default_size = [360, 560]
 
 [scripts]
 entry = "scripts/ae.ts"

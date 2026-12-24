@@ -160,17 +160,20 @@ fn copy_dir(
             if let Some(parent) = to.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let text = String::from_utf8_lossy(file.contents());
-            if text.contains("{{") {
-                let replaced = text
-                    .replace("{{PLUGIN_NAME}}", subs.plugin_name)
-                    .replace("{{MATCH_NAME}}", subs.match_name)
-                    .replace("{{IDENTIFIER}}", subs.id)
-                    .replace("{{CRATE_NAME}}", subs.crate_name)
-                    .replace("{{AEPIC_VERSION}}", subs.aepic_version);
-                std::fs::write(&to, replaced)?;
-            } else {
-                std::fs::write(&to, file.contents())?;
+            // Substitution is text-only: binary assets (images, fonts)
+            // are copied verbatim — `from_utf8_lossy` could otherwise
+            // corrupt them or, worse, match a literal "{{" byte pair.
+            match std::str::from_utf8(file.contents()) {
+                Ok(text) if text.contains("{{") => {
+                    let replaced = text
+                        .replace("{{PLUGIN_NAME}}", subs.plugin_name)
+                        .replace("{{MATCH_NAME}}", subs.match_name)
+                        .replace("{{IDENTIFIER}}", subs.id)
+                        .replace("{{CRATE_NAME}}", subs.crate_name)
+                        .replace("{{AEPIC_VERSION}}", subs.aepic_version);
+                    std::fs::write(&to, replaced)?;
+                }
+                _ => std::fs::write(&to, file.contents())?,
             }
         } else if let Some(sub) = entry.as_dir() {
             std::fs::create_dir_all(&to)?;

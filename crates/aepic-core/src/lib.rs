@@ -38,7 +38,7 @@ pub use ae::{Ae, UndoGroup};
 pub use context::AeContext;
 pub use error::{AeError, Result};
 pub use model::{
-    Comp, Interpolation, Item, ItemKind, Keyframe, Layer, Project, Property, StreamValue,
+    Comp, Interpolation, Item, ItemKind, Keyframe, LabelId, Layer, Project, Property, StreamValue,
 };
 pub use plugin::{entry_point, PanelCommand, PanelSpec, PluginContext, PluginState};
 pub use script::{execute_script, ScriptContext, ScriptError};

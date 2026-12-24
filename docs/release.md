@@ -2,9 +2,10 @@
 
 ## 現在の release
 
-- **v0.2.0** — macOS Apple Silicon 優先の PoC + crates.io 公開。統合線は `release-0-2-0`。
-- release PR: `release-0-2-0 -> main`（Draft PR #42）。`main` への merge には explicit user authorization が必要。
-- GitHub Milestone `v0.2.0` が release に含める Issue の portfolio view。freeze SHA は PR #42 body を参照。
+- **v0.3.0（開発中）** — Starter Experience: 初期化直後から使える AE ツールと UI リファレンス。統合線は `release-0-3-0`。
+- release PR: `release-0-3-0 -> main`（Draft PR #59）。`main` への merge には explicit user authorization が必要。
+- GitHub Milestone `v0.3.0` が release に含める Issue の portfolio view。scope と候補 SHA の freeze は release PR body に記録する。
+- 公開済みの release: **v0.2.0**（crates.io 公開 + tag + GitHub Release）、**v0.1.0**（git tag のみ）。tag と GitHub Release は不変参照であり、内容を変更しない。
 
 ## スコープ（PoC 完成条件）
 
@@ -15,7 +16,7 @@
 3. **Spike C** — TS ブリッジ + 自動 E2E（3 導線の貫通）
 4. **テンプレート & CLI** — `aepic new` → `aepic build --install` → `aepic test` の再現
 
-依存関係と受入条件は各 Issue / [docs/specs/](specs/) が正本。Issue dependency graph が canonical であり、本書は計画の概観を保持する。
+v0.3.0 の追加 scope は Milestone `v0.3.0` の Issue が正本。依存関係と受入条件は各 Issue / [docs/specs/](specs/) が正本であり、Issue dependency graph が canonical で、本書は計画の概観を保持する。
 
 ## 公開成果物と導入方式
 
@@ -44,10 +45,11 @@ issue #35 により、v0.2.0 から framework crates を crates.io に公開す�
 ## リリース手順（release candidate）
 
 1. scope と current SHA を freeze し、候補外 ticket の landing を保留する。
-2. 対象 SHA で `mise run validate:release` と、該当する実機検証（AE 実機 E2E、署名・配置確認）を実行する。未実施項目は成功扱いせず記録する。
-3. release PR（`release-0-2-0 -> main`）を Ready にし、explicit user authorization を得て merge commit で merge する。
-4. publication invariant: version tag / GitHub Release 等「何が存在すれば released か」を project-local contract として定義し、provider から再取得して検証する。merge 成功をもって release 完了としない。
-5. crates.io 公開する release（v0.2.0 以降）では、tag・GitHub Release に加えて以下を実施する。実公開は explicit user authorization まで留保する。
+2. `git diff --name-status main...release-x-y-z` で差分を棚卸しし、一時検証 script・生 log・作業中 screenshot が混入していないことを確認する。恒久保持する証跡だけを残し、保持理由と owner を記録する（[証跡 lifecycle](development.md#一時-artifact-と証跡の-lifecycle)）。
+3. 対象 SHA で `mise run validate:release` と、該当する実機検証（AE 実機 E2E、署名・配置確認）を実行する。未実施項目は成功扱いせず `NOT_RUN` として記録する。GUI を伴う受入は、認定済みの非干渉経路がある場合だけ agent が実行し、無い場合はヒトが実施する（[AGENTS.md](../AGENTS.md#gui-を伴うデバッグ動作確認)）。
+4. release PR（`release-0-3-0 -> main`）を Ready にし、`main` へ向く PR の review は default branch の [REVIEW.md](../REVIEW.md) を基準に行う。explicit user authorization を得て merge commit で merge する。
+5. publication invariant: version tag / GitHub Release 等「何が存在すれば released か」を project-local contract として定義し、provider から再取得して検証する。merge 成功をもって release 完了としない。
+6. crates.io 公開する release（v0.2.0 以降）では、tag・GitHub Release に加えて以下を実施する。実公開は explicit user authorization まで留保する。
    - 全 crate の `version` を tag の `vX.Y.Z` と一致させる。
    - `cargo publish` を依存順（`aepic-sys` → `aepic-build` → `aepic-core` → `aepic-panel` → `aepic-cli`）で実行する。各 crate の publish 検証 build は上流 crate が registry に存在してから通る。
    - publish 後、隔離環境で `cargo install aepic-cli` → `aepic new` → `aepic test` を再現し、生成 project が crates.io 版 framework で build/test できることを確認する。
