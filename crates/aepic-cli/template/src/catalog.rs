@@ -1,11 +1,15 @@
 //! Components catalog — a working gallery of the CPUI widgets this
 //! project can use, plus layout and image-asset examples.
 //!
-//! This module is sample code, not framework: deleting `catalog` (and
-//! its `mod catalog;` line in `lib.rs`) leaves the label tool and the
-//! aepic integration routes untouched. Everything here uses only the
-//! public `cpui` API surface — check `ui.*` methods and `cpui::Style`
-//! before reaching for custom painting.
+//! This module is sample code, not framework: removing the gallery is
+//! safe but touches several places — the `mod catalog;` line in
+//! `lib.rs`, the `View::Components` variant, the `catalog` field, the
+//! nav item and the `match` branch in `ui.rs`, the `catalog` payload
+//! in `harness::publish`, the catalog block in `tests/smoke.mjs`, and
+//! `assets/`. The label tool and the aepic integration routes are
+//! untouched by that removal. Everything here uses only the public
+//! `cpui` API surface — check `ui.*` methods and `cpui::Style` before
+//! reaching for custom painting.
 
 use std::sync::OnceLock;
 
@@ -13,7 +17,6 @@ use cpui::{Bitmap, Ui};
 
 /// Demo widget state for the catalog. Every field maps to one control;
 /// keep it small — real apps keep state in their own model types.
-#[derive(Default)]
 pub struct CatalogState {
     pub checked: bool,
     pub toggle_on: bool,
@@ -36,6 +39,28 @@ pub struct CatalogState {
     /// Widget rects for the e2e boundary (feature `e2e` only).
     #[cfg(feature = "e2e")]
     pub rects: Vec<(String, cpui::Rect)>,
+}
+
+impl Default for CatalogState {
+    fn default() -> Self {
+        Self {
+            checked: false,
+            toggle_on: false,
+            switch_on: false,
+            radio: 0,
+            select: 0,
+            text: String::new(),
+            // Starts inside the number input's 1..=99 range so the
+            // field never opens on a value it would clamp anyway.
+            count: 1.0,
+            level: 0.0,
+            tab: 0,
+            clicks: 0,
+            fit: 0,
+            #[cfg(feature = "e2e")]
+            rects: Vec::new(),
+        }
+    }
 }
 
 const SELECT_OPTIONS: [(usize, &str); 3] = [
@@ -114,11 +139,11 @@ pub fn render(ui: &mut Ui<'_>, s: &mut CatalogState) {
         .h_fill()
         .gap(14)
         .children(|ui| {
-            // Widgets before media: the interactive demos stay near the
-            // top so they are reachable without scrolling (and so the
-            // e2e click targets are never clipped below the fold).
-            layout_section(ui);
+            // Widgets first: the interactive demos stay near the top so
+            // they are reachable without scrolling (and so the e2e click
+            // targets are never clipped below the fold).
             widgets_section(ui, s);
+            layout_section(ui);
             media_section(ui, s);
         });
 }
@@ -155,10 +180,10 @@ fn layout_section(ui: &mut Ui<'_>) {
             });
         }
     });
-    ui.row().gap(8).children(|ui| {
-        ui.button("Row item");
-        ui.button("Another").primary();
-        ui.text("spacing via gap()").text_sm().muted();
+    ui.row().gap(8).flex_wrap().children(|ui| {
+        ui.text("Row items flow left to right,").text_sm();
+        ui.text("wrapping when narrow,").text_sm();
+        ui.text("with gap() as spacing.").text_sm().muted();
     });
 }
 
@@ -168,9 +193,9 @@ fn media_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
     section(
         ui,
         "Media",
-        "assets/sample.png is include_bytes!-ed into the binary — no \
+        "assets/sample.png.b64 is include_str!-ed into the binary — no \
          CWD, checkout path, or URL involved. Swap the file or the \
-         include! path to change the artwork.",
+         include_str! path to change the artwork.",
     );
     ui.row().gap(8).items_center().children(|ui| {
         ui.select(&mut s.fit, &FIT_OPTIONS).w(120);
@@ -241,15 +266,21 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
 
     ui.heading("Buttons").text_sm();
     ui.row().gap(8).flex_wrap().children(|ui| {
-        ui.button("Default");
-        ui.button("Primary").primary();
-        let resp = ui.button(format!("Clicked {} times", s.clicks)).response();
+        let resp = ui
+            .button(format!("Clicked {} times", s.clicks))
+            .primary()
+            .response();
         #[cfg(feature = "e2e")]
         s.rects.push(("catalog_button".into(), resp.rect()));
         if resp.clicked() {
             s.clicks += 1;
         }
-        ui.button("Disabled").disabled(true);
+        let reset = ui.button("Reset").disabled(s.clicks == 0).response();
+        #[cfg(feature = "e2e")]
+        s.rects.push(("catalog_reset".into(), reset.rect()));
+        if reset.clicked() {
+            s.clicks = 0;
+        }
     });
 
     ui.heading("Selection").text_sm();
@@ -257,6 +288,8 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         let resp = ui.checkbox(&mut s.checked, "Checkbox demo").response();
         #[cfg(feature = "e2e")]
         s.rects.push(("catalog_checkbox".into(), resp.rect()));
+        #[cfg(not(feature = "e2e"))]
+        let _ = resp;
         ui.toggle(&mut s.toggle_on, "Toggle demo");
         ui.switch(&mut s.switch_on, "Switch demo");
         ui.row().gap(12).children(|ui| {
@@ -277,6 +310,8 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
             .response();
         #[cfg(feature = "e2e")]
         s.rects.push(("catalog_text".into(), resp.rect()));
+        #[cfg(not(feature = "e2e"))]
+        let _ = resp;
         ui.row().gap(8).items_center().children(|ui| {
             ui.number_input(&mut s.count, 1.0..=99.0);
             ui.text("1–99").text_sm().muted();

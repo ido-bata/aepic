@@ -3,12 +3,15 @@
 //! `--unit` runs `cargo test` (the build.rs TS pipeline is part of the
 //! build, so typecheck + stub generation are covered). `--e2e` builds
 //! with the `e2e` feature, installs the bundle, launches After Effects
-//! in the background (`open -g`, no focus steal), then runs the
+//! requesting background placement (`open -g`), then runs the
 //! project's `tests/smoke.mjs` protocol assertions.
 //!
 //! Session safety contract:
 //! - one `aepic test --e2e` per machine at a time (shared AE host is
 //!   used exclusively via `$TMPDIR/aepic-e2e.lock`);
+//! - an already-running After Effects is refused before install: the
+//!   run launches its own disposable instance, and the running check
+//!   fails closed on any `pgrep` error;
 //! - the protocol channel is per-plugin
 //!   (`$TMPDIR/aepic-e2e-<id>.trigger`) and the ready marker must name
 //!   this project's `plugin.identifier`, so stale markers, foreign
@@ -93,7 +96,41 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
         }
     };
 
-    // 1. Build + install the e2e-featured plugin; the installed binary
+    // 1. Resolve AE and refuse to drive a session that is already
+    //    running — the run must own a disposable instance, and the
+    //    running check fails closed so an indeterminate state cannot
+    //    silently proceed into install.
+    let Some(ae_app) = find_after_effects() else {
+        eprintln!("error: no After Effects install found in /Applications");
+        return ExitCode::FAILURE;
+    };
+    if let Err(e) = require_idle_ae() {
+        eprintln!("error: {e}");
+        return ExitCode::FAILURE;
+    }
+
+    // 2. Clear this plugin's protocol files before anything else can
+    //    write them: a stale file left over from a previous run must be
+    //    gone before launch, and a removal failure aborts the run so it
+    //    cannot be mistaken for a fresh marker later.
+    let trigger = trigger_path(cfg);
+    let result = result_path(&trigger);
+    let ready = ready_path(&trigger);
+    for path in [&trigger, &result, &ready] {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                eprintln!(
+                    "error: cannot remove stale e2e protocol file {}: {e}",
+                    path.display()
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    // 3. Build + install the e2e-featured plugin; the installed binary
     //    is verified byte-identical to the build output so a stale
     //    install cannot fake a pass.
     if let Err(e) = crate::build::execute(cfg, true, true, false, None) {
@@ -103,53 +140,46 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
 
     // Fingerprint the installed executable; the plugin reports the same
     // value in its ready marker, so a stale build still resident in a
-    // running AE is rejected instead of producing a false PASS.
+    // running AE is rejected instead of producing a false PASS. Without
+    // the fingerprint that check is blind, so launch is refused.
     let expected_build = crate::build::installed_exe_path(cfg, None)
         .and_then(|p| std::fs::read(p).ok())
         .map(|bytes| format!("{:016x}", aepic_core::harness::fnv1a64(&bytes)));
-
-    // 2. Ensure AE is running; launch in the background so the test
-    //    never steals focus (`open -g`). App Nap is only disabled for
-    //    an instance we launch ourselves, and restored afterwards.
-    let Some(ae_app) = find_after_effects() else {
-        eprintln!("error: no After Effects install found in /Applications");
+    let Some(expected_build) = expected_build else {
+        eprintln!("error: installed e2e plugin binary is unreadable; refusing to launch AE");
         return ExitCode::FAILURE;
     };
-    let ae_was_running = ae_running(&ae_app);
-    let mut app_nap = None;
-    if !ae_was_running {
-        println!("launching {} (background)", ae_app.display());
-        app_nap = disable_app_nap(&ae_app);
-        let ok = Command::new("open")
-            .arg("-g")
-            .arg(&ae_app)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !ok {
-            restore_app_nap(app_nap.take());
-            eprintln!("error: failed to launch After Effects");
-            return ExitCode::FAILURE;
-        }
+
+    // 4. The build above can take minutes — AE may have been started in
+    //    the meantime, so the idle check runs again immediately before
+    //    launch. `open -g` requests a background launch (it does not
+    //    guarantee no focus steal). App Nap is only disabled for an
+    //    instance we launch ourselves, and restored afterwards.
+    if let Err(e) = require_idle_ae() {
+        eprintln!("error: {e}");
+        return ExitCode::FAILURE;
+    }
+    println!("launching {} (background requested)", ae_app.display());
+    let mut app_nap = disable_app_nap(&ae_app);
+    let ok = Command::new("open")
+        .arg("-g")
+        .arg(&ae_app)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        restore_app_nap(app_nap.take());
+        eprintln!("error: failed to launch After Effects");
+        return ExitCode::FAILURE;
     }
 
-    // 3. Clear this plugin's protocol files, then wait for the e2e
-    //    plugin to signal readiness *with its identity*. AE launch,
-    //    plugin load, and any startup dialog all happen before this
-    //    point; a marker from another plugin or an older session is
+    // 5. Wait for the e2e plugin to signal readiness *with its
+    //    identity*. A marker from another plugin or an older session is
     //    rejected instead of producing a false PASS.
-    let trigger = trigger_path(cfg);
-    let result = result_path(&trigger);
-    let ready = ready_path(&trigger);
-    let _ = std::fs::remove_file(&trigger);
-    let _ = std::fs::remove_file(&result);
-    let _ = std::fs::remove_file(&ready);
-    let ae_pid = ae_pid(&ae_app);
     let ready_result = wait_ready(
         &ready,
         &cfg.id,
-        expected_build.as_deref(),
-        ae_pid,
+        Some(expected_build.as_str()),
         READY_TIMEOUT,
     );
     let code = match ready_result {
@@ -278,34 +308,43 @@ fn restore_app_nap(guard: Option<AppNapGuard>) {
     }
 }
 
-/// First live AE main-process pid for `ae_app`, if any. Scoped to the
-/// resolved bundle: with several AE versions installed, an unscoped
-/// `MacOS/After Effects` match would pick a different major version.
-fn ae_pid(ae_app: &Path) -> Option<u32> {
-    let out = Command::new("pgrep")
-        .args(["-f", &ae_exe_pattern(ae_app)])
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .find_map(|l| l.trim().parse().ok())
-}
-
-fn ae_running(ae_app: &Path) -> bool {
-    // Match the main executable only — crashpad/dynamiclink helpers
-    // share Contents/MacOS and linger after the app quits; they would
-    // fake a running instance.
-    Command::new("pgrep")
-        .args(["-f", &ae_exe_pattern(ae_app)])
+/// Whether an AE main process is running, fail-closed across versions.
+/// `pgrep -f` matches the full command line; `( |$)` keeps helper
+/// executables sharing `Contents/MacOS` (crashpad, dynamiclink — they
+/// linger after the app quits) from faking a running instance, without
+/// depending on the resolved bundle path or version. Exit 0 = match,
+/// 1 = no match; every other outcome is an error so the caller aborts
+/// instead of guessing.
+fn ae_running() -> Result<bool, String> {
+    match Command::new("pgrep")
+        .args(["-f", r"/Contents/MacOS/After Effects( |$)"])
         .stdout(std::process::Stdio::null())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    {
+        Ok(status) => match status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            other => Err(format!("pgrep exited with code {other:?}")),
+        },
+        Err(e) => Err(format!("pgrep failed to run: {e}")),
+    }
 }
 
-/// pgrep pattern for the app's main executable inside its bundle.
-fn ae_exe_pattern(ae_app: &Path) -> String {
-    format!("{}/Contents/MacOS/After Effects", ae_app.display())
+/// Fails unless After Effects is confirmed not running — both the
+/// running check and its failure mode are treated as fatal so an
+/// in-use (or indeterminate) session is never driven.
+fn require_idle_ae() -> Result<(), String> {
+    match ae_running() {
+        Ok(true) => Err(
+            "After Effects is already running; quit it before `aepic test --e2e` \
+             so the run cannot touch an in-use session"
+                .to_string(),
+        ),
+        Ok(false) => Ok(()),
+        Err(e) => Err(format!(
+            "cannot check whether After Effects is running: {e}"
+        )),
+    }
 }
 
 /// Per-plugin protocol path: `$TMPDIR/aepic-e2e-<sanitized id>.trigger`.
@@ -362,35 +401,14 @@ fn parse_ready(content: &str) -> Option<(&str, &str, &str)> {
 /// Waits for the ready marker, then verifies it names `expected_id`.
 /// A marker from a different plugin (or an unparseable one) fails
 /// immediately — waiting longer cannot fix a wrong target.
-///
-/// While waiting, a bounded number of Return key events are posted to
-/// the AE process: AE sometimes blocks startup on a modal dialog (e.g.
-/// post-crash recovery) that stalls plugin loading entirely. Posting
-/// to the pid — not the HID stream — dismisses the dialog without
-/// stealing focus; at most two posts, and only while no marker exists.
 fn wait_ready(
     path: &Path,
     expected_id: &str,
     expected_build: Option<&str>,
-    ae_pid: Option<u32>,
     timeout: Duration,
 ) -> Result<(), String> {
-    const DISMISS_AT: [u64; 2] = [25, 55];
     let start = Instant::now();
-    let mut dismissals = 0usize;
     while start.elapsed() < timeout {
-        if let Some(pid) = ae_pid {
-            if dismissals < DISMISS_AT.len() && start.elapsed().as_secs() >= DISMISS_AT[dismissals]
-            {
-                post_return(pid);
-                eprintln!(
-                    "note: AE has not loaded the e2e plugin after {}s; \
-                     posted Return to pid {pid} (startup dialog?)",
-                    DISMISS_AT[dismissals]
-                );
-                dismissals += 1;
-            }
-        }
         if let Ok(content) = std::fs::read_to_string(path) {
             return match parse_ready(&content) {
                 Some((id, _version, build))
@@ -422,22 +440,6 @@ fn wait_ready(
         timeout.as_secs()
     ))
 }
-
-/// Posts a Return key event to `pid` via `CGEventPostToPid` — reaches
-/// the process's event queue without activating it or stealing focus.
-#[cfg(target_os = "macos")]
-fn post_return(pid: u32) {
-    use objc2_core_graphics::CGEvent;
-    // Virtual keycode 36 = Return/Enter.
-    for key_down in [true, false] {
-        if let Some(event) = CGEvent::new_keyboard_event(None, 36, key_down) {
-            CGEvent::post_to_pid(pid as _, Some(&event));
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn post_return(_pid: u32) {}
 
 /// Exclusive session lock for the shared AE host. Stale locks (dead
 /// pid) are reclaimed; a live holder fails the run before any change.
@@ -548,16 +550,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let ready = dir.join("x.ready");
         std::fs::write(&ready, "ready com.other.plugin 0.1.0 h1\n").unwrap();
-        let err =
-            wait_ready(&ready, "com.example.p", None, None, Duration::from_secs(1)).unwrap_err();
+        let err = wait_ready(&ready, "com.example.p", None, Duration::from_secs(1)).unwrap_err();
         assert!(err.contains("identity mismatch"), "{err}");
         assert!(err.contains("com.other.plugin"), "{err}");
 
         std::fs::write(&ready, "garbage line\n").unwrap();
-        assert!(wait_ready(&ready, "com.example.p", None, None, Duration::from_secs(1)).is_err());
+        assert!(wait_ready(&ready, "com.example.p", None, Duration::from_secs(1)).is_err());
 
         std::fs::write(&ready, "ready com.example.p 0.1.0 h1\n").unwrap();
-        assert!(wait_ready(&ready, "com.example.p", None, None, Duration::from_secs(1)).is_ok());
+        assert!(wait_ready(&ready, "com.example.p", None, Duration::from_secs(1)).is_ok());
 
         // Same plugin id but a different build fingerprint must fail —
         // that is the stale-build case.
@@ -565,19 +566,11 @@ mod tests {
             &ready,
             "com.example.p",
             Some("deadbeef"),
-            None,
             Duration::from_secs(1),
         )
         .unwrap_err();
         assert!(err.contains("build mismatch"), "{err}");
-        assert!(wait_ready(
-            &ready,
-            "com.example.p",
-            Some("h1"),
-            None,
-            Duration::from_secs(1)
-        )
-        .is_ok());
+        assert!(wait_ready(&ready, "com.example.p", Some("h1"), Duration::from_secs(1)).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

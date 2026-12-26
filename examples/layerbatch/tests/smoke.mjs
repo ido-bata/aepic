@@ -95,7 +95,10 @@ async function pollState(pred, timeoutMs = POLL_TIMEOUT_MS) {
 
 {
   const res = await cmd('invoke session_begin', FIRST_TIMEOUT_MS);
-  if (expectOk(res, 'session_begin')) console.log('PASS  session_begin');
+  if (!expectOk(res, 'session_begin') || JSON.parse(res.slice(3))?.session !== 'begun') {
+    process.exit(1);
+  }
+  console.log('PASS  session_begin');
 }
 await invoke('new_project');
 await invoke('new_comp', { name: 'Batch Comp', width: 320, height: 240, duration: 10 });

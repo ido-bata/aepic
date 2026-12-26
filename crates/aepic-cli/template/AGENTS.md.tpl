@@ -11,7 +11,7 @@ optional typed ExtendScript helpers.
 | `aepic.toml` | yes | plugin identity, panel, scripts entry, dev paths |
 | `src/ui.rs` | yes | CPUI UI — view switch, label tool, routes (route A/B/C) |
 | `src/catalog.rs` | yes | Components catalog sample (grid/media/widgets); safe to delete |
-| `assets/` | yes | bundled artwork loaded via `include_bytes!`; see its NOTES.md |
+| `assets/` | yes | bundled artwork compiled in via `include_str!` (`sample.png.b64`); see its `NOTES.md` |
 | `src/actions.rs` | yes | AEGP operations (route B: direct AE API) |
 | `src/logic.rs` | yes | pure helpers; unit tests at the bottom |
 | `scripts/ae.ts` (+ `scripts/*.ts`) | yes | typed ExtendScript exports (route C: TS bridge) |
@@ -19,6 +19,65 @@ optional typed ExtendScript helpers.
 | `build.rs` | boilerplate | runs the TS pipeline; add link args here if needed |
 | `src/generated/` | generated | do not edit; produced by `build.rs` |
 | `tests/smoke.mjs` | yes | E2E assertions over the file protocol |
+
+## Starter contents
+
+The panel opens on the **Labels** view: a working layer-label tool
+(select layers in the AE timeline, click a label chip; one undo step
+reverts the batch). The **Components** view (`src/catalog.rs`) is a
+live gallery of the pinned CPUI widget set — grid/layout, a bundled
+sample image (`assets/`, `include_str!` + `Bitmap::from_png`), and
+interactive controls with disabled/empty states. It is sample code:
+removing it is safe but touches every place the gallery appears —
+`src/catalog.rs` itself, the `mod catalog;` line in `src/lib.rs`, and
+in `src/ui.rs` the `use crate::catalog` import, the `catalog` field and
+its initializer, the `View::Components` variant and its `View::name`
+arm, the `render_nav` method and its call in `ui()` (the nav exists
+only to reach the catalog), the `View::Components` match branch, the
+`catalog` parameter and argument of `harness::publish` together with
+its `catalog.rects` loop and `catalog` JSON field, the catalog block
+in `tests/smoke.mjs`, and the `assets/` sample image.
+
+Widget map (see `src/catalog.rs` for working examples of each):
+
+| Widget | CPUI call |
+| --- | --- |
+| headings / text | `ui.heading(..)`, `ui.text(..)` (+ `.text_sm().muted()`) |
+| buttons | `ui.button(..)` (+ `.primary()`, `.disabled(..)`, `.response()`) |
+| checkbox / toggle / switch | `ui.checkbox(&mut b, ..)`, `ui.toggle(..)`, `ui.switch(..)` |
+| radio / select / tabs / segmented | `ui.radio(&mut v, val, ..)`, `ui.select(&mut i, &OPTS)`, `ui.tabs(..)`, `ui.segmented(&mut view)` |
+| inputs | `ui.text_input(&mut s)`, `ui.number_input(&mut f, range)`, `ui.slider(&mut f, range)` |
+| list / table | `ui.list(n).show(..)`, `ui.table(&cols, n).show(..)` |
+| image / custom paint | `ui.image(bitmap)`, `ui.canvas(w, h).paint(..)` |
+| layout | `ui.row()`, `ui.column()`, `ui.grid(min_px)`, `ui.card()`, `ui.scroll()`, `ui.container(style)`, `ui.separator()` |
+
+`ui.grid(min_px)` auto-fits as many `<min_px>` columns as the panel
+width allows; `gap()` sets the spacing between cells, and
+`card().col_span(n)` lets one cell cover `n` columns (set `col_span`
+before `children`, which consumes the container).
+
+Bundled artwork lives in `assets/` as base64 text (see its `NOTES.md`
+for the swap procedure): `include_str!` makes a missing file a build
+error, while a corrupt or non-PNG payload degrades to a muted
+"failed to decode" note in the catalog instead of crashing. The bytes
+are compiled into the plugin, so they ship inside the `.bundle`
+installed under MediaCore — no runtime file lookup.
+
+For the full CPUI API beyond the catalog, read the `cpui` crate source
+in your cargo registry — the catalog demonstrates the common subset,
+not all of it.
+
+## Extending the panel
+
+Add controls inside the render functions where they belong — they are
+ordinary CPUI calls and the click reads off the response. For example,
+a "Clear name" button next to the name input in `render_routes`:
+
+```rust
+if ui.button("Clear name").response().clicked() {
+    self.layer_name.clear();
+}
+```
 
 ## The three routes
 
@@ -37,7 +96,9 @@ optional typed ExtendScript helpers.
   (→ `Option<T>`), `T[]`, plain objects declared in `scripts/`
   (→ generated serde structs; camelCase fields round-trip via
   `serde(rename)`), `Record<string, T>`, and explicit `any`
-  (→ `serde_json::Value`). Anything else — unions, tuples, functions,
+  (→ `serde_json::Value`). TS `number` maps to Rust `f64` (there is
+  no integer/float distinction in ExtendScript). Anything else —
+  unions, tuples, functions,
   non-local object types like `Date` or AE DOM classes — fails the
   build with an explicit error rather than degrading silently.
   **Write ES5-style TypeScript** (`var`, `function`; no
@@ -59,9 +120,13 @@ optional typed ExtendScript helpers.
 bun install          # once — provides tsc/esbuild/types-for-adobe
 aepic test           # = --unit: cargo test (build.rs runs the TS pipeline)
 aepic build --install
-aepic test --e2e     # builds with the e2e feature, launches AE,
-                     # runs tests/smoke.mjs
+aepic test --e2e     # builds with the e2e feature, launches a dedicated
+                     # disposable AE instance, runs tests/smoke.mjs
 ```
+
+`aepic test --e2e` drives a dedicated disposable AE session only: it
+refuses to run while After Effects is already running — quit AE first,
+then retry.
 
 `--e2e` builds are for testing only: they enable the file protocol and
 auto-show the panel, and `aepic build` refuses `--release --e2e` and
@@ -82,20 +147,25 @@ append to `<trigger>.result` as `ok <payload>` / `err <message>`:
 - `key_os <name> [mods]` — OS-level CGEvent into AE's event stream;
   reaches menu key equivalents (`key` stops at the responder chain)
 - `state` — the JSON snapshot published by `ui.rs`'s harness module
-  (includes published widget `rects` for deterministic clicking)
-- `invoke <name> [json]` — named invokers registered in `ui.rs`
-  (`ping`, `session_begin`, `session_end`, `ae_counts`,
-  `comp_layer_count`, `comp_layer_names`, `comp_info`,
+  (includes published widget `rects` for deterministic clicking).
+  Rects describe the latest published frame: after any layout change
+  (view switch, selection change, resize), re-fetch `state` before
+  clicking — a stale coordinate can land on an unrelated widget.
+- `invoke <name> [json]` — named invokers registered in `ui.rs`.
+  This project's set: `ping`, `session_begin`, `session_end`,
+  `ae_counts`, `comp_layer_count`, `comp_layer_names`, `comp_info`,
   `layers_by_name`, `layer_labels`, `new_project`, `new_comp`,
-  `create_null`, `apply_label`, `select_layers`)
+  `create_null`, `apply_label`, `select_layers`. The list is
+  per-project — add/remove invokers as the app's test surface changes.
 
 `click`/`key` inject at the PanelBackend/CPUI dispatch level — they
 exercise CPUI hit-testing, actions, AEGP calls and responder-chain
 forwarding, but not menu key equivalents or OS-level event delivery
-(`key_os` covers that level). `session_begin` refuses to
-run against a project that already has items, and `session_end` closes
-the test project without saving, so the suite never modifies a user's
-AE session.
+(`key_os` covers that level). `session_begin` refuses to run against a
+project that already has items. Use a disposable session and do not
+switch projects or edit it during the test; `session_end` closes the
+active project without saving. After testing, quit the test instance
+and reinstall the normal bundle with `aepic build --install`.
 
 Plugin state/invokers are registered through `aepic_core::harness`
 (see the `harness` module in `src/ui.rs`).

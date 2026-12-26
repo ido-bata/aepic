@@ -70,7 +70,9 @@ aepic_panel::plugin! {
 
 ## Layer（`aepic_core::model::layer::Layer`）
 
-`name` / `set_name` / `index` / `comp` / `flags` / `set_flag` / `shy` / `locked` / `in_point_secs` / `duration_secs` / `delete` / `duplicate`
+`name` / `set_name` / `index` / `comp` / `flags` / `set_flag` / `shy` / `locked` / `in_point_secs` / `duration_secs` / `delete` / `duplicate` / `label` / `set_label`
+
+`label`/`set_label` は `LabelId`（crate root から re-export）を介したラベルスロット操作。`LabelId` は検証済みの `0..=16`（`0` = no label、`1..=16` = AE のラベルカラー枠）で、`LabelId::new(raw)` / `LabelId::ALL` / `raw()` を提供する。`AEGP_LabelID` は `A_char`（i8）で、`AEGP_Label_NONE`(-1) は sentinel のため `LabelId` には含めない。`AEGP_SetLayerLabel` は UNDOABLE で、`with_undo_group` でバッチ化できる。AE のラベル名・色はユーザー設定の preference であり AEGP から読めないため、API は番号スロットのみを返す。
 
 プロパティ操作は `Property` / `StreamValue` / `Keyframe` / `Interpolation`（`aepic_core::model::property`、crate root からも re-export）:
 
@@ -88,7 +90,7 @@ aepic_panel::plugin! {
 
 ## 型付き TS ブリッジ（route C）
 
-`scripts/*.ts` の `export function` は build 時に型検査・ES3 変換・Rust stub 生成され、`generated::scripts::<snake_case>(&ScriptContext, ...)` で呼ぶ。型写像: `string`/`number`/`boolean`/`T|null`→`Option<T>`/`T[]`→`Vec<T>`/plain object→生成 serde struct（camelCase は `serde(rename)` で往復）/`Record<string,T>`/明示 `any`→`serde_json::Value`。union・tuple・function・非ローカル object 型は build エラー。
+`scripts/*.ts` の `export function` は build 時に型検査・ES3 変換・Rust stub 生成され、`generated::scripts::<snake_case>(&ScriptContext, ...)` で呼ぶ。型写像: `string`/`number`（→ Rust `f64`。ExtendScript に整数/実数の区別はない）/`boolean`/`T|null`→`Option<T>`/`T[]`→`Vec<T>`/plain object→生成 serde struct（camelCase は `serde(rename)` で往復）/`Record<string,T>`/明示 `any`→`serde_json::Value`。union・tuple・function・非ローカル object 型は build エラー。
 
 ## CLI
 

@@ -39,6 +39,8 @@ enum View {
 }
 
 impl View {
+    /// Snapshot label for the e2e `state` payload.
+    #[cfg(feature = "e2e")]
     fn name(self) -> &'static str {
         match self {
             View::Labels => "labels",
@@ -135,7 +137,10 @@ impl PanelApp {
                     snapshot.layers.push(LayerRow {
                         name: layer.name(&ctx).unwrap_or_else(|_| "?".to_string()),
                         label: layer.label(&ctx).ok(),
-                        locked: layer.locked(&ctx).unwrap_or(false),
+                        // Fail closed: an unreadable lock state is
+                        // treated as locked so the label picker cannot
+                        // offer edits AE may reject.
+                        locked: layer.locked(&ctx).unwrap_or(true),
                     });
                 }
             }
@@ -171,6 +176,17 @@ impl PanelApp {
     /// the label chip picker.
     fn render_labels(&mut self, ui: &mut Ui<'_>) {
         ui.heading("Layer Labels");
+        // The picker edits every selected layer, so it needs at least
+        // one unlocked (editable) row.
+        let editable = self.ae.layers.iter().any(|row| !row.locked);
+        // Fold per-layer labels into the picker highlight state; a
+        // mixed selection highlights nothing and says so explicitly.
+        let labels: Vec<Option<LabelId>> = self.ae.layers.iter().map(|l| l.label).collect();
+        let label_summary = logic::summarize_labels(&labels);
+        let uniform = match label_summary {
+            logic::LabelSummary::Uniform(id) => Some(id),
+            _ => None,
+        };
         ui.column().gap(2).children(|ui| {
             match &self.ae.comp_name {
                 Some(name) => {
@@ -187,17 +203,22 @@ impl PanelApp {
                 format!("{count} layers selected")
             };
             ui.text(summary).text_sm().muted();
+            if matches!(label_summary, logic::LabelSummary::Mixed) {
+                ui.text("Mixed labels across the selection.")
+                    .text_sm()
+                    .muted();
+            }
+            if count > 0 && !editable {
+                ui.text("All selected layers are locked; unlock one to edit labels.")
+                    .text_sm()
+                    .muted();
+            }
             if let Some(err) = &self.ae.error {
                 ui.text(err).text_sm().muted();
             }
         });
 
         // Per-layer rows: name, current label, lock marker.
-        let labels: Vec<Option<LabelId>> = self.ae.layers.iter().map(|l| l.label).collect();
-        let uniform = match logic::summarize_labels(&labels) {
-            logic::LabelSummary::Uniform(id) => Some(id),
-            _ => None,
-        };
         if !self.ae.layers.is_empty() {
             ui.scroll()
                 .max_h(140.0)
@@ -222,20 +243,26 @@ impl PanelApp {
 
         // Label chips: click applies to the whole selection in one
         // undoable step. The chip matching the uniform current label is
-        // highlighted; mixed selections highlight nothing.
+        // highlighted; mixed selections highlight nothing (the note
+        // above says why). The whole row is disabled when nothing in
+        // the selection can be edited.
         ui.text("Apply label:").text_sm().muted();
-        ui.row().flex_wrap().gap(4).children(|ui| {
-            for id in LabelId::ALL {
-                let active = uniform == Some(id);
-                let response = label_chip(ui, id, active);
-                #[cfg(feature = "e2e")]
-                self.widget_rects
-                    .push((format!("label_{}", id.raw()), response.rect()));
-                if response.clicked() && !self.ae.layers.is_empty() {
-                    self.apply_label(id);
+        ui.row()
+            .flex_wrap()
+            .gap(4)
+            .disabled(!editable)
+            .children(|ui| {
+                for id in LabelId::ALL {
+                    let active = uniform == Some(id);
+                    let response = label_chip(ui, id, active);
+                    #[cfg(feature = "e2e")]
+                    self.widget_rects
+                        .push((format!("label_{}", id.raw()), response.rect()));
+                    if response.clicked() && editable {
+                        self.apply_label(id);
+                    }
                 }
-            }
-        });
+            });
         ui.text("Colors are aepic reference swatches; AE's own label colors are user preferences.")
             .text_sm()
             .muted();
@@ -259,24 +286,31 @@ impl PanelApp {
         });
     }
 
-    /// Developer routes section: the A/B/C integration examples every
+    /// Layer tools section: the A/B/C integration examples every
     /// generated project starts with.
     fn render_routes(&mut self, ui: &mut Ui<'_>) {
         ui.separator();
-        ui.heading("Routes");
+        ui.heading("Layer tools");
         ui.column().gap(4).children(|ui| {
             let name_input = ui
                 .text_input(&mut self.layer_name)
                 .placeholder("Null layer name")
                 .response();
-            let create_button = ui.button("Create Null Layer").primary().response();
-            if create_button.clicked() {
+            // Creating a layer needs an active comp, so the button is
+            // disabled until the poll reports one.
+            let has_comp = self.ae.comp_name.is_some();
+            let create_button = ui
+                .button("Create Null Layer")
+                .primary()
+                .disabled(!has_comp)
+                .response();
+            if create_button.clicked() && has_comp {
                 self.status = actions::create_null_layer(self.state(), &self.layer_name)
                     .map(|_| format!("Created '{}'", logic::layer_name_or_default(&self.layer_name)))
                     .unwrap_or_else(|e| format!("Failed: {e}"));
                 self.refresh();
             }
-            let script_button = ui.button("TS: AE version").response();
+            let script_button = ui.button("Show AE version").response();
             if script_button.clicked() {
                 self.status = scripts_status(self.state());
             }
@@ -347,9 +381,13 @@ impl App for PanelApp {
         ui.title(PANEL_TITLE);
         self.render_nav(ui);
         match self.view {
+            // Only the view content scrolls; the title and nav stay
+            // pinned so the switcher is always reachable.
             View::Labels => {
-                self.render_labels(ui);
-                self.render_routes(ui);
+                ui.scroll().w_fill().h_fill().gap(8).children(|ui| {
+                    self.render_labels(ui);
+                    self.render_routes(ui);
+                });
             }
             View::Components => catalog::render(ui, &mut self.catalog),
         }
@@ -493,7 +531,7 @@ mod harness {
         });
         boundary::register_invoker("apply_label", |args| {
             let raw = args.get("label").and_then(Value::as_i64).unwrap_or(-1);
-            let Some(label) = LabelId::new(raw as i8) else {
+            let Some(label) = i8::try_from(raw).ok().and_then(LabelId::new) else {
                 return Err(format!("invalid label slot {raw}"));
             };
             let refcon = REFCON.lock().ok().and_then(|s| *s);
