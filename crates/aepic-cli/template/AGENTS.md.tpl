@@ -138,7 +138,7 @@ verifies release binaries carry no test-boundary strings. Never ship an
 The protocol is bound to this plugin's `plugin.identifier`: the panel
 polls `$TMPDIR/aepic-e2e-<sanitized id>.trigger` (override the whole
 path with `AE_E2E_TRIGGER`) every 0.4 s and writes a
-`ready <id> <version>` marker that `aepic test` verifies before driving
+`ready <id> <version> <build hash>` marker that `aepic test` verifies before driving
 commands — stale markers and foreign plugins are rejected. Results
 append to `<trigger>.result` as `ok <payload>` / `err <message>`:
 

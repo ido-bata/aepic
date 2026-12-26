@@ -55,19 +55,25 @@ pub fn label_color(id: LabelId) -> u32 {
     LABEL_COLORS[id.raw() as usize]
 }
 
-/// Chip text color (`0xRRGGBB`): near-white on saturated fills, dark on
-/// the light ones, picked by simple luminance so the number stays
-/// readable on every slot.
+fn relative_luminance(rgb: u32) -> f32 {
+    let linear = |shift: u32| {
+        let c = ((rgb >> shift) & 255) as f32 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+}
+
+/// Choose the higher WCAG contrast ratio, including for custom palettes.
 pub fn label_text_color(id: LabelId) -> u32 {
-    let rgb = label_color(id);
-    let r = ((rgb >> 16) & 0xff) as f32 / 255.0;
-    let g = ((rgb >> 8) & 0xff) as f32 / 255.0;
-    let b = (rgb & 0xff) as f32 / 255.0;
-    // Rec. 601 luma; threshold tuned so pastel slots get dark text.
-    if 0.299 * r + 0.587 * g + 0.114 * b > 0.62 {
-        0x1f2937
+    let adjusted = relative_luminance(label_color(id)) + 0.05;
+    if adjusted / 0.05 >= 1.05 / adjusted {
+        0x000000
     } else {
-        0xf9fafb
+        0xffffff
     }
 }
 
@@ -123,10 +129,12 @@ mod tests {
     }
 
     #[test]
-    fn palette_covers_every_slot() {
+    fn chip_captions_meet_normal_text_contrast() {
         for id in LabelId::ALL {
-            let _ = label_color(id);
-            let _ = label_text_color(id);
+            let fill = relative_luminance(label_color(id));
+            let ink = relative_luminance(label_text_color(id));
+            let contrast = (fill.max(ink) + 0.05) / (fill.min(ink) + 0.05);
+            assert!(contrast >= 4.5, "slot {id:?}: {contrast}:1");
         }
     }
 
