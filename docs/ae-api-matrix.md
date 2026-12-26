@@ -22,13 +22,11 @@ script bridge で代替）
 | AEGP_MemorySuite1 | 1 | AE メモリハンドル確保/解放（内部用） |
 | AEGP_ProjSuite6 | 6 | project 列挙・root folder・path・`AEGP_NewProject`（aepic 未使用: 名称指定不可） |
 | AEGP_LayerSuite9 | 9 | レイヤー名・flag・時刻・プロパティ・`AEGP_GetLayerID`/`GetLayerFromLayerID`（handle 再解決）・`AEGP_GetLayerLabel`/`AEGP_SetLayerLabel` |
-| AEGP_StreamSuite7 | 7 | stream 値の get/set |
-| AEGP_KeyframeSuite5 | 5 | キーフレーム列挙・挿入・削除・補間 |
-| AEGP_CollectionSuite2 | 2 | comp 選択レイヤーの列挙・構築（`set_selected_layers`） |
+| AEGP_StreamSuite7 | 7 | stream 値の get/set と式の有無 |
+| AEGP_KeyframeSuite5 | 5 | キーフレーム列挙・挿入・削除・補間・片側の時間イーズ |
+| AEGP_CollectionSuite2 | 2 | タイムラインの選択項目の列挙とレイヤーの選択 |
 
-Collection suite は comp 選択（`Comp::selected_layers` /
-`set_selected_layers`）に必要な範囲で取得する。mask/effect/stream 等の他 item 種別の反復は必要になった時点で
-追加する（全 suite を機械的に wrap する方針は取らない）。
+選択レイヤーの一覧には `selected_layers` を使う。プロパティと選択キーも区別する場合は `timeline_selection` を使う。未対応の項目は残り、選択を読み取れないときはエラーになる。
 
 ## ドメイン別カバー状況
 
@@ -42,7 +40,7 @@ Collection suite は comp 選択（`Comp::selected_layers` /
 | レイヤー | ✅ | `Layer::name` / `set_name` / `index` / `comp` / `flags` / `set_flag` / `shy` / `locked` / `in_point_secs` / `duration_secs` / `delete` / `duplicate` |
 | 選択レイヤー | ✅ | `Comp::selected_layers`（読み取り）/ `Comp::set_selected_layers`（`AEGP_NewCollection` + `AEGP_CollectionPushBack` + `AEGP_SetSelection` で置き換え。別 comp の layer は mutation 前に拒否） |
 | プロパティ値 | ◐ | `Layer::property_value` / `set_property`（AnchorPoint/Position/Scale/Rotation/Opacity/Audio/Marker の主要 stream のみ） |
-| キーフレーム | ◐ | `set_keyframe` / `delete_keyframe` / `set_keyframe_interpolation` / `property_keyframes`（Linear/Bezier/Hold のみ。 spatial/temporal 分離・roving・easy ease は未対応） |
+| キーフレーム | ◐ | `set_keyframe` / `delete_keyframe` / `set_keyframe_interpolation` / `property_keyframes`、`Comp::timeline_selection` / `Layer::temporal_key` / `TemporalKey::set_ease`。不透明度と回転の一次元キーに対応。既存ベジェ片側のみ変更可。空間補間とロービングは未対応 |
 | Undo | ✅ | `AeContext::with_undo_group`（名前付き undo group、ネスト対応） |
 | スレッド越境 | ✅ | `AeContext`（`Send + Sync`）。worker thread からの呼び出しは idle hook 経由で main thread に直列化。panic は `AeError` に変換 |
 | project 新規作成 | ◐ | `AeContext::new_project`（`AEGP_NewProject` は存在するが名称指定不可・現行 project を保存せず閉じるため、名称を取る `app.newProject` script bridge を使用） |
