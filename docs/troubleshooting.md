@@ -31,4 +31,3 @@ SDK は各自で Adobe から入手する。リポジトリへの同梱はライ
 ## Skills が fresh clone で揃わない
 
 `.agents/skills/` は Git 管理外で、`skills-lock.json` と `.gitignore` が committed state。`bunx skills install --frozen-lockfile` で lock から復元する。lock と実体が食い違う場合は `bun scripts/check/skills-lock.mts` が該当 Skill と `computedHash` の差を示す。導入済み Skill を編集した場合は `bunx skills install --force` で戻す。
-

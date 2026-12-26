@@ -232,7 +232,7 @@ impl PanelApp {
                                 .label
                                 .map(logic::label_name)
                                 .unwrap_or_else(|| "?".to_string());
-                            ui.text(label_text).text_sm().muted();
+                            ui.text(format!("Label: {label_text}")).text_sm().muted();
                             if row.locked {
                                 ui.text("locked").text_sm().muted();
                             }
@@ -263,7 +263,7 @@ impl PanelApp {
                     }
                 }
             });
-        ui.text("Colors are aepic reference swatches; AE's own label colors are user preferences.")
+        ui.text("Match labels by number. AE colors may differ.")
             .text_sm()
             .muted();
     }
@@ -378,13 +378,15 @@ impl App for PanelApp {
         #[cfg(feature = "e2e")]
         self.widget_rects.clear();
 
-        ui.title(PANEL_TITLE);
-        self.render_nav(ui);
+        ui.column().w_fill().px(10).pt(8).gap(6).children(|ui| {
+            ui.title(PANEL_TITLE);
+            self.render_nav(ui);
+        });
         match self.view {
             // Only the view content scrolls; the title and nav stay
             // pinned so the switcher is always reachable.
             View::Labels => {
-                ui.scroll().w_fill().h_fill().gap(8).children(|ui| {
+                ui.scroll().w_fill().h_fill().p(10).gap(8).children(|ui| {
                     self.render_labels(ui);
                     self.render_routes(ui);
                 });

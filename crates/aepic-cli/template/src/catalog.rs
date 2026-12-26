@@ -137,6 +137,7 @@ pub fn render(ui: &mut Ui<'_>, s: &mut CatalogState) {
     ui.scroll()
         .w_fill()
         .h_fill()
+        .p(10)
         .gap(14)
         .children(|ui| {
             // Widgets first: the interactive demos stay near the top so
@@ -193,9 +194,8 @@ fn media_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
     section(
         ui,
         "Media",
-        "assets/sample.png.b64 is include_str!-ed into the binary — no \
-         CWD, checkout path, or URL involved. Swap the file or the \
-         include_str! path to change the artwork.",
+        "Change the fit mode below. To replace the image, edit \
+         assets/sample.png.b64 and rebuild.",
     );
     ui.row().gap(8).items_center().children(|ui| {
         ui.select(&mut s.fit, &FIT_OPTIONS).w(120);
@@ -259,9 +259,7 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
     section(
         ui,
         "Widgets",
-        "Buttons, toggles, inputs, selection and data widgets from the \
-         pinned cpui version. Disabled and empty states are shown \
-         alongside the live ones.",
+        "Try the controls, then find their code in src/catalog.rs.",
     );
 
     ui.heading("Buttons").text_sm();
