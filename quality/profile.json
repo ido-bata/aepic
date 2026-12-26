@@ -1,15 +1,15 @@
 {
   "schema_version": 2,
   "profile": "aepic foundation",
-  "updated": "2026-12-24",
+  "updated": "2026-12-27",
   "source_revision": "release-0-3-0 development (v0.3.0); v0.2.0 released",
   "stack": {
     "language": "rust",
     "rust_channel": "1.90.0 (rust-toolchain.toml is the native version source; mise.toml pins it too)",
     "package_manager_js": "bun",
-    "app_type": "native plugin framework + CLI (cdylib target later; current: CLI only)",
+    "app_type": "native AEGP panel framework, generated bundle and CLI",
     "target_platforms": ["macOS arm64 (PoC)", "macOS x86_64 (post-PoC)", "Windows (post-PoC)"],
-    "external_systems": ["Adobe After Effects (host)", "local AE SDK (user-provided, never bundled)", "ae-a8n / ae-devtools (real-device E2E, post-Spike-C)"]
+    "external_systems": ["Adobe After Effects (host)", "local AE SDK (user-provided, never bundled)", "ae-a8n (supervised Starter adapter not connected; #68)"]
   },
   "official_guidance_sources": [
     "Rust 1.90 cargo fmt/clippy/test",
@@ -30,8 +30,8 @@
     "unit": "SDK-independent Rust logic under crates/*/src and tests/ (cargo test); L1 in product terms",
     "contract": "aepic.toml schema / generated TS-Rust boundary contracts (planned, Spike C)",
     "integration": "plugin bundle assembly, PiPL generation, TS->ES3 bridge output validation (planned)",
-    "e2e": "L2: real After Effects via ae-a8n + ae-devtools (Spike C onward; macOS + AE required)",
-    "smoke": "aepic doctor environment checks; .plugin load smoke on real AE (Spike A onward)",
+    "e2e": "L2: normal and e2e bundles need separate operation-specific admission on macOS. Developer CLI and local fake tests do not qualify the route.",
+    "smoke": "aepic doctor environment checks; .bundle load smoke on real AE",
     "manual_visual": "CPUI panel rendering/input verification on real AE (Spike B; GUI, candidate-SHA bound)"
   },
   "change_type_to_verification": {
@@ -56,6 +56,9 @@
     "validate:fast": "mise run validate:fast",
     "validate:integration": "mise run validate:integration",
     "validate:release": "mise run validate:release",
+    "starter_contract": "bun test scripts/check/starter-acceptance.test.ts",
+    "starter_normal": "bun scripts/check/starter-acceptance.mts normal",
+    "starter_e2e": "bun scripts/check/starter-acceptance.mts e2e",
     "doctor": "cargo run -p aepic-cli -- doctor"
   },
   "media_policy": "no binary media are committed: docs/architecture figures are text or SVG, and scripts/check/public-boundary.mts rejects binary asset extensions in the tracked tree. A dedicated media gate is therefore unnecessary; reintroducing binary media requires that gate first.",
