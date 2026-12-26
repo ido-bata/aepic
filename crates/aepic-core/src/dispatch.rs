@@ -28,6 +28,7 @@ use std::thread::ThreadId;
 
 use crate::ae::Ae;
 use crate::error::{AeError, Result};
+use crate::selection::SelectionWatch;
 
 /// Outcome of a dispatched call: the boxed return value or the error.
 type JobOutcome = std::result::Result<Box<dyn Any + Send>, AeError>;
@@ -80,6 +81,7 @@ struct Inner {
 /// because shutdown itself executes on that same thread.
 pub(crate) struct Dispatcher {
     inner: Arc<Mutex<Inner>>,
+    selection: Arc<SelectionWatch>,
     /// `*const Ae` is only dereferenced on the main thread.
     ae: *const Ae,
     main_thread: ThreadId,
@@ -93,6 +95,7 @@ impl Dispatcher {
         let wp = WakePtr(ae as *const Ae);
         let wake: WakeFn = Arc::new(move || wp.wake());
         Dispatcher {
+            selection: Arc::new(SelectionWatch::new()),
             inner: Arc::new(Mutex::new(Inner {
                 queue: VecDeque::new(),
                 shutdown: false,
@@ -112,6 +115,7 @@ impl Dispatcher {
                 return;
             }
             inner.shutdown = true;
+            self.selection.shutdown();
             inner.queue.drain(..).collect::<Vec<_>>()
         };
         for job in jobs {
@@ -144,6 +148,7 @@ impl Dispatcher {
     /// A cloneable handle usable from any thread.
     pub(crate) fn context(&self) -> DispatchHandle {
         DispatchHandle {
+            selection: self.selection.clone(),
             inner: self.inner.clone(),
             ae: self.ae,
             main_thread: self.main_thread,
@@ -161,6 +166,7 @@ impl Drop for Dispatcher {
 #[derive(Clone)]
 pub(crate) struct DispatchHandle {
     inner: Arc<Mutex<Inner>>,
+    pub(crate) selection: Arc<SelectionWatch>,
     ae: *const Ae,
     main_thread: ThreadId,
 }
@@ -264,6 +270,7 @@ mod tests {
         let w = wakes.clone();
         (
             Dispatcher {
+                selection: Arc::new(SelectionWatch::new()),
                 inner: Arc::new(Mutex::new(Inner {
                     queue: VecDeque::new(),
                     shutdown: false,
@@ -276,6 +283,18 @@ mod tests {
             },
             wakes,
         )
+    }
+
+    #[test]
+    fn dispatch_shutdown_closes_subscriptions_held_by_worker_contexts() {
+        let (d, _) = test_dispatcher();
+        let ctx = crate::AeContext::new(d.context());
+        ctx.sample_selection(); // No observers: must not dereference the null test AE.
+        let observer = ctx.subscribe_selection().unwrap();
+        d.shutdown();
+        assert!(observer.try_recv().is_err());
+        assert!(ctx.subscribe_selection().is_err());
+        ctx.sample_selection();
     }
 
     #[test]

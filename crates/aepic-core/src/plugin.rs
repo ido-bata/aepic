@@ -425,6 +425,7 @@ unsafe extern "C" fn dispatch_idle_hook(
         if !plugin_refconP.is_null() {
             let state = PluginState::from_global_refcon(plugin_refconP);
             state.dispatcher.drain();
+            state.context.sample_selection();
             if let Some(on_idle) = state.on_idle {
                 let _ = catch_unwind(AssertUnwindSafe(on_idle));
             }
