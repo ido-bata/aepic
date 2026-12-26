@@ -4,6 +4,40 @@
 
 すべての AEGP 操作は `AeContext` を経由し、内部の dispatcher が AE メインスレッドへ直列化する。`AeContext` は `Clone + Send + Sync` で worker thread からも呼べる。戻り値は `aepic_core::Result<T>`（`AeError`）。
 
+## パネルの表示期間をまたぐ要求（macOS、未公開）
+
+CPUI の入力を受け付けた時点で `aepic_panel::display::PanelRequest::capture()` を呼ぶ。
+表示中のネイティブパネルのフレーム外なら `None`。後から取り直した値で古い要求を承認しない。
+
+```rust
+use aepic_core::{AeContext, AeError, Result};
+use aepic_panel::display::PanelRequest;
+
+fn inspect_panel(ctx: &AeContext, name: String) -> Result<(bool, bool)> {
+    let request = PanelRequest::capture()
+        .ok_or_else(|| AeError::local("no active panel frame"))?;
+    request.call(ctx, move |ae| ae.panel_visibility(&name))
+}
+```
+
+`call` は `AeContext::call` の配送先で `status()` を判定する。`SameFrame` だけが実行可能。
+対象の同一性は別条件であり、変更前に同じ同期処理内で再解決する。検査から書込みまでの
+イベント処理、再入、分割した複数の配送を一括保護しない。パネルに依存しない Window
+メニューの要求は従来の `ctx.call(...)` を使い、パネルが閉じていても拒否しない。
+
+| 観測 | 判定 |
+|---|---|
+| AppKit の `viewDidHide`、`viewDidUnhide`、ウィンドウ移動開始、非表示フレーム、ビュー解放 | 古い世代は `Expired`。再描画・idle を待たず通知時点で失効 |
+| 別ビュー、フレーム終了・再入、別スレッド、通知されない閉じ直しを含み得る後続フレーム | `Unknown`。同一の選択・表示値でも遅延書込みは非対応 |
+| AE SDK の可視性照会のみ | 瞬時値。ドックの全遷移や非表示中の履歴を保証しない |
+| プラグイン終了 | 既存 dispatcher が未配送と新規の要求を拒否。開始済み処理の取消しではない |
+| macOS 以外 | ネイティブパネルとこの公開 API は未対応 |
+
+世代には弱参照を使い、購読やタイマーを追加しない。既存ビューが保持されていても、
+世代が生きていることだけでは実行できない。AppKit の通知が AE の各ドック操作に対応するか、
+通知のない同一フレーム内の遷移、実機での配送順序は未確認。非同期結果は新しい操作で
+再確認し、無条件に適用しない。
+
 ## エントリポイント（`aepic_panel::plugin!`）
 
 ```rust
