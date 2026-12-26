@@ -20,7 +20,10 @@ fn inspect_panel(ctx: &AeContext, name: String) -> Result<(bool, bool)> {
 }
 ```
 
-`call` は `AeContext::call` の配送先で `status()` を判定する。`SameFrame` だけが実行可能。
+`PanelRequest::call` は呼出元と `AeContext::call` の配送先の両方で `SameFrame` を要求する。
+`status()` は呼び出したスレッドでの観測であり、別の場所での実行許可ではない。
+元の描画中に AE がキューを再入処理しても、worker からの要求はキュー投入前に拒否する。
+worker の結果を UI スレッドで同期的に待たない。受付後に表示世代が変われば配送先で拒否する。
 対象の同一性は別条件であり、変更前に同じ同期処理内で再解決する。検査から書込みまでの
 イベント処理、再入、分割した複数の配送を一括保護しない。パネルに依存しない Window
 メニューの要求は従来の `ctx.call(...)` を使い、パネルが閉じていても拒否しない。

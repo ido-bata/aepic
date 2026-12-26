@@ -28,6 +28,26 @@ pub struct PanelRequest {
     frame: Weak<()>,
 }
 
+trait Dispatch {
+    type Host;
+
+    fn submit<R: Send + 'static>(
+        &self,
+        job: impl FnOnce(&Self::Host) -> Result<R> + Send + 'static,
+    ) -> Result<R>;
+}
+
+impl Dispatch for AeContext {
+    type Host = Ae;
+
+    fn submit<R: Send + 'static>(
+        &self,
+        job: impl FnOnce(&Ae) -> Result<R> + Send + 'static,
+    ) -> Result<R> {
+        self.call(job)
+    }
+}
+
 impl PanelRequest {
     /// Capture at the input that creates the request, never at delivery.
     /// Returns `None` outside a visible, attached native panel frame.
@@ -51,20 +71,34 @@ impl PanelRequest {
         }
     }
 
-    /// Validate *inside* the AE dispatcher. Deferred operations are unsupported
-    /// without continuous host observations. Re-resolve the editing target
-    /// separately and do not yield or pump events before the write.
+    /// Require the originating synchronous frame both before submission and
+    /// at delivery. Calls from workers fail without enqueueing or waiting for AE.
+    /// Re-resolve the target separately and do not pump events before writing.
     pub fn call<R, F>(self, context: &AeContext, action: F) -> Result<R>
     where
         R: Send + 'static,
         F: FnOnce(&Ae) -> Result<R> + Send + 'static,
     {
-        context.call(move |ae| self.deliver(|| action(ae)))
+        self.dispatch(context, action)
     }
 
-    fn deliver<R>(&self, action: impl FnOnce() -> Result<R>) -> Result<R> {
+    fn dispatch<D: Dispatch, R: Send + 'static>(
+        self,
+        context: &D,
+        action: impl FnOnce(&D::Host) -> Result<R> + Send + 'static,
+    ) -> Result<R> {
+        // A reentrant queue drain can see the original frame even when the
+        // caller could not. Checking only inside the job loses that distinction.
+        self.require_same_frame()?;
+        context.submit(move |ae| {
+            self.require_same_frame()?;
+            action(ae)
+        })
+    }
+
+    fn require_same_frame(&self) -> Result<()> {
         match self.status() {
-            DisplayStatus::SameFrame => action(),
+            DisplayStatus::SameFrame => Ok(()),
             DisplayStatus::Expired => Err(AeError::local("panel display expired")),
             DisplayStatus::Unknown => Err(AeError::local("panel display continuity unknown")),
         }
@@ -120,6 +154,9 @@ impl Display {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     fn capture() -> PanelRequest {
         PanelRequest::capture().unwrap()
@@ -133,8 +170,10 @@ mod tests {
         view.show();
         view.frame(true, || {
             assert_eq!(old.status(), DisplayStatus::Expired);
-            assert!(old.deliver::<()>(|| panic!("stale write")).is_err());
-            assert_eq!(capture().deliver(|| Ok(42)).unwrap(), 42);
+            let boundary = Inline::default();
+            assert!(old.dispatch(&boundary, record).is_err());
+            capture().dispatch(&boundary, record).unwrap();
+            assert_eq!((boundary.submissions.get(), boundary.actions.get()), (1, 1));
         });
     }
 
@@ -146,7 +185,7 @@ mod tests {
         for next in [&view, &other] {
             next.frame(true, || {
                 assert_eq!(old.status(), DisplayStatus::Unknown);
-                assert!(old.deliver::<()>(|| panic!("unverified write")).is_err());
+                assert!(old.clone().dispatch(&Inline::default(), record).is_err());
             });
         }
         drop(view);
@@ -160,7 +199,7 @@ mod tests {
             let pending = capture();
             view.hide();
             assert!(PanelRequest::capture().is_none());
-            assert!(pending.deliver::<()>(|| panic!("hidden write")).is_err());
+            assert!(pending.dispatch(&Inline::default(), record).is_err());
         });
         view.frame(false, || assert!(PanelRequest::capture().is_none()));
         assert!(PanelRequest::capture().is_none());
@@ -179,31 +218,148 @@ mod tests {
         });
     }
 
-    #[test]
-    fn closing_a_panel_does_not_cancel_unbound_menu_actions() {
-        let panel = Display::default();
-        let request = panel.frame(true, capture);
-        let panel_action = || request.deliver(|| Ok("panel"));
-        let menu_action = || Ok::<_, AeError>("menu");
-        panel.hide();
-        let calls: Vec<_> = [panel_action(), menu_action()]
-            .into_iter()
-            .flatten()
-            .collect();
-        assert_eq!(calls, ["menu"]);
+    type Job = Box<dyn FnOnce() + Send>;
+
+    struct WorkerQueue(mpsc::Sender<Job>);
+
+    impl Dispatch for WorkerQueue {
+        type Host = ();
+
+        fn submit<R: Send + 'static>(
+            &self,
+            job: impl FnOnce(&()) -> Result<R> + Send + 'static,
+        ) -> Result<R> {
+            let (reply, result) = mpsc::channel();
+            self.0
+                .send(Box::new(move || reply.send(job(&())).unwrap()))
+                .unwrap();
+            result.recv_timeout(Duration::from_secs(5)).unwrap()
+        }
     }
 
     #[test]
-    fn worker_and_unwound_frame_cannot_inherit_permission() {
-        let view = Display::default();
-        let request = view.frame(true, || {
+    fn worker_cannot_reenter_the_originating_frame() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        Display::default().frame(true, || {
             let request = capture();
-            let worker = request.clone();
-            std::thread::spawn(move || assert_eq!(worker.status(), DisplayStatus::Unknown))
-                .join()
-                .unwrap();
-            request
+            let (sender, queue) = mpsc::channel();
+            let worker = WorkerQueue(sender);
+            let actions = Arc::new(AtomicUsize::new(0));
+            let count = actions.clone();
+            let caller = std::thread::spawn(move || {
+                assert_eq!(request.status(), DisplayStatus::Unknown);
+                request.dispatch(&worker, move |_| {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                })
+            });
+            // Pump the queue before joining. Rejection drops the only sender.
+            let submissions = match queue.recv_timeout(Duration::from_secs(5)) {
+                Ok(job) => {
+                    job();
+                    1
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => 0,
+                Err(mpsc::RecvTimeoutError::Timeout) => panic!("worker stalled"),
+            };
+            let result = caller.join().unwrap();
+            assert_eq!((submissions, actions.load(Ordering::Relaxed)), (0, 0));
+            assert!(result.is_err());
         });
+    }
+
+    #[derive(Default, Clone, Copy)]
+    enum Transition<'a> {
+        #[default]
+        None,
+        Hide(&'a Display),
+        Reopen(&'a Display),
+        Shutdown,
+    }
+
+    #[derive(Default)]
+    struct Inline<'a> {
+        submissions: Cell<usize>,
+        actions: Cell<usize>,
+        stopped: Cell<bool>,
+        on_submit: Transition<'a>,
+    }
+
+    impl Dispatch for Inline<'_> {
+        type Host = Cell<usize>;
+
+        fn submit<R: Send + 'static>(
+            &self,
+            job: impl FnOnce(&Self::Host) -> Result<R> + Send + 'static,
+        ) -> Result<R> {
+            self.submissions.set(self.submissions.get() + 1);
+            match self.on_submit {
+                Transition::None => {}
+                Transition::Hide(view) => view.hide(),
+                Transition::Reopen(view) => {
+                    view.hide();
+                    view.show();
+                }
+                Transition::Shutdown => self.stopped.set(true),
+            }
+            if self.stopped.get() {
+                return Err(AeError::local("dispatcher shut down"));
+            }
+            job(&self.actions)
+        }
+    }
+
+    fn record(actions: &Cell<usize>) -> Result<()> {
+        actions.set(actions.get() + 1);
+        Ok(())
+    }
+
+    #[test]
+    fn recheck_after_submission_before_action() {
+        let view = Display::default();
+        for (on_submit, expected) in [
+            (Transition::None, 1),
+            (Transition::Hide(&view), 0),
+            (Transition::Reopen(&view), 0),
+            (Transition::Shutdown, 0),
+        ] {
+            let boundary = Inline {
+                on_submit,
+                ..Default::default()
+            };
+            let result = view.frame(true, || capture().dispatch(&boundary, record));
+            assert_eq!(boundary.submissions.get(), 1);
+            assert_eq!(boundary.actions.get(), expected);
+            assert_eq!(result.is_ok(), expected == 1);
+        }
+    }
+
+    #[test]
+    fn menu_bypasses_display_but_not_shutdown() {
+        let view = Display::default();
+        let boundary = Inline::default();
+        let stale = view.frame(true, capture);
+        view.hide();
+        assert!(stale.dispatch(&boundary, record).is_err());
+        assert_eq!((boundary.submissions.get(), boundary.actions.get()), (0, 0));
+        boundary.submit(record).unwrap();
+        assert_eq!((boundary.submissions.get(), boundary.actions.get()), (1, 1));
+
+        view.frame(true, || {
+            let pending = capture();
+            boundary.stopped.set(true);
+            assert!(pending.dispatch(&boundary, record).is_err());
+            assert_eq!((boundary.submissions.get(), boundary.actions.get()), (2, 1));
+            assert!(boundary.submit(record).is_err());
+            assert_eq!((boundary.submissions.get(), boundary.actions.get()), (3, 1));
+        });
+    }
+
+    #[test]
+    fn unwound_frame_cannot_inherit_permission() {
+        let view = Display::default();
+        let request = view.frame(true, capture);
         let _ = std::panic::catch_unwind(|| Display::default().frame(true, || panic!("stop")));
         assert!(PanelRequest::capture().is_none());
         assert_eq!(request.status(), DisplayStatus::Unknown);
