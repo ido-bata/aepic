@@ -4,8 +4,9 @@
 //
 // Secret patterns apply to every tracked file. SDK-asset and personal-path
 // patterns apply only outside docs/ and .agents/: those trees legitimately
-// name the forbidden things in order to forbid them, and .agents/ holds
-// upstream-vendored skill copies pinned by skills-lock.json.
+// name the forbidden things in order to forbid them. .agents/skills/ is
+// git-ignored (restored from skills-lock.json), so it is normally untracked;
+// the exemption keeps the scan correct if it is ever vendored again.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

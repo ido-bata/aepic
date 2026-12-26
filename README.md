@@ -9,7 +9,7 @@ A Rust framework and template foundation for building **Adobe After Effects AEGP
 
 ## Status
 
-**v0.3.0 release candidate.** `aepic new` scaffolds a working starter: a layer-label tool for After Effects plus a live Components catalog demonstrating the CPUI widget set, bundled image assets, and grid layouts. `aepic build --install` / `aepic test` build, install, and verify the plugin end to end on macOS Apple Silicon. Windows, notarization, and hot reload are post-PoC (see the [design document](docs/aepic-design-v0.1.md)).
+**v0.3.0 release candidate** (v0.2.0 released). `aepic new` scaffolds a working starter: a layer-label tool for After Effects plus a live Components catalog demonstrating the CPUI widget set, bundled image assets, and grid layouts. `aepic build --install` / `aepic test` build, install, and verify the plugin end to end on macOS Apple Silicon. Windows, notarization, and hot reload are post-PoC (see the [design document](docs/aepic-design-v0.1.md)). Development happens on the `release-0-3-0` integration line; see the [release plan](docs/release.md).
 
 ## Platform support
 
@@ -51,23 +51,28 @@ Prerequisites: [mise](https://mise.jdx.dev/) and git. Everything else is pinned 
 ```sh
 git clone https://github.com/ido-bata/aepic.git
 cd aepic
-mise install          # installs pinned Rust + Bun toolchains
+mise install                          # installs pinned Rust + Bun toolchains
+bunx skills install --frozen-lockfile # restores the project agent skills
 mise run validate:fast
-cargo run -p aepic-cli -- doctor   # or: `aepic doctor` once installed
+cargo run -p aepic-cli -- doctor      # or: `aepic doctor` once installed
 ```
 
-`aepic doctor` reports whether your machine has the Adobe After Effects SDK, an After Effects install, and the helper tools needed for native builds and real-device verification. SDK-dependent builds require a locally obtained After Effects SDK — **the SDK is never bundled with aepic** (see [docs/architecture.md](docs/architecture.md#ae-sdk-resolution)).
+`aepic doctor` reports whether your machine has the Adobe After Effects SDK, an After Effects install, and the helper tools needed for native builds and real-device verification. SDK-dependent builds require a locally obtained After Effects SDK — **the SDK is never bundled with aepic** (see [docs/architecture.md](docs/architecture.md#ae-sdk-の解決非同梱)).
 
 ## Documentation
 
 - [Architecture](docs/architecture.md) — crate layout, SDK resolution, verification strategy
 - [API reference](docs/api-reference.md) — public safe-API surface (`AeContext`, model types, TS bridge, CLI)
 - [AE API matrix](docs/ae-api-matrix.md) — AEGP capability coverage and known gaps
-- [Development guide](docs/development.md) — bootstrap, daily workflow, GitHub delivery model
-- [Release plan](docs/release.md) — v0.3.0 scope, release-0-3-0 integration line
+- [Development guide](docs/development.md) — bootstrap, daily workflow, GitHub delivery model, worktrees, agent skills
+- [Release plan](docs/release.md) — current release scope, integration line and release procedure
 - [Specs](docs/specs/) — requirements for Spike A/B/C and the template/CLI milestone
 - [ADRs](docs/adr/) — architecture and process decisions
 - [Original design document](docs/aepic-design-v0.1.md) — preserved requirements source (Japanese)
+
+## Agent development
+
+Work in this repository is largely agent-driven. [AGENTS.md](AGENTS.md) is the dispatcher that routes to the project skills, and [REVIEW.md](REVIEW.md) is the review baseline used for every pull request. Resuming interrupted work starts from the Issue, PR, branch and committed docs rather than from a conversation; see the recovery entry point in [AGENTS.md](AGENTS.md#復旧の入口).
 
 ## Contributing
 

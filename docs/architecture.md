@@ -14,7 +14,7 @@
 | `aepic-build` | `build.rs` 用ビルドエンジン（`aepic.toml`、PiPL `.rsrc` 生成、TS 型検査・ES3 変換・Rust スタブ生成） | プラグインの `build.rs` |
 | `aepic-cli` | `doctor` / `new` / `build --install` / `test`。SDK 診断・テンプレート展開・`.bundle` 組立・署名・配置・L1/L2 実行 | 開発者・CI・AI |
 
-現時点で存在するのは `aepic-cli` のみで、実装済みコマンドは `doctor`（SDK・AE・tooling の診断）だけである。`new` / `build` / `test` は Spike C / テンプレート化の Issue で実装する。
+5 クレートはすべて workspace に存在し、`aepic-cli` が `new` / `build` / `test` / `package` / `doctor` を提供する。SDK 非依存の範囲（Rust ロジック、TS パイプライン、テンプレート展開）は CI とローカルで再現でき、SDK / AE 依存の経路はローカル環境と release candidate での実機検証に分離する（[ADR-0004](adr/ADR-0004.md)）。
 
 ## AE SDK の解決（非同梱）
 

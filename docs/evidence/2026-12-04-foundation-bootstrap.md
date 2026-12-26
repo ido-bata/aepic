@@ -11,7 +11,7 @@
   - `rebuildup/aude-skills@v0.15.3` 19 skills
   - `mattpocock/skills@v1.3.2`（commit `d1478fcb`）: diagnosing-bugs, code-review
   - `rebuildup/writing-skills@release-0-6-0`（commit `15b4c083`）: writing-discipline
-  - 採否の全記録: [../adr/ADR-0007-skill-selection.md](../adr/ADR-0007-skill-selection.md)
+  - 採否の全記録: [../adr/ADR-0007.md](../adr/ADR-0007.md)
 
 ## Repository / Git
 

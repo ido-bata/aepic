@@ -1,4 +1,8 @@
 # Worktrunk calls the frontend-neutral worktree lifecycle (see worktree-workflow).
+# Worktree location is user config, not project config: set
+# `worktree-path = "{{ repo_path }}/.tmp/worktrees/{{ branch | sanitize }}"`
+# under `[projects."github.com/ido-bata/aepic"]` in ~/.config/worktrunk/config.toml.
+# `mise run worktree:setup` fails on worktrees created outside .tmp/worktrees/.
 [pre-start]
 setup = "mise run worktree:setup"
 

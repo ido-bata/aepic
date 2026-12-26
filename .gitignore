@@ -1,12 +1,11 @@
-# Dependencies
+# Dependencies / build output.
+# Nested plugin projects (examples/) build into their own target dirs; the
+# anchored /target/ above only covers the workspace root.
 /target/
-# Nested plugin projects (examples/) build into their own target dirs;
-# the anchored /target/ above only covers the workspace root.
 target/
 node_modules/
 
 # Rust
-/target/
 /dist/
 **/*.rs.bk
 Cargo.lock.bak
@@ -18,16 +17,9 @@ Cargo.lock.bak
 .vscode/
 
 # aepic local state
-.worktree.env
 .config/aepic.local.toml
 
-# Temporary investigation / verification artifacts (see docs/development.md)
-.tmp/
-
-# External reference checkouts
-.reference/
-
-# Env: actual values are never committed; only *.example files are
+# Temporary investigation / verification artifacts, agent worktrees and
 .env
 .env.*
 !.env.example
@@ -36,3 +28,59 @@ Cargo.lock.bak
 # Test / coverage output
 coverage/
 *.profraw
+
+# skills:start
+/.agents/skills/agent-delivery-estimation
+/.agents/skills/agent-recovery
+/.agents/skills/code-naming
+/.agents/skills/code-review
+/.agents/skills/correctness-assurance
+/.agents/skills/debug-execution
+/.agents/skills/design-refinement
+/.agents/skills/diagnosing-bugs
+/.agents/skills/engineering-decisions
+/.agents/skills/github-delivery
+/.agents/skills/interaction-discipline
+/.agents/skills/non-interference-execution
+/.agents/skills/onboarding
+/.agents/skills/parallel-orchestration
+/.agents/skills/policy-evaluation
+/.agents/skills/quality-gate
+/.agents/skills/resource-efficiency
+/.agents/skills/sandbox-runtime
+/.agents/skills/security-audit
+/.agents/skills/security-maintenance
+/.agents/skills/skill-selection
+/.agents/skills/system-quality
+/.agents/skills/worktree-workflow
+/.agents/skills/writing-discipline
+/.claude/skills/agent-delivery-estimation
+/.claude/skills/agent-recovery
+/.claude/skills/code-naming
+/.claude/skills/code-review
+/.claude/skills/correctness-assurance
+/.claude/skills/debug-execution
+/.claude/skills/design-refinement
+/.claude/skills/diagnosing-bugs
+/.claude/skills/engineering-decisions
+/.claude/skills/github-delivery
+/.claude/skills/interaction-discipline
+/.claude/skills/non-interference-execution
+/.claude/skills/onboarding
+/.claude/skills/parallel-orchestration
+/.claude/skills/policy-evaluation
+/.claude/skills/quality-gate
+/.claude/skills/resource-efficiency
+/.claude/skills/sandbox-runtime
+/.claude/skills/security-audit
+/.claude/skills/security-maintenance
+/.claude/skills/skill-selection
+/.claude/skills/system-quality
+/.claude/skills/worktree-workflow
+/.claude/skills/writing-discipline
+# skills:end
+
+# Temporary investigation / verification artifacts, agent worktrees and
+# external reference clones (see docs/development.md). This rule stays after
+# every negation pattern so no `!` line can be read as re-including `.tmp/`.
+/.tmp/

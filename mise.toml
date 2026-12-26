@@ -1,5 +1,6 @@
 # aepic development toolchain.
-# Canonical bootstrap: `mise install` (or `mise install --locked` once mise.lock is committed).
+# Canonical bootstrap: `mise install` (or `mise install --locked`), then
+# `mise run skills:install` (or `mise run setup`) to restore .agents/skills/.
 # Run project commands through `mise run <task>` / `mise exec -- ...`.
 
 [tools]
@@ -7,8 +8,16 @@ rust = "1.90.0"
 bun = "1.4.5"
 
 [tasks.setup]
-description = "Install the pinned toolchain and dependencies"
-run = "mise install"
+description = "Install the pinned toolchain and restore the project agent skills"
+run = "mise install && mise run skills:install"
+
+[tasks."skills:install"]
+description = "Restore .agents/skills/ from skills-lock.json (gitignored install)"
+run = "bunx skills install --frozen-lockfile"
+
+[tasks."skills:check"]
+description = "Compare installed skills with upstream without changing files"
+run = "bunx skills check"
 
 [tasks."validate:fast"]
 description = "Fast deterministic checks for worker/ticket feedback (SDK-independent surface)"
@@ -27,7 +36,7 @@ description = "Ticket integration gate: fast checks plus release-shaped build of
 run = "mise run validate:fast && cargo build --workspace --release"
 
 [tasks."validate:release"]
-description = "Release gate for the frozen release-0-1-0 candidate. SDK/AE-dependent verification is added by the release tickets; unexecuted items must be reported, not skipped silently."
+description = "Release gate for the frozen release-0-3-0 candidate. SDK/AE-dependent verification is added by the release tickets and the evidence inventory; unexecuted items must be reported, not skipped silently."
 run = "mise run validate:integration"
 
 [tasks."worktree:setup"]
