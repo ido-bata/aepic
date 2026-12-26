@@ -22,15 +22,13 @@
 // event stream (`NSApp.sendEvent`), the level where Cmd+Z resolves to
 // AE's Undo command — use it for shortcut assertions.
 //
-// Usage: node tests/smoke.mjs [project-dir]
-// Env:   AE_E2E_TRIGGER overrides the trigger path (must match the
-//        plugin's; default $TMPDIR/aepic-e2e-<plugin id>.trigger).
+// Run via `aepic test --e2e`, which verifies the build and provides
+// the per-plugin trigger path.
 
-import { writeFileSync, existsSync, openSync, readSync, closeSync, fstatSync } from 'node:fs';
-import { join } from 'node:path';
+import { writeFileSync, existsSync, openSync, readSync, closeSync, statSync } from 'node:fs';
 
-const trigger = process.env.AE_E2E_TRIGGER
-  ?? join(process.env.TMPDIR ?? '/tmp', 'aepic-e2e.trigger');
+const trigger = process.env.AE_E2E_TRIGGER;
+if (!trigger) throw new Error('Missing AE_E2E_TRIGGER; run aepic test --e2e');
 const result = trigger + '.result';
 
 const FIRST_TIMEOUT_MS = 90_000; // AE launch + plugin load + panel open
@@ -48,15 +46,20 @@ async function waitLine(timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (existsSync(result)) {
-      const size = fstatSync(openSync(result, 'r')).size;
+      const size = statSync(result).size;
       if (size > offset) {
         const fd = openSync(result, 'r');
         const buf = Buffer.alloc(size - offset);
-        readSync(fd, buf, 0, buf.length, offset);
-        closeSync(fd);
-        offset = size;
-        const line = buf.toString('utf8').trim();
-        if (line) return line;
+        try {
+          const bytes = readSync(fd, buf, 0, buf.length, offset);
+          const end = buf.subarray(0, bytes).indexOf(10);
+          if (end >= 0) {
+            offset += end + 1;
+            return buf.toString('utf8', 0, end).trim();
+          }
+        } finally {
+          closeSync(fd);
+        }
       }
     }
     await sleep(200);
@@ -69,8 +72,9 @@ async function cmd(line, timeoutMs = CMD_TIMEOUT_MS) {
   const res = await waitLine(timeoutMs);
   if (res === null) {
     console.log(`FAIL  ${line}  (timeout)`);
-    failures++;
-    return null;
+    // Replies have no request ID. A late reply must never authorize
+    // the next command, especially a mutation or session cleanup.
+    process.exit(1);
   }
   console.log(`      ${line}  ->  ${res}`);
   return res;
@@ -78,7 +82,7 @@ async function cmd(line, timeoutMs = CMD_TIMEOUT_MS) {
 
 function expectOk(res, label) {
   if (res === null) return false;
-  if (!res.startsWith('ok ')) {
+  if (res !== 'ok' && !res.startsWith('ok ')) {
     console.log(`FAIL  ${label}: expected ok, got ${res}`);
     failures++;
     return false;
@@ -138,9 +142,10 @@ async function pollInvoke(name, pred, args, timeoutMs = POLL_TIMEOUT_MS) {
 // session_begin: refuses to touch a project that already has content.
 {
   const res = await cmd('invoke session_begin', FIRST_TIMEOUT_MS);
-  if (expectOk(res, 'invoke session_begin')) {
-    console.log('PASS  session_begin (safe fixture)');
+  if (!expectOk(res, 'invoke session_begin') || JSON.parse(payload(res))?.session !== 'begun') {
+    process.exit(1);
   }
+  console.log('PASS  session_begin (safe fixture)');
 }
 
 // Baseline AE-side observation before any test mutation.
@@ -185,11 +190,11 @@ let snap = null;
   while (Date.now() < deadline) {
     snap = await state();
     const r = snap?.rects?.name_input;
-    if (r && r.w > 0 && r.h > 0) break;
+    if (snap?.comp === 'E2E Comp' && r?.w > 0 && r.h > 0) break;
     await sleep(300);
   }
 }
-if (snap === null || !(snap.rects?.name_input?.w > 0)) {
+if (snap?.comp !== 'E2E Comp' || !(snap.rects?.name_input?.w > 0)) {
   console.log('FAIL  state never published widget rects');
   failures++;
 } else {
@@ -231,6 +236,7 @@ if (snap === null || !(snap.rects?.name_input?.w > 0)) {
 // Click "Create Null Layer": CPUI action -> AEGP -> real layer. The
 // ExtendScript DOM (not the AEGP API under test) confirms the layer.
 const layersBefore = await invoke('comp_layer_count');
+snap = await state();
 if (snap?.rects?.create_button?.w > 0 && layersBefore !== null && layersBefore.layers >= 0) {
   const btn = center(snap.rects.create_button);
   await cmd(`click ${btn.x} ${btn.y}`);
@@ -313,89 +319,74 @@ if (snap?.rects?.create_button?.w > 0 && layersBefore !== null && layersBefore.l
 
 // --- layer labels: UI apply + independent AE-side readback ------------------
 //
-// The remaining layer is 'e2e-null' (the invoker-created layer was undone
-// above). Selection is driven through the `select_layers` invoker; the
-// label itself is applied by a real `click` on the published chip rect,
-// then confirmed through the ExtendScript DOM (`layer_labels`), a
-// different API surface than the AEGP calls under test.
+// The previous Undo left 'e2e-null'. Add two layers below for the batch test.
 
 // Negative paths first: invalid slot and empty selection must fail
 // before any AE mutation.
 {
-  const bad = await cmd('invoke apply_label {"label":99}');
-  if (bad?.startsWith('err ')) console.log('PASS  apply_label rejects invalid slot');
-  else { console.log(`FAIL  apply_label invalid slot: ${bad}`); failures++; }
+  for (const label of [-256, -1, 17, 99, 263, 1.5]) {
+    const bad = await cmd(`invoke apply_label ${JSON.stringify({ label })}`);
+    if (bad?.startsWith('err ') && bad.includes('invalid label slot')) {
+      console.log(`PASS  rejected invalid slot ${label}`);
+    } else { console.log(`FAIL  invalid slot ${label}: ${bad}`); failures++; }
+  }
 
   await invoke('select_layers', { names: [] });
   const none = await cmd('invoke apply_label {"label":3}');
-  if (none?.startsWith('err ')) console.log('PASS  apply_label rejects empty selection');
+  if (none?.startsWith('err ') && none.includes('no layers selected')) console.log('PASS  apply_label rejects empty selection');
   else { console.log(`FAIL  apply_label empty selection: ${none}`); failures++; }
 }
 
-// Select 'e2e-null' and wait for the panel's polled snapshot to show it.
-{
-  const sel = await invoke('select_layers', { names: ['e2e-null'] });
-  if (sel?.selected === 1) console.log('PASS  select_layers invoker');
-  else { console.log(`FAIL  select_layers: ${JSON.stringify(sel)}`); failures++; }
-
-  let snap2 = null;
-  const deadline = Date.now() + POLL_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    snap2 = await state();
-    if (snap2?.layers?.length === 1 && snap2.layers[0].name === 'e2e-null') break;
-    await sleep(300);
+// Use distinct initial labels so partial undo cannot pass. The third
+// layer is an unselected control, observed through the ExtendScript DOM.
+async function checkLabelBatch() {
+  await invoke('create_null', { name: 'Second' });
+  await invoke('create_null', { name: 'Control' });
+  for (const [name, label] of [['e2e-null', 2], ['Second', 4], ['Control', 6]]) {
+    const selected = await invoke('select_layers', { names: [name] });
+    if (selected?.selected !== 1) throw new Error(`cannot select ${name}`);
+    const result = await invoke('apply_label', { label });
+    if (result?.applied !== 1) throw new Error(`cannot initialize ${name}`);
   }
-  const chip = snap2?.rects?.label_7;
-  if (!(snap2?.layers?.length === 1) || !(chip?.w > 0)) {
-    console.log(`FAIL  selection/chip not published: ${JSON.stringify(snap2?.layers)} ${JSON.stringify(chip)}`);
-    failures++;
-  } else {
-    console.log('PASS  panel snapshot shows selected layer + label chips');
+  const before = 'Control=6;Second=4;e2e-null=2';
+  if ((await invoke('layer_labels'))?.labels !== before) throw new Error('wrong label fixture');
+  const names = ['Second', 'e2e-null'];
+  if ((await invoke('select_layers', { names }))?.selected !== 2) throw new Error('wrong selection');
 
-    // Baseline label via the independent DOM readback (`name=label;...`).
-    const before = await invoke('layer_labels');
-    const beforeEntry = before?.labels
-      ?.split(';')
-      .find((e) => e.startsWith('e2e-null='));
-    const beforeLabel = beforeEntry?.split('=')[1];
-
-    // Click label chip 7 — real CPUI hit-test -> apply to selection.
-    const c = center(chip);
-    await cmd(`click ${c.x} ${c.y}`);
-
-    const after = await pollInvoke(
-      'layer_labels',
-      (v) => v.labels === 'e2e-null=7'
-    );
-    if (after !== null) {
-      console.log('PASS  label 7 applied via UI click (ExtendScript readback)');
-    }
-
-    // Panel snapshot agrees (same AEGP read path, but proves the UI
-    // state the user sees). `state` is a protocol verb, not an invoker,
-    // so poll it directly.
-    {
-      let saw = false;
-      const deadline2 = Date.now() + POLL_TIMEOUT_MS;
-      while (Date.now() < deadline2) {
-        const s = await state();
-        if (s?.layers?.[0]?.label === 7) { saw = true; break; }
-        await sleep(300);
+  async function waitSelection(expected) {
+    const deadline = Date.now() + POLL_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const s = await state();
+      if (s?.view === 'labels' && s.layers?.length === names.length &&
+          names.every((name, i) => s.layers.some(l => l.name === name && l.label === expected[i] && !l.locked))) {
+        return s;
       }
-      if (saw) console.log('PASS  panel snapshot reflects label 7');
-      else { console.log('FAIL  panel snapshot never showed label 7'); failures++; }
+      await sleep(300);
     }
-
-    // One Cmd+Z (OS-level) must revert the whole batch in a single undo.
-    await cmd('key_os z cmd');
-    const undone = await pollInvoke(
-      'layer_labels',
-      (v) => v.labels === `e2e-null=${beforeLabel}`
-    );
-    if (undone !== null) {
-      console.log(`PASS  single undo reverted label batch (back to ${beforeLabel})`);
-    }
+    throw new Error(`panel did not reflect selection labels ${expected}`);
   }
+
+  await waitSelection([4, 2]);
+  for (const slot of [7, 0]) {
+    const chip = (await state())?.rects?.[`label_${slot}`];
+    if (!(chip?.w > 0 && chip.h > 0)) throw new Error(`missing chip ${slot}`);
+    const { x, y } = center(chip);
+    if (!expectOk(await cmd(`click ${x} ${y}`), 'label click')) return;
+    const expected = `Control=6;Second=${slot};e2e-null=${slot}`;
+    if (!await pollInvoke('layer_labels', v => v.labels === expected)) return;
+    await waitSelection([slot, slot]);
+    if (!expectOk(await cmd('key_os z cmd'), 'Undo')) return;
+    if (!await pollInvoke('layer_labels', v => v.labels === before)) return;
+    await waitSelection([4, 2]);
+    console.log(`PASS  slot ${slot}: both labels changed and reverted in one Undo; control unchanged`);
+  }
+}
+
+try {
+  await checkLabelBatch();
+} catch (error) {
+  console.log(`FAIL  label batch: ${error.message}`);
+  failures++;
 }
 
 // --- components catalog ----------------------------------------------------
@@ -420,10 +411,9 @@ if (snap?.rects?.create_button?.w > 0 && layersBefore !== null && layersBefore.l
     while (Date.now() < deadline) {
       const s = await state();
       const r = s?.rects?.[key];
-      if (r?.w > 0) {
+      if (r?.w > 0 && r.h > 0) {
         const c = center(r);
-        await cmd(`click ${c.x} ${c.y}`);
-        return true;
+        return expectOk(await cmd(`click ${c.x} ${c.y}`), key);
       }
       await sleep(300);
     }
@@ -472,11 +462,18 @@ if (snap?.rects?.create_button?.w > 0 && layersBefore !== null && layersBefore.l
         let ok = false;
         while (Date.now() < deadline) {
           const s2 = await state();
-          if (s2?.catalog?.clicks >= 1) { ok = true; break; }
+          if (s2?.catalog?.clicks === 1) { ok = true; break; }
           await sleep(300);
         }
-        if (ok) console.log('PASS  catalog button click counted');
-        else { console.log('FAIL  button clicks never incremented'); failures++; }
+        if (!ok) {
+          console.log('FAIL  expected exactly one catalog click');
+          failures++;
+        } else if (await clickRect('catalog_reset') && (await state())?.catalog?.clicks === 0) {
+          console.log('PASS  catalog counter increments and resets');
+        } else {
+          console.log('FAIL  catalog reset did not clear the counter');
+          failures++;
+        }
       } else {
         console.log('FAIL  catalog_button rect never appeared');
         failures++;
@@ -523,6 +520,9 @@ if (snap?.rects?.create_button?.w > 0 && layersBefore !== null && layersBefore.l
   const res2 = await invoke('session_end');
   if (res2 !== null && res2.closed === true) {
     console.log('PASS  session_end closed the test project');
+  } else {
+    console.log('FAIL  session_end did not confirm closure');
+    failures++;
   }
 }
 

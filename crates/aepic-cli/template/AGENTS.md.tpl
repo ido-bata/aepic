@@ -28,10 +28,56 @@ reverts the batch). The **Components** view (`src/catalog.rs`) is a
 live gallery of the pinned CPUI widget set — grid/layout, a bundled
 sample image (`assets/`, `include_str!` + `Bitmap::from_png`), and
 interactive controls with disabled/empty states. It is sample code:
-delete `mod catalog;` and the `View::Components` branch in `ui.rs` to
-ship the app without the gallery. For the full CPUI API beyond the
-catalog, read the `cpui` crate source in your cargo registry — the
-catalog demonstrates the common subset, not all of it.
+removing it is safe but touches every place the gallery appears —
+`src/catalog.rs` itself, the `mod catalog;` line in `src/lib.rs`, and
+in `src/ui.rs` the `use crate::catalog` import, the `catalog` field and
+its initializer, the `View::Components` variant and its `View::name`
+arm, the `render_nav` method and its call in `ui()` (the nav exists
+only to reach the catalog), the `View::Components` match branch, the
+`catalog` parameter and argument of `harness::publish` together with
+its `catalog.rects` loop and `catalog` JSON field, the catalog block
+in `tests/smoke.mjs`, and the `assets/` sample image.
+
+Widget map (see `src/catalog.rs` for working examples of each):
+
+| Widget | CPUI call |
+| --- | --- |
+| headings / text | `ui.heading(..)`, `ui.text(..)` (+ `.text_sm().muted()`) |
+| buttons | `ui.button(..)` (+ `.primary()`, `.disabled(..)`, `.response()`) |
+| checkbox / toggle / switch | `ui.checkbox(&mut b, ..)`, `ui.toggle(..)`, `ui.switch(..)` |
+| radio / select / tabs / segmented | `ui.radio(&mut v, val, ..)`, `ui.select(&mut i, &OPTS)`, `ui.tabs(..)`, `ui.segmented(&mut view)` |
+| inputs | `ui.text_input(&mut s)`, `ui.number_input(&mut f, range)`, `ui.slider(&mut f, range)` |
+| list / table | `ui.list(n).show(..)`, `ui.table(&cols, n).show(..)` |
+| image / custom paint | `ui.image(bitmap)`, `ui.canvas(w, h).paint(..)` |
+| layout | `ui.row()`, `ui.column()`, `ui.grid(min_px)`, `ui.card()`, `ui.scroll()`, `ui.container(style)`, `ui.separator()` |
+
+`ui.grid(min_px)` auto-fits as many `<min_px>` columns as the panel
+width allows; `gap()` sets the spacing between cells, and
+`card().col_span(n)` lets one cell cover `n` columns (set `col_span`
+before `children`, which consumes the container).
+
+Bundled artwork lives in `assets/` as base64 text (see its `NOTES.md`
+for the swap procedure): `include_str!` makes a missing file a build
+error, while a corrupt or non-PNG payload degrades to a muted
+"failed to decode" note in the catalog instead of crashing. The bytes
+are compiled into the plugin, so they ship inside the `.bundle`
+installed under MediaCore — no runtime file lookup.
+
+For the full CPUI API beyond the catalog, read the `cpui` crate source
+in your cargo registry — the catalog demonstrates the common subset,
+not all of it.
+
+## Extending the panel
+
+Add controls inside the render functions where they belong — they are
+ordinary CPUI calls and the click reads off the response. For example,
+a "Clear name" button next to the name input in `render_routes`:
+
+```rust
+if ui.button("Clear name").response().clicked() {
+    self.layer_name.clear();
+}
+```
 
 ## The three routes
 
@@ -74,9 +120,13 @@ catalog demonstrates the common subset, not all of it.
 bun install          # once — provides tsc/esbuild/types-for-adobe
 aepic test           # = --unit: cargo test (build.rs runs the TS pipeline)
 aepic build --install
-aepic test --e2e     # builds with the e2e feature, launches AE,
-                     # runs tests/smoke.mjs
+aepic test --e2e     # builds with the e2e feature, launches a dedicated
+                     # disposable AE instance, runs tests/smoke.mjs
 ```
+
+`aepic test --e2e` drives a dedicated disposable AE session only: it
+refuses to run while After Effects is already running — quit AE first,
+then retry.
 
 `--e2e` builds are for testing only: they enable the file protocol and
 auto-show the panel, and `aepic build` refuses `--release --e2e` and
@@ -111,10 +161,11 @@ append to `<trigger>.result` as `ok <payload>` / `err <message>`:
 `click`/`key` inject at the PanelBackend/CPUI dispatch level — they
 exercise CPUI hit-testing, actions, AEGP calls and responder-chain
 forwarding, but not menu key equivalents or OS-level event delivery
-(`key_os` covers that level). `session_begin` refuses to
-run against a project that already has items, and `session_end` closes
-the test project without saving, so the suite never modifies a user's
-AE session.
+(`key_os` covers that level). `session_begin` refuses to run against a
+project that already has items. Use a disposable session and do not
+switch projects or edit it during the test; `session_end` closes the
+active project without saving. After testing, quit the test instance
+and reinstall the normal bundle with `aepic build --install`.
 
 Plugin state/invokers are registered through `aepic_core::harness`
 (see the `harness` module in `src/ui.rs`).

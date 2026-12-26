@@ -16,12 +16,3 @@ aepic-core = { path = "../aepic-core", version = "0.3.0", features = ["e2e"] }
 aepic-sys = { path = "../aepic-sys", version = "0.3.0" }
 include_dir = "0.7"
 toml = "0.8"
-
-# CGEvent bindings let `aepic test --e2e` dismiss AE's modal startup
-# dialog non-intrusively (posted to the process, no focus steal).
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-core-graphics = { version = "0.3.2", features = [
-    "CGEvent",
-    "CGEventSource",
-    "CGEventTypes",
-] }

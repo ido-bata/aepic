@@ -9,7 +9,7 @@ A Rust framework and template foundation for building **Adobe After Effects AEGP
 
 ## Status
 
-**v0.3.0 release candidate** (v0.2.0 released). `aepic new` scaffolds a working starter: a layer-label tool for After Effects plus a live Components catalog demonstrating the CPUI widget set, bundled image assets, and grid layouts. `aepic build --install` / `aepic test` build, install, and verify the plugin end to end on macOS Apple Silicon. Windows, notarization, and hot reload are post-PoC (see the [design document](docs/aepic-design-v0.1.md)). Development happens on the `release-0-3-0` integration line; see the [release plan](docs/release.md).
+**v0.2.0 released; v0.3.0 in development.** The published 0.2.x CLI scaffolds a buildable AEGP panel plugin that `aepic build --install` / `aepic test` verify end to end on macOS Apple Silicon. The in-development 0.3.0 line upgrades `aepic new` to a working starter — a layer-label tool plus a live Components catalog of the CPUI widget set. Windows, notarization, and hot reload are post-PoC (see the [design document](docs/aepic-design-v0.1.md)). Development happens on the `release-0-3-0` integration line; see the [release plan](docs/release.md).
 
 ## Platform support
 
@@ -25,24 +25,28 @@ Install the CLI from crates.io (no repo checkout needed):
 
 ```sh
 cargo install aepic-cli
-aepic --version    # aepic 0.3.0 — CLI, template, and framework share this version
+aepic --version    # 0.2.x — the CLI, template, and framework share one version
 ```
 
-Scaffold and verify a project:
+Scaffold and verify a project (published 0.2.x flow):
 
 ```sh
 aepic new my-plugin          # scaffold from the template embedded in the CLI
 cd my-plugin
 bun install                  # provides tsc / esbuild / types-for-adobe
 aepic build --install        # TS check → ES3 bundle → stubs → .bundle → MediaCore
-aepic test --e2e             # launches AE in the background, runs tests/smoke.mjs
+aepic test                   # unit tests, no AE required
 ```
 
 The generated `Cargo.toml` pins the framework crates (`aepic-core`, `aepic-panel`, `aepic-sys`, `aepic-build`) to the crates.io version matching the CLI that created it, so a project keeps resolving its dependencies after it is moved to another machine or path — no absolute paths are written into the manifest.
 
-The generated project opens on a working **layer-label tool**: select layers in the AE timeline and click a label chip to tag them all in one undoable step. A second **Components** view is a live catalog of the CPUI widgets the project can use — auto-fit grids, a bundled sample image (contain/stretch/cover), and interactive controls with disabled and empty states. Both live in the generated source (`src/ui.rs`, `src/catalog.rs`); the generated `AGENTS.md` maps every file to its role and explains how to remove the catalog when you don't need it.
+The generated project carries its own `AGENTS.md` explaining the editable surface, the three integration routes (CPUI state / direct AEGP / typed ExtendScript bridge), and the verification commands.
 
-The generated project carries its own `AGENTS.md` explaining the editable surface, the three integration routes (CPUI state / direct AEGP / typed ExtendScript bridge), and the verification commands. `aepic test --e2e` builds with the `e2e` feature — a test-only boundary that must never ship in a release build.
+### Upcoming: v0.3.0 (not yet on crates.io)
+
+The 0.3.0 line changes what `aepic new` scaffolds. The generated project opens on a working **layer-label tool**: select layers in the AE timeline and click a label chip to tag them all in one undoable step. A second **Components** view is a live catalog of the CPUI widgets the project can use — auto-fit grids, a bundled sample image (contain/stretch/cover), and interactive controls with disabled and empty states. Both live in the generated source (`src/ui.rs`, `src/catalog.rs`); the generated `AGENTS.md` maps every file to its role and explains how to remove the catalog when you don't need it.
+
+In 0.3.0, `aepic test --e2e` refuses to start while AE is running. Use a disposable session for `tests/smoke.mjs` and never distribute the test build. Until 0.3.0 is published, use the [isolated registry procedure](docs/release.md#registry-依存構成の-freeze-前検証隔離-local-registry) to resolve the starter's unpublished dependencies.
 
 ## Quick start (contributors)
 

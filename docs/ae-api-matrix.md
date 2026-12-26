@@ -21,7 +21,7 @@ script bridge で代替）
 | AEGP_UtilitySuite6 | 6 | undo group・idle 起こし・script 実行 |
 | AEGP_MemorySuite1 | 1 | AE メモリハンドル確保/解放（内部用） |
 | AEGP_ProjSuite6 | 6 | project 列挙・root folder・path・`AEGP_NewProject`（aepic 未使用: 名称指定不可） |
-| AEGP_LayerSuite9 | 9 | レイヤー名・flag・時刻・プロパティ・`AEGP_GetLayerID`/`GetLayerFromLayerID`（handle 再解決） |
+| AEGP_LayerSuite9 | 9 | レイヤー名・flag・時刻・プロパティ・`AEGP_GetLayerID`/`GetLayerFromLayerID`（handle 再解決）・`AEGP_GetLayerLabel`/`AEGP_SetLayerLabel` |
 | AEGP_StreamSuite7 | 7 | stream 値の get/set |
 | AEGP_KeyframeSuite5 | 5 | キーフレーム列挙・挿入・削除・補間 |
 | AEGP_CollectionSuite2 | 2 | comp 選択レイヤーの列挙・構築（`set_selected_layers`） |

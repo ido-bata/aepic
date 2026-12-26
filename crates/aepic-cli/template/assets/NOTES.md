@@ -9,6 +9,9 @@ released under CC0-1.0 — replace it freely (keep it a PNG; encode with
 
 Assets are compiled into the plugin binary (`include_str!` +
 `Bitmap::from_png`, see `src/catalog.rs`), so they ship inside the
-normal `.plugin` bundle: no CWD, checkout path, or network access is
-needed at run time. To add artwork, drop a PNG here, base64-encode it,
-and decode it the same way in Rust.
+normal `.bundle` installed under MediaCore: no CWD, checkout path, or
+network access is needed at run time. A missing `.b64` file fails the
+build at `include_str!` time; a corrupt or non-PNG payload decodes to
+`None` and the catalog shows a muted "failed to decode" note instead
+of crashing. To add artwork, drop a PNG here, base64-encode it, and
+decode it the same way in Rust.

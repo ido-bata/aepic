@@ -149,7 +149,6 @@ dependencies = [
  "aepic-core",
  "aepic-sys",
  "include_dir",
- "objc2-core-graphics",
  "toml",
 ]
 

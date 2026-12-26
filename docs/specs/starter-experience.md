@@ -15,7 +15,7 @@ Target release: v0.3.0 (`release-0-3-0`)
 | 領域 | パス | 役割 | 消した場合 |
 | --- | --- | --- | --- |
 | App（実用画面） | `src/ui.rs` の `View::Labels`、`src/actions.rs`、`src/logic.rs` | レイヤーラベルツール本体。AE 選択状態の polling、ラベル適用（単一 undo group）、Routes（導線 A/B/C の実例） | 機能の中核。残す |
-| Components（カタログ） | `src/catalog.rs`、`View::Components`、e2e の `catalog_*` rects | grid/media/widget の動作見本。サンプル機能であり framework ではない | `mod catalog;` と `View::Components` 分岐を消せば App はそのまま動く |
+| Components（カタログ） | `src/catalog.rs`、`View::Components`、e2e の `catalog_*` rects | grid/media/widget の動作見本。サンプル機能であり framework ではない | `src/catalog.rs` 自体、`lib.rs` の `mod catalog;`、`ui.rs` の `use crate::catalog`・`catalog` フィールド・`View::Components` variant と `View::name` arm・`render_nav` メソッドとその呼出・match 分岐、`harness::publish` の `catalog` 引数・`catalog.rects` ループ・`catalog` JSON フィールド、`tests/smoke.mjs` の catalog block、`assets/` を消せば App はそのまま動く |
 | Assets | `assets/` | カタログ用サンプル画像（base64 PNG）と差替え手順 | カタログと同時に不要になる |
 
 - カタログの widget state は `CatalogState`（`src/catalog.rs`）に閉じ、App 側の state・AE 呼び出しと共有しない。
