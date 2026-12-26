@@ -58,6 +58,20 @@ issue #35 により、v0.2.0 から framework crates を crates.io に公開す�
    - `cargo publish` を依存順（`aepic-sys` → `aepic-build` → `aepic-core` → `aepic-panel` → `aepic-cli`）で実行する。各 crate の publish 検証 build は上流 crate が registry に存在してから通る。
    - publish 後、隔離環境で `cargo install aepic-cli` → `aepic new` → `aepic test` を再現し、生成 project が crates.io 版 framework で build/test できることを確認する。
 
+### Starter の監督下受入
+
+`bun scripts/check/starter-acceptance.mts normal` と `bun scripts/check/starter-acceptance.mts e2e` は別々に判定する。どちらも [#68](https://github.com/ido-bata/aepic/issues/68) の上流接続前は配置せず `BLOCKED`（終了値 2）を返す。`mise run validate:release` に含む fake 試験は操作順と失敗時の復元だけを検証し、実機の合格には数えない。
+
+| 対象 | 配置前に必要な許可と確認 |
+| --- | --- |
+| 共通 | 候補 SHA・署名済み bundle・専有対象の一致、配置、起動、読込確認、テスト開始・fixture 作成、DOM 観測、終了、所有物の復元 |
+| 通常版 | 対象限定撮影、パネル入力、スクロール、リサイズ、Timeline 観測、Undo。各幅の実画像と操作前後・Undo 後の全層を #54 で照合 |
+| E2E 版 | 専用の一時ファイル、ready の識別子と build hash の一致、プロトコル入力、`key_os` の個別承認。通常版の画面証拠には使わない |
+
+上流の [実行境界](https://github.com/ido-bata/ae-a8n/issues/636) と [公開入口](https://github.com/ido-bata/ae-a8n/issues/675) が専有ディレクトリと操作権限を保証し、対象変化や応答不明時は再送せず停止する。終了・プロトコルファイル回収を確認してから配置を戻す。確認不能なら `CLEANUP_PENDING` として上流で隔離し、再利用しない。設定変更は許可対象外。
+
+開発用 `aepic test --e2e` は代替入口ではない。同名配置の置換後にも起動拒否があり、App Nap 設定の変更と復元を試み、`open -g` と OS 入力を使う。AE の終了や配置の復元は保証しない。
+
 ### registry 依存構成の freeze 前検証（隔離 local registry）
 
 template が crates.io `version` pin を生成する以上、公開前に「publish 済み manifest が正しく解決されるか」を crates.io 抜きで証明する必要がある。以下の手順で local registry を組み、手動 repin 無しの install→new→build/test を再現する（v0.2.0 で実施済み）:
