@@ -39,6 +39,9 @@ pub struct NativeAppearance {
 impl NativeAppearance {
     /// Read only the supported display candidates and requested diagnostics.
     pub fn read(ae: &Ae, sample_labels: bool) -> Self {
+        if !SDK_PRESENT {
+            return Self::default();
+        }
         let Some(suite) = ae.appearance() else {
             return Self::default();
         };
@@ -251,11 +254,11 @@ impl RefreshSchedule {
         shown: Option<bool>,
         resolve: impl FnOnce(RefreshPlan) -> T,
     ) -> Option<T> {
-        if self.resolving.get() {
-            return None;
-        }
         if shown == Some(false) {
             self.hidden.set(true);
+            return None;
+        }
+        if self.resolving.get() {
             return None;
         }
 
@@ -381,5 +384,22 @@ mod tests {
         assert_eq!(first, Some(BOTH));
         assert_eq!(at(), Some(BOTH));
         assert_eq!(at(), None);
+    }
+
+    #[test]
+    fn hidden_observation_during_resolution_forces_resume() {
+        let schedule = RefreshSchedule::default();
+        let t = Instant::now();
+        assert_eq!(
+            schedule.refresh_if_due(t, Some(true), |plan| {
+                assert_eq!(schedule.refresh_if_due(t, Some(false), |_| ()), None);
+                plan
+            }),
+            Some(BOTH)
+        );
+        assert_eq!(
+            schedule.refresh_if_due(t + Duration::from_millis(1), Some(true), |plan| plan),
+            Some(BOTH)
+        );
     }
 }

@@ -40,6 +40,8 @@ use objc2_quartz_core::CATransaction;
 
 use crate::cpui_host::{CpuiHost, FrameImage, FrameOutcome, KeyInput};
 
+type Background = (f64, f64, f64);
+
 /// Platform-side contract the view drives; implemented by [`CpuiHost`].
 pub trait PanelBackend: 'static {
     /// Logical size in points and backing scale factor.
@@ -118,6 +120,7 @@ struct PanelViewIvars {
     geometry: Cell<(f32, f32, f32)>,
     presented_background: Cell<Option<(f64, f64, f64)>>,
     awaiting_image: Cell<bool>,
+    pending_image: RefCell<Option<(FrameImage, Background)>>,
 }
 
 define_class!(
@@ -343,6 +346,7 @@ impl AepicPanelView {
             geometry: Cell::new((0.0, 0.0, 1.0)),
             presented_background: Cell::new(None),
             awaiting_image: Cell::new(false),
+            pending_image: RefCell::new(None),
         });
         // SAFETY: NSView's `init` signature is correct.
         unsafe { msg_send![super(this), init] }
@@ -353,10 +357,8 @@ impl AepicPanelView {
         slot.as_mut().map(|b| f(&mut **b))
     }
 
-    fn with_input_backend(&self, f: impl FnOnce(&mut dyn PanelBackend)) {
-        if !self.ivars().awaiting_image.get() {
-            self.with_backend(f);
-        }
+    fn with_input_backend(&self, f: impl FnOnce(&mut dyn PanelBackend)) -> bool {
+        !self.ivars().awaiting_image.get() && self.with_backend(f).is_some()
     }
 
     fn backend_ime_active(&self) -> bool {
@@ -391,22 +393,25 @@ impl AepicPanelView {
             .is_some()
         {
             self.ivars().geometry.set(geometry);
+            self.ivars().pending_image.take();
             self.render_frame();
         }
     }
 
     /// Shared `keyDown:` decision: editing keys go to CPUI, everything
     /// else is forwarded down the responder chain (spec US3).
-    fn dispatch_key_down(&self, event: &NSEvent) {
+    fn dispatch_key_down(&self, event: &NSEvent) -> bool {
         self.sync_modifiers(event);
         if !self.backend_ime_active() {
             self.forward_key(event);
-            return;
+            return true;
         }
         if let Some(input) = key_input(event) {
-            self.with_input_backend(|b| b.key(input));
+            let delivered = self.with_input_backend(|b| b.key(input));
             self.render_frame();
+            return delivered;
         }
+        false
     }
 
     /// Runs frames until the outcome settles, applying each result.
@@ -426,16 +431,37 @@ impl AepicPanelView {
     }
 
     fn apply_outcome(&self, outcome: FrameOutcome, background: Option<(f64, f64, f64)>) -> bool {
-        if !self.present_frame(outcome.image.as_ref(), background) && background.is_some() {
-            self.ivars().awaiting_image.set(true);
-            self.with_backend(|b| b.retry_image());
-            self.schedule_wake(Instant::now() + Duration::from_millis(100));
-            return false;
-        }
-        self.apply_cursor(outcome.cursor);
+        // Copy and cut emit text once, even when this frame needs a presentation retry.
         if let Some(text) = outcome.clipboard {
             write_clipboard(&text);
         }
+        let pending = self.ivars().pending_image.take();
+        let image = if let Some(background) = background {
+            outcome.image.or_else(|| {
+                pending
+                    .filter(|(_, previous_background)| *previous_background == background)
+                    .map(|(image, _)| image)
+            })
+        } else {
+            self.ivars().awaiting_image.set(false);
+            outcome.image
+        };
+        if !self.present_frame(image.as_ref(), background) {
+            if let Some(background) = background {
+                // Keep the pixels with their background for a platform-only retry.
+                if let Some(image) = image {
+                    self.ivars().awaiting_image.set(true);
+                    self.ivars()
+                        .pending_image
+                        .replace(Some((image, background)));
+                }
+                self.with_backend(|b| b.retry_image());
+                self.update_first_responder(outcome.ime_active);
+                self.schedule_wake(Instant::now() + Duration::from_millis(100));
+                return false;
+            }
+        }
+        self.apply_cursor(outcome.cursor);
         self.update_first_responder(outcome.ime_active);
         match outcome.wake {
             Some(at) => self.schedule_wake(at),
@@ -550,10 +576,10 @@ impl AepicPanelView {
                     return "err click needs <x> <y>".into();
                 };
                 match (x.parse::<f32>(), y.parse::<f32>()) {
-                    (Ok(x), Ok(y)) => {
-                        self.simulate_click(x, y);
-                        "ok".into()
-                    }
+                    (Ok(x), Ok(y)) => match self.simulate_click(x, y) {
+                        Ok(()) => "ok".into(),
+                        Err(e) => format!("err {e}"),
+                    },
                     _ => "err click coords must be numbers".into(),
                 }
             }
@@ -608,12 +634,19 @@ impl AepicPanelView {
 
     /// Primary-button click at logical (top-left origin) panel coords.
     #[cfg(feature = "e2e")]
-    fn simulate_click(&self, x: f32, y: f32) {
-        self.with_input_backend(|b| b.pointer(Some((x, y))));
-        self.with_input_backend(|b| b.primary_button(true));
+    fn simulate_click(&self, x: f32, y: f32) -> Result<(), &'static str> {
+        if !self.with_input_backend(|b| {
+            b.pointer(Some((x, y)));
+            b.primary_button(true);
+        }) {
+            return Err("panel click not dispatched");
+        }
         self.render_frame();
-        self.with_input_backend(|b| b.primary_button(false));
+        if !self.with_input_backend(|b| b.primary_button(false)) {
+            return Err("panel click interrupted after button down");
+        }
         self.render_frame();
+        Ok(())
     }
 
     /// Synthetic `keyDown:` routed through [`Self::dispatch_key_down`], so
@@ -644,8 +677,11 @@ impl AepicPanelView {
                 key_code,
             )
         .ok_or_else(|| "failed to build synthetic key event".to_string())?;
-        self.dispatch_key_down(&event);
-        Ok(())
+        if self.dispatch_key_down(&event) {
+            Ok(())
+        } else {
+            Err("panel key not dispatched".into())
+        }
     }
 
     /// This view as `AnyObject` (for APIs typed on the root class).
