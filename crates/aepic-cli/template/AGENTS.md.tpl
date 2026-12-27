@@ -99,18 +99,6 @@ For the full CPUI API beyond the catalog, read the `cpui` crate source
 in your cargo registry — the catalog demonstrates the common subset,
 not all of it.
 
-## Extending the panel
-
-Add controls inside the render functions where they belong — they are
-ordinary CPUI calls and the click reads off the response. For example,
-a "Clear name" button next to the name input in `render_routes`:
-
-```rust
-if ui.button("Clear name").response().clicked() {
-    self.layer_name.clear();
-}
-```
-
 ## The three routes
 
 - **Route A — CPUI state**: UI state lives in `PanelApp`; assert it in
