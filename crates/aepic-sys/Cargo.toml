@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "FFI bindings to the local Adobe After Effects SDK (never bundled)"
 
+[features]
+sdk-required = []
+
 [dependencies]
 
 [build-dependencies]

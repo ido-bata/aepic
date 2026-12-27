@@ -81,6 +81,10 @@ fn main() {
         );
         loc.root
     });
+    assert!(
+        sdk_root.is_some() || env::var_os("CARGO_FEATURE_SDK_REQUIRED").is_none(),
+        "a genuine After Effects SDK is required to build plugin bundles; run `aepic doctor`"
+    );
 
     let (header, clang_args): (PathBuf, Vec<String>) = match &sdk_root {
         Some(root) => {

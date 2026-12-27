@@ -43,7 +43,7 @@ jobs:
           [source.candidate]
           local-registry = "$proof/registry"
           EOF
-      - name: Install the CLI and verify both generated projects without AE
+      - name: Verify generated projects and refuse plugin bundles without the SDK
         shell: bash
         env:
           CARGO_NET_OFFLINE: 'true'
@@ -79,10 +79,14 @@ jobs:
                   }
                 }
               '
-              "$cli" build --release --install --plugins-dir "$STARTER_PROOF/$variant-install"
-              bundle=$(find "$STARTER_PROOF/$variant-install" -maxdepth 1 -name '*.bundle' -type d)
-              test -n "$bundle"
-              codesign --verify --strict "$bundle"
-              test -s "$bundle/Contents/Resources/$variant.rsrc"
+              cargo check --release --locked
+              install_dir="$STARTER_PROOF/$variant-install"
+              if "$cli" build --release --install --plugins-dir "$install_dir" > "$STARTER_PROOF/$variant-build.log" 2>&1; then
+                echo "Plugin bundle unexpectedly built without the After Effects SDK" >&2
+                exit 1
+              fi
+              cat "$STARTER_PROOF/$variant-build.log"
+              grep -F 'a genuine After Effects SDK is required to build plugin bundles' "$STARTER_PROOF/$variant-build.log"
+              test ! -e "$install_dir"
             )
           done

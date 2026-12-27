@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 # Link the cdylib as a Mach-O bundle for After Effects (`ld -bundle`).
 # Off by default so test binaries stay executables; the packaging flow
 # (`aepic build` / `aepic package`) enables it.
-plugin-bundle = []
+plugin-bundle = ["aepic-sys/sdk-required"]
 # Non-intrusive E2E file protocol + plugin test hooks. Never enabled for
 # release plugins; `aepic build --e2e` / `aepic test` turn it on.
 # CGEvent bindings back the `key_os` OS-level injection command.

@@ -39,6 +39,9 @@ pub struct NativeAppearance {
 impl NativeAppearance {
     /// Read only the supported display candidates and requested diagnostics.
     pub fn read(ae: &Ae, sample_labels: bool) -> Self {
+        if !SDK_PRESENT {
+            return Self::default();
+        }
         let Some(suite) = ae.appearance() else {
             return Self::default();
         };
