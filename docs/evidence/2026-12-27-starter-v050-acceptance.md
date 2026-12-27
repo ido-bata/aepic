@@ -16,6 +16,21 @@
 | v0.5.0 の配布依存 | `cargo package --workspace --no-verify --locked --offline` で5 crate を梱包。梱包済みソースからコンパイルした CLI の `new` を実行し、無修正の生成物に対する `cargo metadata --offline --filter-platform aarch64-apple-darwin` が隔離レジストリから4つの aepic 依存すべてを `0.5.0` で解決。`Cargo.lock` の checksum は各 `.crate` と一致 | パッケージ化と依存解決。隔離 `cargo install`、隔離環境での Rust コンパイル、bundle 組立は未実施 |
 | 旧 `plugin!` | `examples/layerbatch` のテーマ指定なしの展開を macOS のローカル SDK 型で型検査 | マクロ互換の証拠。旧プラグインを起動していない |
 
+## 画面外比較
+
+旧 `b4e3729` と [#87 の Starter](https://github.com/ido-bata/aepic/pull/87) の描画コードを、同じ CPUI 0.1.4・macOS・高さ560pt・backing scale 2×で実行した。AE は起動せず、レイヤー名・ラベル・ロック状態は固定入力。旧版は固定パネル背景、新版はホスト未取得時の代替背景に、透明な描画画素を合成した。画像は上端を含む初期表示で、スクロール後のビューは含まない。
+
+| ビュー | 230pt（旧 → 新） | 360pt（旧 → 新） | 640pt（旧 → 新） |
+| --- | --- | --- | --- |
+| Labels・混在 | [旧](starter-v050/before-mixed-230.webp) → [新](starter-v050/after-mixed-230.webp) | [旧](starter-v050/before-mixed-360.webp) → [新](starter-v050/after-mixed-360.webp) | [旧](starter-v050/before-mixed-640.webp) → [新](starter-v050/after-mixed-640.webp) |
+| Labels・全ロック | [旧](starter-v050/before-locked-230.webp) → [新](starter-v050/after-locked-230.webp) | [旧](starter-v050/before-locked-360.webp) → [新](starter-v050/after-locked-360.webp) | [旧](starter-v050/before-locked-640.webp) → [新](starter-v050/after-locked-640.webp) |
+| Components | [旧](starter-v050/before-components-230.webp) → [新](starter-v050/after-components-230.webp) | [旧](starter-v050/before-components-360.webp) → [新](starter-v050/after-components-360.webp) | [旧](starter-v050/before-components-640.webp) → [新](starter-v050/after-components-640.webp) |
+
+- **改善:** 重複タイトルを除き、下線ナビゲーションと24ptチップで Labels の縦方向の占有を減らした。230pt では長いレイヤー名を省略しても、ラベル番号とロック表示が残る。全ロックになると操作不可の理由と無効なチップを表示する。
+- **不変:** 旧版・新版とも17スロットと混在状態を表示する。色は AE のカスタム設定を表さない。
+- **退行と再検証:** Components の可変幅スライダーが親の幅指定なしでは潰れた。親の列と行を幅いっぱいにして修正し、3幅でトラックが伸び、中央クリックで値が変わることを回帰試験で確認した。
+- **AE 標準との差:** [標準 UI の参照](https://github.com/ido-bata/aepic/blob/04b4be4c9668d988cabad99fa8fe9cd151d72772/docs/evidence/2026-12-27-issue-75/ae-reference.md)の選択行、下線、塗りの少ない操作階層に寄せた。透明な ghost 操作では輪郭を常時描かないため、標準資料の枠付き操作とは区別する。AE のラベル列は小さな色チップだが、Starter は編集先を特定するため番号を表示する。参照の縮尺が揃っていないため、実効寸法・配色の一致は判定しない。
+
 ## 反証条件
 
 条件の定義は [設計 C1–C20](https://github.com/ido-bata/aepic/blob/04b4be4c9668d988cabad99fa8fe9cd151d72772/docs/evidence/2026-12-27-issue-75/host-settings.md#L204-L227) を参照する。
@@ -38,5 +53,5 @@
 4. [#68](https://github.com/ido-bata/aepic/issues/68) で対象 AE と操作が認定・許可された範囲だけ、[V1–V8](https://github.com/ido-bata/aepic/blob/04b4be4c9668d988cabad99fa8fe9cd151d72772/docs/evidence/2026-12-27-issue-75/verification-plan.md) と標準パネルとの並置を実施する。操作はクリック、解除、Undo、未選択状態維持を Timeline と DOM の両方で照合する。
 
 現時点では独立レビュー待ちの変更があり、統合候補 SHA は未確定。
-macOS 用の全体ビルド・パネル比較は配置判定の容量条件を満たす macOS 実行先がなく **NOT_RUN**。
+隔離レジストリからの macOS bundle ビルドは、容量条件を満たす macOS 実行先がなく **NOT_RUN**。
 実機は操作別の認定記録がなく **BLOCKED**。未実施項目を通過扱いにしない。
