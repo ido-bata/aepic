@@ -35,7 +35,7 @@
 
 - `foreground`/`muted_foreground` はテーマで変わる。**コントラストはテーマごとに再計算**する（dark では `#e3e3e3` on `#333` ≈ 9:1、darkest では `#c7c7c7` on `#1f1f1f` ≈ 9:1）。`muted_foreground` は 11px 補助文字で 4.5:1 を下回らないことをテーマ別に検証する。
 - accent `#1573e6` on `#333333` は約 3.4:1、on `#1f1f1f` は約 3.6:1。白文字 on accent は約 4.0:1。**通常操作は ghost に寄せ、CTA 面積を最小化**するのが AE 的。
-- native `PF_AppGetColor` が返す値と table 値が矛盾する場合の優先順位は host-settings.md §2.1 に従う（色・フォントは native 優先、Spectrum 固有は table 優先）。
+- 採用条件は host-settings.md §2.1 に従う。native の成功は Spectrum との一致を保証しない。フォントとラベル RGB の取得値は照合用。
 
 ### 1.2 タイポグラフィ
 
@@ -61,7 +61,7 @@
 
 ### 1.4 ラベル色（ホスト解決）
 
-現行 Tailwind 系 → `PF_App_Color_LABEL_0..16`（実ユーザー値）→ AE 既定 16 色 table → approx。**番号表示と 4.5:1 コントラスト制約（#69）は維持**。色値はチップ地であり文字色ではないため、コントラストは「番号文字 vs チップ地」で再計算する（AE 既定色はくすんでいるため、白文字 11px では 4.5:1 を割る色が出る可能性 → 番号文字色を `foreground` または暗色に自動選択するロジックを仕様化）。
+AE 既定 16 色＋None の参照色（欠落時 approx）と番号を表示する。`PF_App_Color_LABEL_0..16` は V2 確認前は成功しても照合用に限る。番号文字は実際のチップ地（hover を含む）に対して 4.5:1 以上となる明色・暗色を選ぶ（#69）。カスタム色と一致するとは案内しない。
 
 ## 2. コンポーネント仕様
 
@@ -105,7 +105,7 @@
 
 | 種別 | 地 | 枠 | 文字 | 用途 |
 | --- | --- | --- | --- | --- |
-| default（ghost） | transparent/surface | `border_strong` 1px | `foreground` | 通常操作（Apply, Reset, Clear） |
+| default（ghost） | transparent/surface | `border_strong` 1px | `foreground` | 通常操作（例: Components の Reset） |
 | primary（CTA） | `accent` | なし | `#ffffff` | 確定・生成・送信など**結果が確定する操作のみ** |
 | danger | transparent | `danger` 1px | `danger` | 破壊的操作（Clear all 等） |
 | disabled | — | — | — | opacity 0.5 |
@@ -269,11 +269,11 @@ ui.text(...).text_sm().muted().text_size(..).line_height(..)
 
 ## 6. 生成物への反映方針
 
-- `aepic-core` に `ThemeSnapshot`（解決済みトークンの純粋データ型）と解決ロジックを置く（AE ホスト値の解釈は core の責務）。`Ae` が `PF AE App Suite` の acquire/release を既存 `Drop` と一体で管理する。`aepic-panel` に `HostSettings` の公開ラッパーを追加するが、**所有者は生成アプリ（`PanelApp`）**：`PanelApp::new(refcon)` が `PluginState::from_global_refcon` → `state.ae()` で `&Ae` を得て `HostSettings::resolve(&ae)` を呼ぶ。`CpuiHost` は `&Ae` を見ないため `HostSettings` を直接受け取らず、`Fn(&A)->Theme` の theme source で `App` の `host_theme()` を毎フレーム参照する（§8.2）。公開 API の詳細は §8。`ThemeSnapshot` の解決順序・更新契機・状態機械は host-settings.md §2 が正本。
-- `panel_view.rs`：NSView background を `ThemeSnapshot.background` に連動（`Theme::dark()`/`#18181b` 直書きを廃止）。`PanelBackend` に `theme_background()` を追加し、install 時と frame 後の差分で layer 色を更新する。
+- `aepic-core` は値の解釈と解決、`Ae` は任意の Suite 4 取得と解放を担当する。`aepic-panel` は `HostSettings` ラッパーと明示 opt-in の描画前コールバックを提供する。生成 `PanelApp` が設定を所有し、テンプレートが opt-in するため生成後の手作業は不要。既存 `plugin!` と `CpuiHost::new` は維持する（§8）。
+- `panel_view.rs`：opt-in 時は `PanelBackend::theme_background()` で同じ提示世代の NSView 背景を設定する。旧バックエンドの既定は変えない。
 - `ui.rs`：見出し階層を修正、nav を `tabs_underline` に、ラベルチップを 24px+active ring に。
 - `catalog.rs`：gap/padding を 4/8/12 に整理、ボタンを ghost/CTA に分離、select 幅を可変に、slider 幅を `w_full` に。
-- ラベル色：`PF_App_Color_LABEL_*` が取得できれば実ユーザー値を使用。取得不可時は AE 既定 16 色 table → approx。番号表示とコントラスト維持（#69 制約）。
+- ラベルは §1.4 の参照色と番号。押下で即時適用し、None も既存の操作・Undo 経路を通る（§8.4）。
 - 既存テスト（widget_rects 等）の rect キーは維持しつつ、サイズ期待値を更新。
 
 ## 7. 未決事項（user/実機判断が必要）
@@ -281,7 +281,7 @@ ui.text(...).text_sm().muted().text_size(..).line_height(..)
 1. **`PF_AppGetColor` の Spectrum 追従** — native 色が新テーマに追従するかレガシー値を返すかは未検証。実機で dark/darkest を切替えて確認が必要。
 2. **`PF_App_Color_LABEL_*` のカスタム対応** — ユーザーがラベル色を変えたとき native が新色を返すか未検証。
 3. **`PF_GetFontStyleSheet` の size と UI スケール** — フォントサイズが AE の UI 倍率を反映するか未確認。
-4. **`app.getAppTheme()` の ExtendScript min version** — AE Engineering 回答は AE 25.0 追加、UXP docs は 27.0。feature detection で対応するが正確な版は未確認。
+4. **`app.getAppTheme()` の ExtendScript 対応版** — feature detection で扱い、UXP の版情報は流用しない。
 5. **AE UI スケールがパネルに効くか** — ドッキングパネルのポイントサイズ・フォントへの影響は未検証。
 6. **本文 13px vs Spectrum 14px** — 暫定 13px。`PF_GetFontStyleSheet` の実測値が取れれば再評価。
 7. **AE フォントの適用** — `PF_GetFontStyleSheet` で名前取得は可能だが、CPUI 0.1.4 では透過 Offscreen に FontSet を渡せず適用は blocked（§5）。upstream API 追加後に、権利・容量・fontdb 解決可否を再検討する。現時点ではプラットフォームフォントで確定。
@@ -330,7 +330,9 @@ impl HostSettings {
     /// 初回解決。`PanelApp::new` 内で呼ぶ。
     pub fn resolve(&mut self, ae: &Ae);
     /// 表示再開・ポーリング契機での再解決（差分があれば Snapshot 差替）。
-    pub fn refresh(&mut self, ae: &Ae);
+    pub fn refresh(&mut self, ae: &Ae, match_name: &str);
+    /// Mark the next visible frame for refresh without performing host I/O.
+    pub fn request_refresh(&mut self);
     /// 現在のスナップショット（常に完全）。
     pub fn snapshot(&self) -> &ThemeSnapshot;
     /// 現在の状態（Uninit/Resolving/Resolved/Stale/Degraded）。診断用。
@@ -342,42 +344,37 @@ impl HostSettings {
 ```
 
 - **所有者は生成アプリ（`PanelApp`）**。`HostSettings` は `PanelApp` のフィールドとして保持され、`PanelApp::new` で `PluginState::from_global_refcon(self.refcon).ae()` を経て `resolve` される。`CpuiHost` は `HostSettings` を所有しない（`&Ae` に到達できないため）。
-- **suite の所有者は `Ae`**。`Ae::acquire_suite("PF AE App Suite", 6)`（v4）で取得し、既存 `Ae::drop` の `ReleaseSuite` 列に追加して一体解放（host-settings.md §2.5）。
+- **suite の所有者は `Ae`**。`("PF AE App Suite", 6)`（Suite 4）を任意取得し、成功分のみ `Ae::drop` で解放（host-settings.md §2.5）。
 - **公開する理由**: 開発者が「自分のコンポーネントでホスト色を使いたい」場合に、AE 設定の再実装をさせない。`snapshot().colors.background` のように解決済み値を読むだけでよい。
-- **隠すもの**: suite handle・ExtendScript 呼出・状態機械の内部・ポーリング cadence。開発者は `host_theme()` を実装するだけで、取得タイミング・フォールバックはフレームワークが管理する。
+- **隠すもの**: suite handle・ExtendScript 呼出・状態機械の内部・ポーリング周期。Starter の接続はテンプレートが提供し、画面を追加する開発者に設定コードを要求しない。
 
 ### 8.2 テーマ層：`CpuiHost` への統合
 
-`CpuiHost` は `HostSettings` を直接受け取らず、**`Fn(&A) -> Theme` の theme source** を保持して毎フレーム `App` に問い合わせる。これにより `A: App` のジェネリック境界を維持したまま動的テーマを実現する。
+`CpuiHost` は `HostSettings` や `&Ae` を直接持たない。opt-in 経路だけ、初期 Theme と `Fn(&mut A) -> Theme` の描画前コールバックを受け取る。
 
 ```rust
 impl<A: App> CpuiHost<A> {
-    /// 既存: `Theme::dark()` 固定 → 残す（テスト・非 AE 用途）
+    /// Existing path, unchanged.
     pub fn new(app: A, width: f32, height: f32, scale: f32) -> Result<Self, cpui::Error>;
 
-    /// 新規: theme source から初期 Theme を取得し、毎フレーム差分を監視。
-    /// `source` は `&A` を受け取り現在の `cpui::Theme` を返す。
-    /// 生成アプリでは `|app| app.host_theme()` を渡す。
     pub fn new_themed<F>(
         app: A,
         width: f32,
         height: f32,
         scale: f32,
-        source: F,
+        initial_theme: Theme,
+        prepare_theme: F,
     ) -> Result<Self, cpui::Error>
     where
-        F: Fn(&A) -> Theme + 'static;
-
-    /// 現在の Theme（`ctx.theme()` のコピー）。
-    pub fn theme(&self) -> Theme;
+        F: Fn(&mut A) -> Option<Theme> + 'static;
 }
 ```
 
-`frame()` の先頭で `let t = (self.theme_source)(&self.app); if t != *self.ctx.theme() { self.ctx.set_theme(t); }` を行う。`set_theme` → `resolve_theme` が `settle=true` を立てるため、差分があれば次フレームで自動的に再描画される（`context/settings.rs:278-306`）。
-
-- `plugin_macro.rs` の生成コードを `CpuiHost::new_themed(app, w, h, 1.0, |a| a.host_theme())` に変更する。`host_theme()` は生成アプリが実装するメソッド（§8.4）。
-- `panel_view.rs` の NSView background は `PanelBackend` に追加する `fn theme_background(&self) -> Option<(f64,f64,f64)>`（`CpuiHost` が `ctx.theme().background` を返す）を `install_panel` と frame 後に参照し、layer 色を更新する。
-- 手動 refresh：開発者が `PanelApp::refresh_theme()` を呼ぶと `host_settings.refresh(ae)` が走り、`host_theme()` が新しい `Theme` を返す。次の `CpuiHost::frame` で自動的に `ctx.set_theme` される。**開発者が `cx.set_theme` を呼ぶ必要はない**。
+1. `plugin!` に、既存の `commands` と任意 `init` の後ろで `theme: ($initial:path, $prepare:path)` を受理する opt-in を追加する。指定なしの展開は従来どおり `CpuiHost::new(app, w, h, 1.0)`。指定ありの場合だけ、同じ生成 hook で `let initial = $initial(&app)` を評価して `new_themed` に渡す。描画前コールバックはマクロが `PluginState` の寿命の弱参照を捕捉し、生存時だけ `Some($prepare(app))`、終了時は `None` を返す。登録・エラー処理は共有し、旧 app に追加メソッドや trait を課さない。
+2. 描画可能な target がある `CpuiHost::frame` の先頭で、期限判定・取得・完全な snapshot の差替を完了する。戻り値の Theme が前回の投影と異なれば `Context::set_theme` を呼ぶ（CPUI `context/settings.rs:36–41,278–306`）。切替は補間しない。以後そのフレームの `App::ui` は確定 snapshot を読み出すだけ。描画中の更新要求は次回へ送り、再入フレームも開始しない。
+3. CPUI は同じフレームで UI を build、配置し、描画ノードの差分を算出する（CPUI `context.rs:822–840,1114–1151`）。例えばテストで参照表の 1 色だけ変更すると、Theme が同じでも新しいチップ地と番号文字の画素差が出る。取得した `LABEL_*` だけが変わった場合は表示値を変えない。色のみなら rect は同じ。寸法・メトリクス変更の場合、既に受け付けた入力は旧表示の rect で処理し、新配置の rect は新画面の提示後の入力に使う。
+4. `PanelBackend::theme_background(&self) -> Option<(f64, f64, f64)>` の既定は `None`（旧背景）。opt-in の `CpuiHost` は初期／確定フレームの Theme から RGB を返す。install では初期値を使い、以後は `panel_view.rs` の `with_backend` 内で `frame()` の結果とその背景を対で受け取り、`apply_outcome` で画像と背景を同じ layer 更新として提示する。背景だけの変更も適用する。画像変換に失敗したら旧提示を保持し、次の wake では差分なしでも新フレームの全画像を出力して背景と対で提示する。新旧の rect が異なる場合は提示成功までヒットを受理しない。
+5. 寿命の強参照は `PluginState` のみが所有し、既存の `Drop` で `Ae` より先に破棄する。マクロの確認は AE メインスレッド上で、弱参照を所有に昇格させずに行う。コールバックの `None` は取得失敗ではなく終了を表す。`CpuiHost` は `ctx.frame` を呼ばず、wake を停止する。取得失敗は `Some(代替 Theme)` で描画を続ける。
 
 ### 8.3 コンポーネント層：生成テンプレートのヘルパー
 
@@ -404,9 +401,8 @@ pub fn outline_button(ui: &mut Ui, label: impl Display) -> Response;
 /// 返り値はクリックされた index（None = 変更なし）。
 pub fn tabs_underline(ui: &mut Ui, items: &[&str], selected: usize) -> Option<usize>;
 
-/// ラベルチップ。色は `host_settings.snapshot().label_chip[i]`、active は accent ring。
-/// `label_id` は 0..=16。
-pub fn label_chip(ui: &mut Ui, label_id: u8, active: bool) -> Response;
+/// Uses the current frame's palette; active gets an accent ring.
+pub fn label_chip(ui: &mut Ui<'_>, snapshot: &ThemeSnapshot, id: LabelId, active: bool) -> Response;
 
 /// セクション見出し。`ui.text(title).text_sm().muted()` 相当。
 pub fn section_heading(ui: &mut Ui, title: impl Display);
@@ -418,61 +414,42 @@ pub fn screen_heading(ui: &mut Ui, title: impl Display);
 - ボタン系は `ui.button()` の `ButtonVariant`（`Ghost`/`Primary`/`Danger`/`Outline`、`ui/button.rs:29-43`）をそのまま使う薄いラッパー。`Response::clicked()` で呼出側が状態を更新する既存パターンを維持。
 - `tabs_underline` は `ui.row()` + 各項目を `Container::child` で下線ボーダー + `hover` フックで実装。選択項目は `border` 下線を `accent` に、非選択は `muted_foreground`。
 - `label_chip` は `ui.canvas` または `div` で 24×24 の角丸矩形を描き、`active` 時に `ring(2, accent)`。ラベル色は `snapshot().label_chip[label_id]`、番号文字色はコントラスト自動選択（#69 制約）。
-- これらは `ui.theme()`（= `ThemeSnapshot` 由来）を内部で参照し、開発者が色・サイズを指定する引数を持たない。
+- 通常部品は `ui.theme()`、ラベルチップは同じ世代の `ThemeSnapshot` を追加で参照する。呼出側に個々の色・寸法を指定させない。
 
 ### 8.4 Starter 使用例：生成アプリでの実際の書き方
 
-`aepic new` が生成するプロジェクトの `App::ui` で、開発者が AE 外観を意識せずに UI を書く例。**シグネチャは `fn ui(&mut self, ui: &mut Ui<'_>)`（`cpui::App` trait の実シグネチャ、`cpui-0.1.4/src/app.rs`）に合わせる**。
+テンプレートの `plugin!` 呼出の末尾に `theme: (PanelApp::initial_theme, PanelApp::prepare_theme),` を生成する。`PanelApp::new` は `HostSettings::default()` で代替値を構築後、同じ refcon から `Ae` を借りて初回 `resolve` を行う。以下は新設 API を含む抜粋。`refresh` が期限・表示可否を判定し、終了時はバックエンドからこのコールバックを呼ばない。
 
 ```rust
-// 生成物 src/ui.rs（提案形）
-impl App for PanelApp {
-    fn ui(&mut self, ui: &mut Ui<'_>) {
-        self.maybe_refresh();           // AE 状態ポーリング（既存）
-        self.maybe_refresh_theme();     // HostSettings ポーリング（新規・間引き済み）
-        ui.request_repaint_after(POLL_INTERVAL);
+impl PanelApp {
+    pub(crate) fn initial_theme(&self) -> cpui::Theme {
+        self.host_settings.cpui_theme()
+    }
 
-        ui.column().w_fill().p_4().gap_3().children(|ui| {
-            ui::screen_heading(ui, "Layer Labels");
-            ui::section_heading(ui, "Select Labels");
+    pub(crate) fn prepare_theme(&mut self) -> cpui::Theme {
+        let refcon = self.refcon;
+        // The create-panel hook supplies the live PluginState refcon.
+        let state = unsafe { PluginState::from_global_refcon(refcon) };
+        self.host_settings.refresh(state.ae(), PLUGIN_MATCH_NAME);
+        self.initial_theme()
+    }
 
-            // ラベルチップ: 色はホスト解決値、active は ring で区別
-            for id in 0..17u8 {
-                let active = self.selected_label == Some(id);
-                if ui::label_chip(ui, id, active).clicked() {
-                    self.selected_label = Some(id);
+    fn render_label_chips(&mut self, ui: &mut Ui<'_>, editable: bool, uniform: Option<LabelId>) {
+        ui.row().flex_wrap().gap(4).disabled(!editable).children(|ui| {
+            for id in LabelId::ALL {
+                let response = label_chip(ui, self.host_settings.snapshot(), id, uniform == Some(id));
+                #[cfg(feature = "e2e")]
+                self.widget_rects.push((format!("label_{}", id.raw()), response.rect()));
+                if response.clicked() && editable {
+                    self.apply_label(id);
                 }
-            }
-
-            // 通常操作は ghost、確定操作だけ CTA
-            if ui::ghost_button(ui, "Clear").clicked() {
-                self.clear_labels();
-            }
-            if ui::cta_button(ui, "Apply").clicked() {
-                self.apply_labels();
             }
         });
     }
 }
-
-impl PanelApp {
-    /// `CpuiHost::new_themed` の theme source が呼ぶ。
-    /// HostSettings のスナップショットが変わっていれば新しい Theme を返す。
-    pub fn host_theme(&self) -> cpui::Theme {
-        self.host_settings.cpui_theme()
-    }
-
-    /// 開発者向け手動 refresh（任意）。
-    pub fn refresh_theme(&mut self) {
-        let ae = self.state().ae();   // &Ae（PluginState 経由）
-        self.host_settings.refresh(ae);
-    }
-}
 ```
 
-- `PanelApp::new` で `self.host_settings.resolve(ae)` を呼び、`host_theme()` が常に現在の `Theme` を返す。`CpuiHost::new_themed` が `|app| app.host_theme()` を毎フレーム評価し、差分があれば `ctx.set_theme` で自動反映する。**開発者は `HostSettings`・`ThemeSnapshot`・`PFAppSuite`・ExtendScript の存在を意識しない**。
-- `maybe_refresh_theme()` は `App::ui` 内で `POLL_INTERVAL` より長い cadence（例: 2–5 秒）で `host_settings.refresh(ae)` を呼ぶ。native 色の差分検出は `ThemeSnapshot` 内の前回値比較で行う。
-- 追加コンポーネントを作る場合も、`ui.theme()` のトークンと `ui::` ヘルパーを使えば AE 外観に自動適合する。トークンを直接いじる必要がある場合のみ `host_settings.snapshot()` を読む。
+`App::ui(&mut self, ui: &mut Ui<'_>)` は現行の `maybe_refresh`・400ms wake・画面切替を維持する。Labels は現行と同じ `editable` と `uniform` を計算して上の部品を呼ぶ。`LabelId::ALL` の None（0）を含め、クリックは `apply_label` → `actions::apply_label_to_selection` に直結し、ロックを除外して一括 Undo を維持する。別の確定操作は追加しない。自作の通常部品も `ui.theme()` で同じ Theme を参照できる。
 
 ### 8.5 公開 API の保証範囲
 
@@ -481,14 +458,13 @@ impl PanelApp {
 | `HostSettings::resolve/refresh/snapshot/state` | 全トークンが必ず値を持つ。状態機械に従う。fallback まで降りる。`&Ae` を借用するだけで suite を所有しない | native/script 値が AE の実値と一致すること（L4 未検証）。suite の acquire/release（`Ae` の責務） |
 | `HostSettings::cpui_theme` | `ThemeSnapshot` → `cpui::Theme` の全フィールド写像。`motion=0` で即時切替 | フォントファミリの適用（CPUI 境界で blocked、§5） |
 | `ThemeSnapshot` | 不変・完全・`Send` 可能（描画スレッドへ渡せる） | 個々の色値が「正しい」こと（fallback 値を含む） |
-| `CpuiHost::new_themed`/`theme` | theme source を毎フレーム評価し、差分があれば `ctx.set_theme` で次フレームに反映。`A: App` ジェネリックを維持 | theme source が返す `Theme` の中身の正しさ（`host_theme()` の実装責務） |
-| `PanelBackend::theme_background` | NSView layer 色を `ThemeSnapshot.background` に連動 | 初回 frame 前の一瞬（install_panel 時に既に設定済み） |
+| `CpuiHost::new_themed` | 描画前に確定した Theme を同じフレームに反映。`A: App` と旧 `new` を維持 | getter の鮮度、ラベルのホスト値採用 |
+| `PanelBackend::theme_background` | opt-in の install と提示フレームの背景を同じ世代に揃える | `None` を返す旧バックエンドへの外観変更 |
 | `ui::ghost_button` 等 | AE 標準の状態表現・寸法・色に従う。`Response::clicked()` で既存パターンを維持 | 開発者が独自スタイルを上書きすること（`ButtonVariant`/`ui.theme()` を直接いじるか、コンポーネントを自作する） |
-| `ui::label_chip` | ホスト解決のラベル色 + 番号 + active ring | ユーザーがカスタムしたラベル色の反映（V2 が「取れる」と確定するまで table 値） |
+| `ui::label_chip` | V2 前は参照色（欠落時 approx）＋番号＋active ring。native 取得値は照合のみ | ユーザーのカスタムラベル色への一致 |
 
 ### 8.6 生成物への反映方針（§6 の補足）
 
-- `aepic-core`：`ThemeSnapshot`/`HostSettingsState`/解決ロジック（`host_settings.rs`）+ `Ae::acquire_suite`/`Ae::drop` 拡張（`ae.rs`）。suite 名 `("PF AE App Suite", 6)`（v4）を定数化。
-- `aepic-panel`：`host_settings.rs`（`HostSettings` 公開ラッパー）+ `cpui_host.rs`（`new_themed`/theme source/`theme()`）+ `panel_view.rs`（`theme_background()` + NSView layer 連動）+ `plugin_macro.rs`（`new_themed` 呼出に変更）。
-- 生成テンプレート：`src/ui.rs`/`catalog.rs`/`logic.rs` に §8.3 のコンポーネントを実装。`PanelApp` に `host_settings: HostSettings` フィールドと `host_theme()`/`refresh_theme()`/`maybe_refresh_theme()` を追加。既存の `.primary()`/`.button()` の直書きをこれらに置き換える。
-- `aepic new` の生成物は `HostSettings` を意識しない。`PanelApp::new` が内部で解決し、`host_theme()` が `Theme` を返し、`ui::` ヘルパーが `ui.theme()` を参照するだけ。
+- `aepic-core`：`ThemeSnapshot`/`HostSettingsState`/解決ロジック（`host_settings.rs`）と `Ae` の任意 suite 取得・解放。suite 名 `("PF AE App Suite", 6)`（Suite 4）を定数化。
+- `aepic-panel`：`HostSettings` ラッパー、`new_themed` の描画前コールバック、`theme_background()`、`plugin!` の opt-in。
+- 生成テンプレート：`src/lib.rs` で opt-in、`PanelApp` で初回解決と描画前処理、`ui.rs` / `catalog.rs` / `logic.rs` で §8.3 の部品へ移行する。利用者による追加設定は不要。

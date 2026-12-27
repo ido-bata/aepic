@@ -44,7 +44,7 @@
 
 | 項目 | AE 参照 | 現行 | 提案 | 判定 |
 | --- | --- | --- | --- | --- |
-| ラベル色 | 既定 16 色は「くすんだ」パステル系（B53838, E4D84C, 677DE0…）、None=#595959 | `LABEL_COLORS` は Tailwind 高彩度系 | **AE 既定 16 色へ置換**。番号表示は維持（AE も番号で管理）。コントラスト 4.5:1 制約（#69）は維持 | **改善（色の正しさ）**：現行パレットは AE のラベル色と一致せず「AE のラベルを再現する」目的に対して誤り |
+| ラベル色 | 既定 16 色は「くすんだ」パステル系（B53838, E4D84C, 677DE0…）、None=#595959 | `LABEL_COLORS` は Tailwind 高彩度系 | AE 既定色を参照。番号表示と 4.5:1 制約（#69）を維持 | **既定色への近似を改善**：カスタム色は保証しない |
 | ラベル UI | AE はラベルを「列の小さな色チップ」で表示し、色自体はプリファレンス依存 | 30pt 角丸 6px の角チップ＋番号、hover と active で同じ ring | チップを小さく（24–28px）、番号を中央、hover=明るさ変化、active=ring（`border_strong`）で**選択中のラベルを区別**。現行は hover==active で区別不能 | **不整合**：hover と選択が同一表現は「どれを適用中か」が分からない |
 
 ## 6. 入力・数値・スライダー
@@ -62,7 +62,7 @@
 
 | 項目 | AE 参照 | 現行 | 提案 | 判定 |
 | --- | --- | --- | --- | --- |
-| 通常ボタン | Spectrum ACTION_BUTTON は ghost 型（透明地+1px 明枠+14px 文字）。塗りは CTA のみ | `.button()` = secondary 塗り、`.primary()` = accent 塗り | 通常操作は ghost（border + surface）、破壊的/確定的 CTA のみ accent 塗り。**「Apply label」等の主操作を primary 塗りにする現行は CTA 過多** | **不整合**：塗りボタンの多用は AE より強い |
+| 通常ボタン | Spectrum ACTION_BUTTON は ghost 型（透明地+1px 明枠+14px 文字）。塗りは CTA のみ | `.button()` = secondary 塗り、`.primary()` = accent 塗り。Labels はチップ押下で即時適用 | 通常操作は ghost、必要な CTA のみ塗り。Labels に確定ボタンは追加しない | **改善見込み**：塗りの多用を抑え、既存の操作手数を維持 |
 | ボタン高 | 32px 標準 | control_height Medium=32px | 32px 維持 | 標準相当 |
 | ボタン角丸 | 4px | radius(6)? CPUI button は theme.radius | radius 4px に統一 | 要検討 |
 | 無効状態 | Spectrum DISABLED_OPACITY=0.5、文字/枠を減光 | `disabled_opacity 0.5` + CPUI 既定 | 0.5 維持、色は muted 系 | 標準相当 |
@@ -96,7 +96,7 @@
 
 | 提案 | 判定 | 理由 |
 | --- | --- | --- |
-| 地色 `#18181b` → ホスト解決値（native `PANEL_BACKGROUND`） | **改善** | ホスト現在値を使うため全テーマで AE パネルと一致。native が取れない場合はテーマ別 table にフォールバック |
+| 地色 `#18181b` → ホスト解決値 | **改善見込み** | 単一の提示世代から描画と合成背景を決める。native `PANEL_BACKGROUND` は取得候補で、実 AE との一致は V1/V8 まで未確認 |
 | 地色の単一 SoT 化（panel_view 直書き廃止） | **改善** | 二重管理による透過・初回描画の色割れリスクを構造的に除去 |
 | 本文 13px 維持・見出し 17→13px/セクション 11px | **改善**（暫定） | 見出し逆転を解消。13px は AE ネイティブ高密度に近い暫定値。14px 化は実機計測待ち |
 | 選択 `accent@0.38` → `#267eeb@20%`、hover `#2b2b2b` | **改善** | Spectrum ALIAS_HIGHLIGHT と一致。「選択 A・ホバー B」の区別が可能になる |
@@ -106,14 +106,14 @@
 | row_height 28→24 | **改善**（暫定） | 高密度パネルとして妥当。Spectrum 32px はデスクトップフォーム向け。実機計測で確定 |
 | ボタン ghost 主体・CTA 1 個 | **改善** | Spectrum の「primary=ghost、塗り=CTA のみ」に一致。塗り過多を解消 |
 | nav を pill → 下線タブ | **改善** | Spectrum TABS の下線型に近い。pill は AE に無い表現 |
-| ラベル色 Tailwind → AE 既定 16 色 | **改善** | AE ラベル再現という機能目的に対して正しい色に。コントラスト制約は維持 |
+| ラベル色 Tailwind → AE 既定 16 色＋None の参照色 | **既定色への近似を改善** | ユーザー色との一致は保証しない。番号で識別し、読みやすさと即時適用・Undo を維持 |
 | ラベルチップ 30→24px + active ring | **改善** | hover==active の区別不能を解消。サイズは Spectrum TAG 24px に一致 |
 | gap/padding を 4/8/12 に整理 | **改善** | リズムのある密度。Spectrum PANEL padding 24px は 230pt 幅に広すぎるため 12px を採用 |
 | select/slider 幅の固定→可変 | **改善** | 230pt 幅での破綻を防ぐ。AE の可変パネルに適合 |
 | 書体 SF 維持（AdobeClean 不採用） | **不変**（近似） | 権利・容量・和文代替が未決。AE との差は記録済み。将来 Issue で再検討 |
 | スクロールバー・スライダー細部 | **不明** | CPUI 既定依存。実装 Issue で `ui/scroll.rs`/`ui/slider.rs` を確認して判定 |
 | UI スケール連動 | **不変** | `with_text_scale` の土台はあるが、AE UIScale との対応は別 Issue |
-| テーマ・コントラスト追従 | **改善** | script `getAppTheme`/`getUseReducedContrast` + native 色で動的解決（host-settings.md）。Darkest 固定は撤回 |
+| テーマ・Reduced Contrast | **改善見込み** | 独立に取得し、値に対応する参照行がある場合だけ使う。不明時はテーマ共通行。実機の追従は未検証 |
 | 画像 fit options・グリッド | **不変** | AE 標準に対応物がない拡張として妥当。現行維持 |
 
 **退行リスク**：

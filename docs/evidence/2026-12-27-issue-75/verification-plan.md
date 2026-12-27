@@ -13,76 +13,68 @@
 
 ## 1. 実機でしか確定できない事実（V1–V8）
 
-各項目: 確認方法 → 期待値 → 確定後の設計への影響 → 取れない場合の代替動作。
+V1–V8 はすべて未実施。各項目の結果は AE/SDK 版と OS、suite の取得結果、getter ごとの成功／失敗を分けて記録する。
 
 ### V1 `PF_AppGetColor` の Spectrum 追従
 
-- **確認方法**: AE テーマを dark→darkest→light と切替えながら、診断パネルで `PF_AppGetColor(PANEL_BACKGROUND)`・`PF_AppGetColor(TEXT系)`・`PF_AppGetColor(BUTTON_CTA_BACKGROUND_COLOR)` を連続取得し、値の変化を記録。
-- **期待値**: テーマ切替で値が変わる（Spectrum 追従）か、変わらない（レガシー固定値）か。
-- **影響**: 変わる → native 優先で正しい。変わらない → 背景・文字・ボタン色は table（テーマ名→DVA 値）を優先し、native は「レガシー値」として使わない判定が必要。§2.1 の優先順位を「色は table 優先、native は補助」に修正する可能性がある。
-- **代替動作**: native が固定値を返す場合でも table がテーマ名に追従するため、見た目の破綻はない。native 値は「存在するが古い」扱いで無視する。
+- **確認方法**: AE テーマを dark→darkest→light と切替えながら、診断パネルで `PF_AppGetColor(PANEL_BACKGROUND)`・`PF_AppGetColor(TEXT)`・`PF_AppGetBgColor` を取得し、値の変化を記録する。CTA 色は getter ではなく参照表と対応部品を比較する。
+- **判定**: 変化の有無だけでは正しさを示さない。AE 側で役割に対応する色を照合し、非対応が確認できた組を V8 に記録する。
+- **代替動作**: 取得不能・非対応と確認した項目は table → approx（host-settings.md §2.1）。
 
 ### V2 `PF_App_Color_LABEL_*` のユーザー値対応
 
-- **確認方法**: AE のラベル設定で Label 1 の色を既定（Red `#B53838`）から別色（例: Blue `#677DE0`）に変更し、`PF_AppGetColor(LABEL_0)`（または対応 index）を取得。17 色全てで同様に確認。
-- **期待値**: 変更後の色が返る → ユーザー値をそのまま使える。既定色のまま → ユーザー値は取れず table（AE 既定）に留まる。
-- **影響**: 取れる → 「ラベル番号から色を推定しない」要件を完全に満たす。取れない → AE 既定 16 色 table を使い、「ユーザーがカスタムしたラベル色は反映されない」制限を仕様として明記。
-- **代替動作**: table の AE 既定 16 色で描画。番号表示は維持（番号が唯一の正直な識別子）。
+- **確認方法**: 変更前後に名前付き `LABEL_0..16` を全件記録し、編集可能な番号を一つずつ識別できる色に変更して対応を照合する。None は変更できると仮定せず別記する。主要色は別に記録する。
+- **判定**: 番号対応、カスタム追従、旧値、取得不能を区別する。検証パネルの getter 成功だけで表示採用しない。
+- **表示仕様**: 結果を採用条件に反映する別の仕様更新までは参照色＋番号（host-settings.md §2.1、Issue D）。
 
 ### V3 `PF_GetFontStyleSheet` の size と UI スケール
 
 - **確認方法**: AE の Appearance 設定で UI スケールを 100%/150%/200% に変更し、`PF_GetFontStyleSheet(APP)` の `size` フィールドを各段階で取得。
-- **期待値**: size がスケールに比例して変わる → UI スケールを反映するフォントサイズとして採用できる。変わらない → size はフォント固有サイズであり、UI スケールとは別系統。
-- **影響**: 反映する → `font_size_base` を `PF_GetFontStyleSheet` の size から導出できる。反映しない → 固定値（13px）+ backing scale のみ対応し、AE UI スケールは未対応として記録。
-- **代替動作**: 固定値 + `with_text_scale` の土台のみ。AE UI スケールへの追従は将来 Issue。
+- **判定**: size の単位、style とフォント番号の意味、名前のエンコーディング、倍率と文字幅への関係を分けて記録する。比例しても採用できる単位・寸法とは限らない。
+- **表示仕様**: size/style は照合用。確認と採用条件の更新までは暫定寸法とプラットフォームフォントを使い、AE UI スケールを推定しない。
 
 ### V4 `app.getAppTheme()` の正確な min version
 
 - **確認方法**: AE 25.0/26.x/27.x の各バージョンで `app.getAppTheme()` を ExtendScript から呼び、存在確認。
-- **期待値**: AE 25.0 から存在（Adobe Engineering 回答）か、27.0 から（UXP docs 表記）か。
-- **影響**: min version が判明すれば feature detection の対象範囲を確定。25.0 未満では script 経路なし → native 色のみ + 既定テーマ table。
+- **判定**: ExtendScript の実測した版・可否を記録する。Adobe Engineering 回答は調査の出発点であり、UXP の版情報を導入・削除の根拠にしない。
 - **代替動作**: feature detection（`typeof app.getAppTheme === 'function'`）で既に吸収。min version はドキュメント上の正確性の問題で、動作には影響しない。
 
 ### V5 AE UI スケールがパネルに効くか
 
 - **確認方法**: UI スケール 100%/150% で aepic パネルを表示し、`PF_GetFontStyleSheet` の size・`CpuiHost.scale`（backing scale）・実際の描画サイズを比較。
 - **期待値**: AE UI スケールがパネルのポイントサイズ・フォントに影響するか、backing scale のみか。
-- **影響**: 影響する → `ui_scale` トークンを導入し `with_text_scale` で連動。影響しない → backing scale のみ対応で確定。
+- **影響**: AE UI スケール追従を追加検討するための証拠。現行設計では backing scale のみ適用する。
 - **代替動作**: backing scale（Retina 2x 等）のみ対応。AE UI スケールは未対応として記録。
 
 ### V6 テーマ変更時の native 色更新
 
-- **確認方法**: パネル表示中に AE テーマを切替え、ポーリング間隔（2–5 秒）内に `PF_AppGetColor` の主要色が変わるかを観測。即時変わるか、再取得が必要か。
-- **期待値**: `PF_AppGetColor` を呼ぶたびに最新値が返る → ポーリング差分で検出可能。キャッシュされた値が返る → suite の再取得または別契機が必要。
-- **影響**: 即時反映 → 現行のポーリング設計で十分。キャッシュ → `ReleaseSuite`→`AcquireSuite` の再取得または script 長周期での補完が必要。
-- **代替動作**: script `getAppTheme()` の長周期再取得（30 秒 or 表示再開時）でテーマ名の変化を検出し、table を切替える。
+- **確認方法**: 表示中にテーマを切り替え、同じ Suite 4 handle の getter 結果、試行時刻、実際に提示したフレームを別々に記録。非表示中の変更も比較する。
+- **判定**: 取得試行と返値の鮮度を区別する。既定の試行期限は native 2 秒／script 30 秒＋wake 待ち。観測済みの再表示では両経路を試す。getter が以前の値を返すだけでは suite を再取得しない。
+- **代替動作**: 非対応が確認されたトークンは table を使う。script の設定取得は native の差分に依存しない。
 
-### V7 高コントラスト時の PF 色変化
+### V7 Reduced Contrast の設定と描画値の変化
 
-- **確認方法**: `getUseReducedContrast()` = true/false で `PF_AppGetColor` の主要色・`PF_GetFontStyleSheet` のスタイルを比較。
-- **期待値**: 色が変わる → native 値をそのまま使い table のコントラスト別分岐は不要。変わらない → table のコントラスト別値を優先。
-- **影響**: 変わる → `getUseReducedContrast()` は「補助情報」として記録するのみ。変わらない → コントラスト別 table が必須。
-- **代替動作**: table のコントラスト別値で描画。`getUseReducedContrast()` は script で取得可能なため、native が反映しなくても対応可能。
+- **確認方法**: 同じテーマで Reduced Contrast を切り替え、`true` / `false` / 取得不能を区別して記録。主要 RGB、部品色、フォント情報を照合し、設定だけ変わる場合も記録する。
+- **判定**: 高コントラストとは同一視せず、設定別の表に入れられる対応だけを特定する。RGB が不変でも取得失敗とはみなさない。
+- **代替動作**: 設定別の対応が確認できないか取得不能ならテーマ共通行。false への代入、一律強調、メトリクス不変時の再配置は行わない（C2/C15）。
 
 ### V8 native 値と table 値の対応関係
 
 - **確認方法**: V1 と同時に、`PF_AppGetColor` が返す各色を DVAColorThemesV6.xml の対応トークンと照合し、一致・近似・不一致を分類。
-- **期待値**: native 値が Spectrum の対応トークンと一致または近似 → native 優先で問題なし。一致しない → native は「レガシー値」として table を優先するトークンを特定。
-- **影響**: §2.1 の優先順位（色・フォントは native 優先、Spectrum 固有は table 優先）を、トークンごとに「native 優先 / table 優先 / 併用」に確定する。
-- **代替動作**: native 値と table 値が矛盾するトークンは table を優先（Spectrum が AE の実装値であるため）。native は「存在するが古い」扱い。
+- **判定**: 表との差だけでレガシー認定しない。対象部品との対応・鮮度を確認し、非対応と確認したトークンだけを table に降格する（host-settings.md §2.1）。
 
 ## 2. モック/単体試験で先に確定できる動作仕様
 
-実機を待たずに実装・検証できる項目。Issue A0–H の受入条件の多くはこちら。
+実機を待たずに実装・検証できる項目。以下は実装後の試験計画であり、静的根拠と明記した行を除き実施結果ではない。
 
 | 項目 | 確定方法 | 対応 Issue |
 | --- | --- | --- |
 | `HostSettings` の状態機械（`Uninit`/`Resolving`/`Resolved`/`Stale`/`Degraded`）の遷移 | 単体試験で suite/script をモックし、各遷移を検証 | A0 |
 | 部分失敗時の降格（native のみ成功・script のみ成功・全失敗） | 同上 | A0 |
 | `ThemeSnapshot` → `Theme` 変換（dark/darkest/light table + approx fallback） | 単体試験で全テーマ・全フォールバックを検証 | A |
-| `panel_view.rs` の NSView background と `ThemeSnapshot` の連動 | 画面外描画で背景色を検証 | A |
+| NSView 背景と画像の同世代提示 | 出力対を局所試験し、実際の layer 反映は許可された環境で別途確認 | A |
 | テーマ変更時の再描画・再レイアウト規則 | モックで `ThemeSnapshot` を差し替え、frame/resize の挙動を検証 | A |
-| C1–C18 のうち mock 指定のケース | host-settings.md §3 の表に従い単体試験 | A0, A |
+| C1–C20 のうち実機非依存のケース | host-settings.md §3。旧マクロ／生成物の型検査、色のみの画素差、入力と rect の世代、None と一括 Undo の回帰を含む | A0, A, D |
 | 見出し階層・タイポグラフィの修正 | 画面外描画で 230/360/640pt を確認 | B |
 | 状態色・選択/ホバー/フォーカスの合成 | 画面外描画で selected/hover/selected_hover を確認 | C |
 | ラベル色の table/approx フォールバック | 単体試験で 17 色のコントラストを検証（#69 制約） | D |
@@ -106,8 +98,8 @@
 | V1 native が固定値 | 背景・文字色は table 優先に修正 | host-settings.md §2.1、design-spec.md §1.1 |
 | V2 LABEL_* がユーザー値を返さない | ラベル色は AE 既定 table に留まる。カスタムラベルは反映されない制限を明記 | design-spec.md §1.4、issues.md Issue D |
 | V3 font size が UI スケール非対応 | 固定値 + backing scale のみ。AE UI スケールは未対応 | design-spec.md §1.2、host-settings.md §2.6 |
-| V4 min version が 27.0 | AE 25–26 では script 経路なし。feature detection で吸収 | host-settings.md §1.1、issues.md Issue A0 |
+| V4 対象 AE にメソッドがない | feature detection で該当設定のみ不明 | host-settings.md §1.1、issues.md Issue A0 |
 | V5 UI スケールがパネルに効かない | backing scale のみ対応で確定 | design-spec.md §1.3、issues.md Issue A |
 | V6 native 色がキャッシュされる | script 長周期でテーマ名を検出し table を切替 | host-settings.md §2.2、issues.md Issue A0 |
-| V7 PF 色がコントラスト非対応 | table のコントラスト別値を優先 | host-settings.md §2.1、design-spec.md §1.1 |
-| V8 native と table が矛盾 | 矛盾トークンは table 優先に確定 | host-settings.md §2.1、§2.6 |
+| V7 設定取得不能／対応行なし | 設定は取得結果のまま保持し、描画はテーマ共通行 | host-settings.md §2.1、design-spec.md §1.1 |
+| V8 対象部品への非対応を確認 | 当該組だけ table に降格 | host-settings.md §2.1、§2.6 |
