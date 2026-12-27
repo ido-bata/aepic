@@ -129,6 +129,7 @@ fn main() {
     // re-evaluates when this file changes.
     println!("cargo:rerun-if-changed={}", header.display());
     println!("cargo:rerun-if-env-changed=AESDK_ROOT");
+    println!("cargo:rerun-if-env-changed=HOME");
     if let Some(root) = &sdk_root {
         println!("cargo:rerun-if-changed={}/Headers", root.display());
     }
