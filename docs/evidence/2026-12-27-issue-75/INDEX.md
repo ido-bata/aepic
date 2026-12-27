@@ -11,6 +11,7 @@ Issue: https://github.com/ido-bata/aepic/issues/75
 | [ae-reference.md](ae-reference.md) | AE 標準 UI の参照値：同梱トークン（Spectrum/DVA）、画面計測、コミュニティ検証値、出典一覧、未確定事項 |
 | [comparison.md](comparison.md) | 部品別比較表（AE 参照 / 現行 / 提案 / 判定）、問題分析、優先順位 |
 | [design-spec.md](design-spec.md) | デザイントークン、コンポーネント、アイコン、レイアウト、インタラクション仕様、CPUI 能力境界 |
+| [host-settings.md](host-settings.md) | **ホスト設定の取得・解決・追従設計（再監査対応の正本）**：全トークンの取得経路・取得可否・失敗時 fallback、更新契機、反証条件 |
 | [issues.md](issues.md) | 実装 Issue 分解案（依存関係・受入条件・推奨リリース対象） |
 | [assets/panel-360-comparison.svg](assets/panel-360-comparison.svg) | 現行 vs 提案の同条件モック（360pt 幅、部品対応が分かる詳細版） |
 | [assets/proposed-widths.svg](assets/proposed-widths.svg) | 提案デザインの 230/360/640pt 3 幅モック（同一内容・同一縮尺） |
@@ -19,10 +20,11 @@ Issue: https://github.com/ido-bata/aepic/issues/75
 ## 要約
 
 - **根本原因**：地色の二重管理（`panel_view.rs`/`theme.rs`）、状態色が accent 単系で選択/ホバーが区別しにくい、見出し階層の逆転、ラベル色が AE 既定と不一致、ボタン塗り過多。
-- **主要な設計判断**：Darkest 系 `#1f1f1f` を既定テーマに、本文 13px/補助 11px、行高 24px（暫定）、radius 2/4/4、ghost ボタン主体 + CTA 1 個、選択=青 20% ティント/ホバー=白 8%。
+- **主要な設計判断（改訂）**：**ホスト解決優先の動的トークン基盤**（native `PFAppSuite6` の色・フォント + script `getAppTheme`/`getUseReducedContrast` + テーマ×コントラスト table + approx fallback）。Darkest 固定は撤回。本文 13px/補助 11px、行高 24px・radius 2/4/4（暫定）、ghost ボタン主体 + CTA 1 個、選択=テーマ別ティント/ホバー=白 8%。
 - **CPUI 境界**：色・寸法・状態フック・tooltip は `cpui 0.1.4` で実現可能。scrollbar 色・selected+hover・letter-spacing は未確認で、実装 Issue で widget 実装を確認してから aepic/upstream の責務を決める。
-- **未実測**：実機での行高・フォントサイズ・既定テーマ確定は #68 系の認定後に実施。暫定値で実装を進め、計測後に微調整。
+- **未実測**：`PF_AppGetColor` の Spectrum 追従・`LABEL_*` のカスタム対応・`PF_GetFontStyleSheet` の UI スケール反映・`getAppTheme` の正確な min version・AE UI スケールのパネル影響は実機認定後に確認（host-settings.md §5）。
 - **推奨リリース**：v0.4.0 または v0.5.0。v0.3.0 固定候補 `b4e3729` には含めない。
+- **再監査対応（`ea8153a` → 更新）**：Darkest 固定を撤回し、ホスト設定取得・解決・追従の設計を `host-settings.md` に追加。SDK ヘッダ・ExtendScript・Adobe Engineering 回答を照合済み。
 
 ## 検証状況
 

@@ -12,7 +12,7 @@ Issue #75（AE 標準パネルに合わせた既定 UI 全体の再設計）の�
 | --- | --- | --- |
 | 対象 AE | After Effects 2027（ローカルインストール、`/Applications/Adobe After Effects 2027/`）。比較補助に 2026 も存在 | ローカル確認 |
 | OS | macOS（Apple Silicon） | ローカル確認 |
-| UI テーマ | Light / Dark / Darkest / Middark / Midlight / Lightest の 6 段階 + General を AfterFXLib が定義。既定テーマは未確認（後述） | DVAColorThemesV6.xml |
+| UI テーマ | Light / Dark / Darkest / Middark / Midlight / Lightest の 6 段階 + General を AfterFXLib が定義。**script `getAppTheme()` が返すのは `light`/`dark`/`darkest` の 3 値**（UXP docs・AE Engineering 回答）。DVA の 6 テーマは内部バリアントの可能性があり、script 値と table の対応付けは要検証 | DVAColorThemesV6.xml + UXP docs |
 | UI スケール | Appearance 設定に `htUIScale` / `UIScale` が存在し、スケール別生成が前提の構造。抽出トークンは基準スケール（medium 相当）と推定 | AfterFXLib 文字列・dna-vars 構造 |
 | 表示倍率 | 未計測（実機未認定のため観測しない） | — |
 | 出典の権利 | 同梱ファイルはローカル解析のみ。画像・アイコン素材はリポジトリへ複製しない | — |

@@ -8,7 +8,7 @@
 
 | 項目 | AE 参照 | 現行 | 提案 | 判定 |
 | --- | --- | --- | --- | --- |
-| パネル地色 | `#1d1d1d`〜`#1f1f1f` 系（Darkest PANEL_BACKGROUND=`#1f1f1f`、計測 `#1d1d1d`） | `#18181b`（Theme::dark().background を NSView にも直書き） | `#1f1f1f`（Darkest PANEL token） | **不整合**：現行は AE より明るく青みがある。同じ値が `panel_view.rs` と `theme.rs` の 2 箇所にあり片方だけ変えると透過時に地色が割れる構造的欠陥あり |
+| パネル地色 | ホスト現在値（`PF_App_Color_PANEL_BACKGROUND`）+ テーマ別 table。dark=`#333333`/darkest=`#1f1f1f`、計測 `#1d1d1d` | `#18181b`（Theme::dark().background を NSView にも直書き） | ホスト解決値（host-settings.md §2）。dark 参考 `#333333` | **不整合**：現行は AE より明るく青みがある。同じ値が `panel_view.rs` と `theme.rs` の 2 箇所にあり片方だけ変えると透過時に地色が割れる構造的欠陥あり |
 | 外周枠・角丸 | パネルは dock 内で角なし（OS がクリップ）。Spectrum PANEL_BORDER `#080808`、角丸トークンなし | CPUI div は角丸なし、theme radius は別用途 | 角丸なし維持 | 標準相当（現行も問題なし） |
 | 透過・初回描画 | AE は不透明パネル | `panel_view.rs` が NSView background を `#18181b` に固定。CPUI Offscreen の transparent ターゲットと二重管理 | NSView 側の色を theme 由来の単一 SoT へ。初回フレーム前の地色も同色に | **不整合（構造）**：値の二重管理は #69 以前からの既知リスク。地色変更と同時に直すべき |
 
@@ -70,7 +70,7 @@
 
 | 項目 | AE 参照 | 現行 | 提案 | 判定 |
 | --- | --- | --- | --- | --- |
-| ホバー | Spectrum `ALIAS_HIGHLIGHT_HOVER` = 白 7–8% オーバーレイ | CPUI theme.hover = accent 系 or surface | 白 8% 相当 `#2b2b2b`（Darkest panel `#1f1f1f` 上）に統一 | **不整合**：現行 hover が accent 寄りで「選択」と混同 |
+| ホバー | Spectrum `ALIAS_HIGHLIGHT_HOVER` = 白 7–8% オーバーレイ | CPUI theme.hover = accent 系 or surface | ホスト背景上の白 8% 相当（darkest `#2b2b2b`、dark `#3d3d3d` 系）に統一 | **不整合**：現行 hover が accent 寄りで「選択」と混同 |
 | 押下 | `ALIAS_HIGHLIGHT_ACTIVE` = 白 10–15% | CPUI active | 白 12% 相当 `#343434` | 要検討 |
 | 選択 | `ALIAS_HIGHLIGHT_SELECTED` = アクセント 20% ティント + 必要に応じ border | `selection = accent@0.38` | アクセント 20% ティント | **不整合**（§4 と同じ） |
 | フォーカス | キーボードフォーカスは 2px リング（accent）| CPUI `ring = accent@0.4` | ring を accent 実色 2px に近づける | 要検討 |
@@ -94,7 +94,7 @@
 
 | 提案 | 判定 | 理由 |
 | --- | --- | --- |
-| 地色 `#18181b` → `#1f1f1f` | **改善** | 計測 `#1d1d1d`・Darkest PANEL token に一致。AE パネルとの並置で明確に近づく |
+| 地色 `#18181b` → ホスト解決値（native `PANEL_BACKGROUND`） | **改善** | ホスト現在値を使うため全テーマで AE パネルと一致。native が取れない場合はテーマ別 table にフォールバック |
 | 地色の単一 SoT 化（panel_view 直書き廃止） | **改善** | 二重管理による透過・初回描画の色割れリスクを構造的に除去 |
 | 本文 13px 維持・見出し 17→13px/セクション 11px | **改善**（暫定） | 見出し逆転を解消。13px は AE ネイティブ高密度に近い暫定値。14px 化は実機計測待ち |
 | 選択 `accent@0.38` → `#267eeb@20%`、hover `#2b2b2b` | **改善** | Spectrum ALIAS_HIGHLIGHT と一致。「選択 A・ホバー B」の区別が可能になる |
@@ -111,11 +111,11 @@
 | 書体 SF 維持（AdobeClean 不採用） | **不変**（近似） | 権利・容量・和文代替が未決。AE との差は記録済み。将来 Issue で再検討 |
 | スクロールバー・スライダー細部 | **不明** | CPUI 既定依存。実装 Issue で `ui/scroll.rs`/`ui/slider.rs` を確認して判定 |
 | UI スケール連動 | **不変** | `with_text_scale` の土台はあるが、AE UIScale との対応は別 Issue |
-| Dark/Light テーマ切替 | **不変** | 今回は Darkest 系のみ。AE の 6 テーマ対応は将来 Issue |
+| テーマ・コントラスト追従 | **改善** | script `getAppTheme`/`getUseReducedContrast` + native 色で動的解決（host-settings.md）。Darkest 固定は撤回 |
 | 画像 fit options・グリッド | **不変** | AE 標準に対応物がない拡張として妥当。現行維持 |
 
 **退行リスク**：
-- `muted_foreground #8f8f8f` は background `#1f1f1f` 上で約 4.9:1。11px の補助文字では WCAG AA（4.5:1）を辛うじて満たすが、**小さい文字では境界的**。実機・実フォントで再確認が必要。
+- `muted_foreground` はテーマで値が変わる（dark `#bababa`/`#8f8f8f`、darkest `#a3a3a3`/`#8f8f8f`）。11px 補助文字で 4.5:1 を下回らないことを**テーマ別に検証**する必要がある。
 - `foreground #c7c7c7` への変更は本文を暗くする。背景が明るい環境やハイコントラスト設定では読みにくくなる可能性 → 将来のテーマ切替 Issue で Light 対応が必要。
 - 行高 24px は日本語の descender（「g」「y」等）で窮屈になる可能性 → 実機計測で 24/28 を確定。
 
@@ -123,7 +123,7 @@
 
 | # | 問題 | 根本原因 | 優先度 |
 | --- | --- | --- | --- |
-| P0 | 地色 `#18181b` が AE の `#1d1d1d` 系とずれ、かつ `panel_view.rs`/`theme.rs` に二重管理 | theme 値を NSView へ手動転記する構造。#69 はコントラストのみ修正し地色は未着手 | 高：全ての色判断の前提 |
+| P0 | 地色 `#18181b` が固定値でホストテーマに追従せず、かつ `panel_view.rs`/`theme.rs` に二重管理 | theme 値を NSView へ手動転記する構造。#69 はコントラストのみ修正し地色は未着手 | 高：全ての色判断の前提 |
 | P0 | 選択/ホバー/フォーカスの状態色が accent 単系で「選択 A・ホバー B」が区別しにくい | CPUI Theme が `selection`/`ring` を accent 由来でしか持てない設計 + aepic が accent 系で統一した | 高：操作体系の核心 |
 | P1 | 見出し階層が逆転（17px 見出し > 13px 本文、Semibold 多用） | 「画面タイトル」的な発想で Web 的な heading を使った。AE パネルは枠線+小見出し | 高：第一印象 |
 | P1 | ラベル色が AE 既定と不一致 | Tailwind パレットを流用。AE ラベル色は「くすんだ」独自系 | 高：機能的誤り（ラベル再現が目的） |

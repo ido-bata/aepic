@@ -2,43 +2,47 @@
 
 対象：`aepic new` が生成する既定 UI（ui.rs + catalog.rs）と、それを構成する aepic-panel/CPUI のテーマ層。値の根拠は [ae-reference.md](ae-reference.md)。**暫定値**は実機計測で再評価するもの。
 
+> **改訂（再監査対応）**：本書の固定色値は「dark 基準の参考値」であり、既定テーマは **ホスト解決を第一の情報源** とする動的トークン基盤に変更した。解決優先順位・更新契機・反証条件は [host-settings.md](host-settings.md) が正本。以下の値は「script/native が使えない場合の approx fallback」および「dark テーマ時の期待値」として読むこと。
+
 ## 1. デザイントークン
 
-### 1.1 色（Darkest 系を既定。Dark への切替は将来 Issue）
+### 1.1 色（動的解決。以下は dark 基準の参考値）
 
-| token | 値 | AE/Spectrum 対応 | 現行からの変更 |
-| --- | --- | --- | --- |
-| `background` | `#1f1f1f` | PANEL_BACKGROUND_COLOR (Darkest) | `#18181b` → `#1f1f1f` |
-| `foreground` | `#c7c7c7` | BODY_TEXT_COLOR | `#f4f4f5` → `#c7c7c7` |
-| `surface` | `#262626` | POPOVER/CARD 系の持ち上げ面 | `#1f1f23` → `#262626` |
-| `muted` | `#2b2b2b` | ホバー面（白8% on #1f1f1f ≈ #2c2c2c の近似） | `#27272a` → `#2b2b2b` |
-| `muted_foreground` | `#8f8f8f` | SECONDARY `#a3a3a3` と PLACEHOLDER `#7d7d7d` の中間（暫定） | `#a1a1aa` → `#8f8f8f` |
-| `border` | `#2b2b2b` | TABS_RULE / 微細区切り | `#2e2e33` → `#2b2b2b` |
-| `border_strong` | `#383838` | TEXTFIELD_BORDER / CHECKBOX_BOX_BORDER 系 | `#46464e` → `#383838` |
-| `accent` | `#1573e6` | BUTTON_CTA / FOCUS_RING | `#3b82f6` → `#1573e6` |
-| `accent_hover` / `accent_active` | `with_accent` で導出 | — | 既存機構を維持 |
-| `secondary` | `#2e2e2e` | ghost ボタン地 | `#333337` → `#2e2e2e` |
-| `secondary_foreground` | `#c7c7c7` | BUTTON_PRIMARY_TEXT | 維持 |
-| `selection` | `#267eeb` @20% | ALIAS_HIGHLIGHT_SELECTED (Darkest) | `accent@0.38` → `#267eeb@0.20` |
-| `selected_hover`（新規） | `#267eeb` @30% | ALIAS_HIGHLIGHT_SELECTED_HOVER | 新設（CPUI が合成しない場合は widget 側で実装） |
-| `ring` | `#1573e6` | TABS_FOCUS_RING | `accent@0.4` → 実色 2px 相当 |
-| `danger` | `#d63840` | STATUSLIGHT_NEGATIVE | `#ef4444` → `#d63840` |
-| `warning`（新規） | `#d97c11` | STATUSLIGHT_NOTICE | 新設 |
-| `success`（新規） | `#278f6c` | STATUSLIGHT_POSITIVE | 新設 |
-| `info`（新規・任意） | `#1573e6` | STATUSLIGHT_INFO | accent と同値。省略可 |
+解決順序: ユーザー上書き → native `PF_AppGetColor` → script テーマ名→table → approx fallback。詳細は host-settings.md §2。
+
+| token | dark 参考値 | darkest 参考値 | AE/Spectrum 対応 | 現行からの変更 |
+| --- | --- | --- | --- | --- |
+| `background` | `#333333` | `#1f1f1f` | PANEL_BACKGROUND_COLOR | `#18181b` → ホスト解決値 |
+| `foreground` | `#e3e3e3` | `#c7c7c7` | BODY_TEXT_COLOR | `#f4f4f5` → ホスト解決値 |
+| `surface` | `#2e2e2e`/`#262626` | `#262626` | POPOVER/CARD 系の持ち上げ面 | `#1f1f23` → ホスト解決値 |
+| `muted` | `#383838` 系 | `#2b2b2b` | ホバー面（白 7–8% 相当） | `#27272a` → ホスト解決値 |
+| `muted_foreground` | `#bababa`/`#8f8f8f` | `#a3a3a3`/`#8f8f8f` | SECONDARY/PLACEHOLDER 系 | `#a1a1aa` → ホスト解決値 |
+| `border` | `#3d3d3d` | `#2b2b2b` | TABS_RULE / 微細区切り | `#2e2e33` → ホスト解決値 |
+| `border_strong` | `#4a4a4a` | `#383838` | TEXTFIELD_BORDER 系 | `#46464e` → ホスト解決値 |
+| `accent` | `#1573e6` | `#1573e6` | BUTTON_CTA / FOCUS_RING | `#3b82f6` → `#1573e6` |
+| `accent_hover` / `accent_active` | `with_accent` で導出 | 同 | — | 既存機構を維持 |
+| `secondary` | `#333337` 系 | `#2e2e2e` | ghost ボタン地 | `#333337` → ホスト解決値 |
+| `secondary_foreground` | `#e3e3e3` | `#c7c7c7` | BUTTON_PRIMARY_TEXT | 維持 |
+| `selection` | `#378df0` @15% | `#267eeb` @20% | ALIAS_HIGHLIGHT_SELECTED | `accent@0.38` → テーマ別ティント |
+| `selected_hover`（新規） | `#378df0` @25% | `#267eeb` @30% | ALIAS_HIGHLIGHT_SELECTED_HOVER | 新設（widget 側で合成） |
+| `ring` | `#1573e6`/`#267eeb` | `#1573e6` | TABS_FOCUS_RING | `accent@0.4` → 実色 2px 相当 |
+| `danger` | `#e34950` | `#d63840` | STATUSLIGHT_NEGATIVE | `#ef4444` → テーマ別値 |
+| `warning`（新規） | `#e68619` | `#d97c11` | STATUSLIGHT_NOTICE | 新設 |
+| `success`（新規） | `#2e9e79` | `#278f6c` | STATUSLIGHT_POSITIVE | 新設 |
+| `info`（新規・任意） | `#267eeb` | `#1573e6` | STATUSLIGHT_INFO | accent と近似。省略可 |
 
 注意：
 
-- `foreground #c7c7c7` は現行 `#f4f4f5` より暗い。本文のコントラストは background `#1f1f1f` 上で約 9:1 で WCAG AA を十分満たす。
-- `muted_foreground #8f8f8f` は background 上で約 4.9:1（12px 以上で AA）。placeholder・補助文字に使う。**本文には使わない**。
-- accent `#1573e6` on `#1f1f1f` は約 3.6:1。白文字 on accent は約 4.0:1 で大きめ文字は AA、通常文字は微妙 → CTA 文字は `#ffffff`、CTA 地は `#1573e6` を維持しつつ、**通常操作は ghost に寄せて CTA 面積を最小化**するのが AE 的。
+- `foreground`/`muted_foreground` はテーマで変わる。**コントラストはテーマごとに再計算**する（dark では `#e3e3e3` on `#333` ≈ 9:1、darkest では `#c7c7c7` on `#1f1f1f` ≈ 9:1）。`muted_foreground` は 11px 補助文字で 4.5:1 を下回らないことをテーマ別に検証する。
+- accent `#1573e6` on `#333333` は約 3.4:1、on `#1f1f1f` は約 3.6:1。白文字 on accent は約 4.0:1。**通常操作は ghost に寄せ、CTA 面積を最小化**するのが AE 的。
+- native `PF_AppGetColor` が返す値と table 値が矛盾する場合の優先順位は host-settings.md §2.1 に従う（色・フォントは native 優先、Spectrum 固有は table 優先）。
 
 ### 1.2 タイポグラフィ
 
 | token | 値 | 根拠 |
 | --- | --- | --- |
-| font family | システムフォールバック維持（SF）。AdobeClean 同梱は別 Issue | 権利・容量未決 |
-| `font_size_base` | **13px 維持**（暫定。Spectrum 14px との差は実機計測で再評価） | AE パネルは高密度 |
+| font family | **`PF_GetFontStyleSheet` で取得を試行**（AE の UI フォント名・サイズ・スタイル）。取得不可時はシステムフォールバック | host-settings.md §1.2。権利・容量は配布側の別問題 |
+| `font_size_base` | **13px 維持**（暫定。`PF_GetFontStyleSheet` の size が UI スケールを反映するか未確認。実機計測で再評価） | AE パネルは高密度 |
 | `font_size_sm` | 11px 維持 | Spectrum DETAIL 11px と一致 |
 | `font_size_lg` | 15px（17→15 に縮小、暫定） | 見出し過大の是正 |
 | heading weight | `FontWeight::SEMIBOLD` → `MEDIUM` または `SEMIBOLD` だがサイズを sm に | Spectrum SUBHEADING は 700/11px |
@@ -55,9 +59,9 @@
 | panel padding | `p(10)` | `p(12)` に統一（暫定） | gap リズム整理 |
 | section gap | `gap(14)` 混在 | `gap(8)`/`gap(12)` の 2 段に整理 | — |
 
-### 1.4 ラベル色（AE 既定 16 色へ置換）
+### 1.4 ラベル色（ホスト解決）
 
-現行 Tailwind 系 → AE 既定（ae-reference.md §ラベル色）。**番号表示と 4.5:1 コントラスト制約（#69）は維持**。色値はチップ地であり文字色ではないため、コントラストは「番号文字 vs チップ地」で再計算する（AE 既定色はくすんでいるため、白文字 11px では 4.5:1 を割る色が出る可能性 → 番号文字色を `foreground` または暗色に自動選択するロジックを仕様化）。
+現行 Tailwind 系 → `PF_App_Color_LABEL_0..16`（実ユーザー値）→ AE 既定 16 色 table → approx。**番号表示と 4.5:1 コントラスト制約（#69）は維持**。色値はチップ地であり文字色ではないため、コントラストは「番号文字 vs チップ地」で再計算する（AE 既定色はくすんでいるため、白文字 11px では 4.5:1 を割る色が出る可能性 → 番号文字色を `foreground` または暗色に自動選択するロジックを仕様化）。
 
 ## 2. コンポーネント仕様
 
@@ -258,17 +262,19 @@ ui.text(...).text_sm().muted().text_size(..).line_height(..)
 
 ## 6. 生成物への反映方針
 
-- `template/src/theme`（または相当）に `ae_theme()` を追加し、既定を新トークンに。
+- `aepic-panel` に `ThemeSnapshot`（解決済みトークン）と `HostSettings`（native/script 取得層）を追加。`CpuiHost` は `ThemeSnapshot` から `Theme` を構築する。`ThemeSnapshot` の解決順序・更新契機は host-settings.md §2 が正本。
+- `panel_view.rs`：NSView background を `ThemeSnapshot.background` に連動（`Theme::dark()` 直書きを廃止）。初回描画・リサイズ・テーマ変更後の再描画で同じ値を使う。
 - `ui.rs`：見出し階層を修正、nav を `tabs_underline` に、ラベルチップを 24px+active ring に。
 - `catalog.rs`：gap/padding を 4/8/12 に整理、ボタンを ghost/CTA に分離、select 幅を可変に、slider 幅を `w_full` に。
-- `panel_view.rs`：NSView background を theme 由来の単一 SoT に（`Theme::dark()` 直書きをやめ、`aepic_panel::theme::AE_PANEL_BACKGROUND` のような公開定数を参照）。
-- 17 色ラベル：色値を AE 既定へ置換 + 番号コントラスト維持。
+- ラベル色：`PF_App_Color_LABEL_*` が取得できれば実ユーザー値を使用。取得不可時は AE 既定 16 色 table → approx。番号表示とコントラスト維持（#69 制約）。
 - 既存テスト（widget_rects 等）の rect キーは維持しつつ、サイズ期待値を更新。
 
 ## 7. 未決事項（user/実機判断が必要）
 
-1. **既定テーマを Darkest 系 `#1f1f1f` で確定してよいか** — 画像計測は `#1d1d1d` を示唆するが、AE の既定テーマが Dark か Darkest かは未確認。実機で AE の既定パネル色を 1 回計測すれば確定できる。
-2. **本文 13px vs Spectrum 14px** — 暫定 13px。実機で AE パネルの実効サイズを計測して決める。
-3. **AdobeClean フォントの同梱** — 権利・容量・和文代替が未決。今回はシステムフォント。
-4. **UI スケール対応** — AE は UIScale を持つ。aepic は text_scale 機構を既に持つので、テーマを scale 連動にするかは別 Issue。
-5. **Dark/Light テーマ切替** — 今回は Darkest 系のみ。AE の 6 テーマ対応は将来 Issue。
+1. **`PF_AppGetColor` の Spectrum 追従** — native 色が新テーマに追従するかレガシー値を返すかは未検証。実機で dark/darkest を切替えて確認が必要。
+2. **`PF_App_Color_LABEL_*` のカスタム対応** — ユーザーがラベル色を変えたとき native が新色を返すか未検証。
+3. **`PF_GetFontStyleSheet` の size と UI スケール** — フォントサイズが AE の UI 倍率を反映するか未確認。
+4. **`app.getAppTheme()` の ExtendScript min version** — AE Engineering 回答は AE 25.0 追加、UXP docs は 27.0。feature detection で対応するが正確な版は未確認。
+5. **AE UI スケールがパネルに効くか** — ドッキングパネルのポイントサイズ・フォントへの影響は未検証。
+6. **本文 13px vs Spectrum 14px** — 暫定 13px。`PF_GetFontStyleSheet` の実測値が取れれば再評価。
+7. **AdobeClean フォントの同梱** — 権利・容量・和文代替が未決。`PF_GetFontStyleSheet` で名前が取れても同梱は別問題。

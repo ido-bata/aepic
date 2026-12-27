@@ -131,5 +131,5 @@
 
   <!-- divider -->
   <line x1="10" y1="566" x2="750" y2="566" stroke="#333" stroke-width="1"/>
-  <text x="10" y="576" class="note note-c">Left: measured values from b4e3729 code. Right: proposed tokens (design-spec.md). Both at 360pt width, same content structure.</text>
+  <text x="10" y="576" class="note note-c">Left: measured values from b4e3729 code. Right: proposed tokens (design-spec.md, dark-theme illustrative; host-resolved in production). Both at 360pt width, same content structure.</text>
 </svg>

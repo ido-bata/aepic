@@ -2,21 +2,39 @@
 
 依存関係と受入条件のたたき台。Issue 化は #75 の設計承認後に行う。番号は仮。
 
-## Issue A：AE テーマトークン基盤（aepic-panel）
+## Issue A0：ホスト設定取得層（aepic-core + aepic-sys）
 
-**目的**：`Theme` を AE Darkest 系トークンへ置き換える単一 SoT を作る。
+**目的**：AE ホストの現在値を取得する経路を実装する。Darkest 固定は撤回済み。
 
 **変更範囲**
-- `crates/aepic-panel/src/theme.rs`（新設 or 既存拡張）：`ae_darkest()` / `ae_dark()` テーマ生成関数。design-spec §1.1/§1.3 の値。
-- `panel_view.rs`：NSView background の `#18181b` 直書きを `theme.background` 参照に変更（二重管理の解消）。
-- `cpui_host.rs`：初回フレーム前・リサイズ時の地色一貫性を確認。
+- `crates/aepic-sys/shim.h`：`PFAppSuite6` の最小バインディング（`PF_App_ColorType` enum、`PF_App_Color`、`PF_FontStyleSheet`、`PF_FontName`、`PF_AppGetBgColor`/`PF_AppGetColor`/`PF_GetFontStyleSheet`）。Adobe ヘッダは同梱しない。
+- `crates/aepic-core/src/ae.rs`：suite 定数 `("PF AE App Suite", 1)` 追加、`AcquireSuite` 経由の取得・解放。
+- `crates/aepic-core/src/host_settings.rs`（新設）：`HostSettings` — native 色/フォント + script テーマ名/コントラストの取得と `ThemeSnapshot` への解決。host-settings.md §1–2 の対応表どおり。
+- script 経路：`execute_script` で `app.getAppTheme()`/`getAllowedAppThemes()`/`getUseReducedContrast()` を feature detection 付きで呼ぶ。`scripting_available()` false やメソッド欠落時は table/approx に降格。
 
 **依存**：なし（最初）
 
 **受入条件**
+- `cargo test -p aepic-core` 合格。suite 取得失敗・script 失敗・未知テーマ名の各フォールバックを単体試験で確認。
+- 実機での取得成功は認定後（host-settings.md §5 の未検証事項）。
+
+## Issue A：動的テーマ基盤（aepic-panel）
+
+**目的**：`ThemeSnapshot` から `Theme` を構築する単一 SoT を作り、ホスト設定に追従する。
+
+**変更範囲**
+- `crates/aepic-panel/src/theme.rs`（新設 or 既存拡張）：`ThemeSnapshot` → `Theme` 変換。dark/darkest/light の table + approx fallback。
+- `cpui_host.rs`：`ThemeSnapshot` を保持し、テーマ変更時に再構築・再描画。
+- `panel_view.rs`：NSView background を `ThemeSnapshot.background` に連動（`Theme::dark()` 直書きを廃止）。
+- 更新契機：生成時・`AEGP_IsShown` ポーリングでの表示再開・低頻度ポーリング・手動 refresh（host-settings.md §2.2）。
+
+**依存**：A0
+
+**受入条件**
 - `cargo test -p aepic-panel` 合格。
-- 画面外描画で `background=#1f1f1f` が全フレーム・全サイズで一貫。
-- `#69` のラベルコントラスト試験が引き続き合格（色変更の影響を確認）。
+- 画面外描画で `background` が `ThemeSnapshot` と全フレーム・全サイズで一貫。
+- テーマ変更のモック（native/script を差し替え）で再描画が確認できる。
+- `#69` のラベルコントラスト試験が引き続き合格。
 
 ## Issue B：タイポグラフィ・見出し階層（template）
 
@@ -26,7 +44,7 @@
 - `template/src/ui.rs`：`heading()` の使い方を見直し、セクション見出しを `text_sm`+`muted_foreground`、画面主見出しを `text_base`+`MEDIUM` に。
 - `template/src/catalog.rs`：同様。
 
-**依存**：A（テーマ確定後）
+**依存**：A（ThemeSnapshot 確定後）
 
 **受入条件**
 - 生成物の見出しが本文より大きくならない。
@@ -49,10 +67,10 @@
 
 ## Issue D：ラベル色・チップ（template logic/catalog）
 
-**目的**：AE 既定 16 色への置換、チップの状態分化。
+**目的**：ラベル色をホスト解決値へ。`PF_App_Color_LABEL_*` が取れれば実ユーザー値、不可なら AE 既定 16 色 table。チップの状態分化も行う。
 
 **変更範囲**
-- `template/src/logic.rs`（または相当）：`LABEL_COLORS` を AE 既定色に置換。
+- `template/src/logic.rs`（または相当）：`LABEL_COLORS` を `HostSettings` のラベル色（native → table → approx の順）に接続。
 - `template/src/ui.rs`：チップ 30→24px、active ring 追加、hover≠active。
 - 番号文字色の自動コントラスト選択を追加（AE 色はくすんでいるため白文字が読めない色がある）。
 
@@ -114,11 +132,11 @@
 ## 依存グラフ
 
 ```
-A (theme) ──┬── B (type) ──┐
-            ├── C (states) ──┼── F (icons/tabs)
-            ├── D (labels) ──┘
-            └── E (buttons/layout) ──┘
-G (実機計測) は A–F と並行、結果で値を更新
+A0 (host settings) ── A (dynamic theme) ──┬── B (type)
+                                        ├── C (states) ──┐
+                                        ├── D (labels) ──┼── F (icons/tabs)
+                                        └── E (buttons/layout) ──┘
+G (実機計測) は A0–F と並行、結果で table/fallback 値を更新
 H (CPUI upstream) は C/F の後
 ```
 
@@ -126,5 +144,5 @@ H (CPUI upstream) は C/F の後
 
 - **v0.4.0 API 系列（#72/#74）とは独立**。#75 は UI/UX 改善であり、公開 API の破壊的変更を伴わない。
 - A–F は生成テンプレートとパネルテーマの変更で、`aepic new` の出力が変わる。既存生成物への影響はテンプレート更新時のみ。
-- **推奨：v0.4.0 または v0.5.0 の対象**。v0.3.0 固定候補 `b4e3729` には含めない。
+- **推奨：v0.4.0 または v0.5.0 の対象**。v0.3.0 固定候補 `b4e3729` には含めない。A0 は aepic-core/aepic-sys の新規 suite バインディングを含むため、公開 API 面の影響評価が必要（`HostSettings` を公開するか内部に留めるかは Issue 化時に決定）。
 - G の実機計測が済むまでは暫定値で実装し、計測後に微調整する二段階を推奨。
