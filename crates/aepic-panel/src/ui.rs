@@ -216,6 +216,8 @@ mod tests {
 
     struct Chips {
         settings: HostSettings,
+        selected: bool,
+        disabled: bool,
         second: Option<Response>,
     }
 
@@ -223,9 +225,9 @@ mod tests {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             let snapshot = self.settings.snapshot();
             ui.row().gap(6).children(|ui| {
-                label_chip(ui, snapshot, LabelId::NO_LABEL, true, false);
+                label_chip(ui, snapshot, LabelId::NO_LABEL, self.selected, false);
                 self.second = Some(label_chip(ui, snapshot, LabelId::ALL[1], false, false));
-                label_chip(ui, snapshot, LabelId::ALL[2], false, true);
+                label_chip(ui, snapshot, LabelId::ALL[2], false, self.disabled);
             });
         }
     }
@@ -237,22 +239,45 @@ mod tests {
         let mut target = Offscreen::new_transparent(110.0, 34.0, 1.0).unwrap();
         let mut app = Chips {
             settings,
+            selected: false,
+            disabled: false,
             second: None,
         };
         for _ in 0..3 {
             ctx.frame(&mut target, &mut app);
         }
-        let before = target.snapshot().pixels.clone();
-        let pixel = |pixels: &[u32], x: usize| pixels[110 + x];
-        assert_ne!(pixel(&before, 12), pixel(&before, 42));
-        assert_ne!(pixel(&before, 42), pixel(&before, 72));
+        let normal = target.snapshot().pixels.clone();
+        app.selected = true;
+        app.disabled = true;
+        ctx.frame(&mut target, &mut app);
+        let states = target.snapshot().pixels.clone();
+        let pixel = |pixels: &[u32], x: usize, y: usize| pixels[y * 110 + x];
+        assert_ne!(
+            pixel(&normal, 12, 1),
+            pixel(&states, 12, 1),
+            "selection ring"
+        );
+        assert_eq!(
+            pixel(&normal, 12, 4),
+            pixel(&states, 12, 4),
+            "selection keeps fill"
+        );
+        assert_ne!(
+            pixel(&normal, 72, 4),
+            pixel(&states, 72, 4),
+            "disabled fill"
+        );
         ctx.input.pointer = Some((42.0, 12.0));
         for _ in 0..3 {
             ctx.frame(&mut target, &mut app);
         }
         let hovered = target.snapshot().pixels.clone();
-        assert_eq!(pixel(&before, 12), pixel(&hovered, 12));
-        assert_ne!(before[42], hovered[42]);
+        assert_eq!(
+            pixel(&states, 12, 1),
+            pixel(&hovered, 12, 1),
+            "selection persists"
+        );
+        assert_ne!(pixel(&states, 42, 0), pixel(&hovered, 42, 0), "hover ring");
         ctx.input.push_key(Key::Tab);
         ctx.frame(&mut target, &mut app);
         ctx.input.push_key(Key::Tab);
