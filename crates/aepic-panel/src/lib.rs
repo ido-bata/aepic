@@ -19,6 +19,7 @@
 pub mod cpui_host;
 #[cfg(feature = "e2e")]
 pub mod harness;
+pub mod host_settings;
 pub mod panel_view;
 mod plugin_macro;
 

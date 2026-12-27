@@ -12,8 +12,8 @@
 
 mod actions;
 mod catalog;
-mod ui;
 mod logic;
+mod ui;
 
 pub mod generated {
     pub mod config;
@@ -23,8 +23,8 @@ pub mod generated {
 /// Plugin identity, generated from `aepic.toml` by `build.rs` — do not
 /// edit `src/generated/config.rs`; change `aepic.toml` and rebuild.
 use generated::config::{
-    PANEL_DEFAULT_HEIGHT, PANEL_DEFAULT_WIDTH, PANEL_TITLE, PLUGIN_MATCH_NAME,
-    PLUGIN_MATCH_NAME_Z, PLUGIN_NAME_Z,
+    PANEL_DEFAULT_HEIGHT, PANEL_DEFAULT_WIDTH, PANEL_TITLE, PLUGIN_MATCH_NAME, PLUGIN_MATCH_NAME_Z,
+    PLUGIN_NAME_Z,
 };
 
 // The whole registration surface — PiPL discovery exports, the AEGP
@@ -40,4 +40,5 @@ aepic_panel::plugin! {
     width: PANEL_DEFAULT_WIDTH,
     height: PANEL_DEFAULT_HEIGHT,
     commands: &[],
+    theme: (ui::PanelApp::initial_theme, ui::PanelApp::prepare_theme),
 }

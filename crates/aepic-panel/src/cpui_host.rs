@@ -26,6 +26,7 @@ pub struct KeyInput {
 
 /// Shared slot for the platform-installed wake callback.
 type WakeSink = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
+type PrepareTheme<A> = Box<dyn Fn(&mut A) -> Option<Theme>>;
 
 /// A rendered frame ready for presentation by the platform layer.
 pub struct FrameImage {
@@ -72,6 +73,9 @@ pub struct CpuiHost<A: App> {
     /// Late-bound sink the platform view installs so `ui.waker()` can
     /// request a main-thread frame from any thread.
     wake_sink: WakeSink,
+    prepare_theme: Option<PrepareTheme<A>>,
+    stopped: bool,
+    retry_image: bool,
 }
 
 impl<A: App> CpuiHost<A> {
@@ -86,9 +90,40 @@ impl<A: App> CpuiHost<A> {
     /// # Errors
     /// Fails when CPUI cannot find a usable font for offscreen rendering.
     pub fn new(app: A, width: f32, height: f32, scale: f32) -> Result<Self, cpui::Error> {
+        Self::build(app, width, height, scale, Theme::dark(), None)
+    }
+
+    /// Use the resolved theme immediately, and prepare future themes before
+    /// building UI. A callback result of `None` permanently stops the host.
+    pub fn new_themed(
+        app: A,
+        width: f32,
+        height: f32,
+        scale: f32,
+        initial_theme: Theme,
+        prepare_theme: impl Fn(&mut A) -> Option<Theme> + 'static,
+    ) -> Result<Self, cpui::Error> {
+        Self::build(
+            app,
+            width,
+            height,
+            scale,
+            initial_theme,
+            Some(Box::new(prepare_theme)),
+        )
+    }
+
+    fn build(
+        app: A,
+        width: f32,
+        height: f32,
+        scale: f32,
+        initial_theme: Theme,
+        prepare_theme: Option<PrepareTheme<A>>,
+    ) -> Result<Self, cpui::Error> {
         let target = Offscreen::new_transparent(width.max(1.0), height.max(1.0), scale.max(0.1))?;
         let wake_sink = Arc::new(Mutex::new(Option::<Arc<dyn Fn() + Send + Sync>>::None));
-        let mut ctx = Context::new(Theme::dark());
+        let mut ctx = Context::new(initial_theme);
         ctx.set_waker(Waker::new({
             let wake_sink = Arc::clone(&wake_sink);
             move || {
@@ -106,7 +141,44 @@ impl<A: App> CpuiHost<A> {
             logical_size: (width, height),
             scale,
             wake_sink,
+            prepare_theme,
+            stopped: false,
+            retry_image: false,
         })
+    }
+
+    pub(crate) fn theme_background(&self) -> Option<(f64, f64, f64)> {
+        if self.stopped {
+            return None;
+        }
+        self.prepare_theme.as_ref()?;
+        let color = self.ctx.theme().background;
+        Some((f64::from(color.r), f64::from(color.g), f64::from(color.b)))
+    }
+
+    pub(crate) fn retry_image(&mut self) {
+        self.retry_image = true;
+        self.ctx.input = Default::default();
+    }
+
+    fn prepare_frame(&mut self) -> bool {
+        if self.stopped {
+            return false;
+        }
+        if let Some(prepare) = &self.prepare_theme {
+            let Some(theme) = prepare(&mut self.app) else {
+                self.stopped = true;
+                self.ime_active = false;
+                if let Ok(mut sink) = self.wake_sink.lock() {
+                    *sink = None;
+                }
+                return false;
+            };
+            if theme != *self.ctx.theme() {
+                self.ctx.set_theme(theme);
+            }
+        }
+        true
     }
 
     /// Installs the platform callback `ui.waker()` invokes from any thread.
@@ -228,7 +300,7 @@ impl<A: App> CpuiHost<A> {
     /// `image: None`, so callers may invoke this after every input event
     /// without paying for idle redraws.
     pub fn frame(&mut self) -> FrameOutcome {
-        let Some(target) = self.target.as_mut() else {
+        if self.target.is_none() || !self.prepare_frame() {
             return FrameOutcome {
                 image: None,
                 ime_active: self.ime_active,
@@ -238,12 +310,14 @@ impl<A: App> CpuiHost<A> {
                 clipboard: None,
                 quit: false,
             };
-        };
+        }
+        let target = self.target.as_mut().expect("prepared frame has a target");
         let out = self.ctx.frame(target, &mut self.app);
         self.ime_active = out.ime;
         // `drawn` stays true even when CPUI skips painting an unchanged
         // frame; `damaged` is the signal that pixels actually changed.
-        let image = (out.drawn && out.damaged > 0.0).then(|| {
+        let image = (out.drawn && (out.damaged > 0.0 || self.retry_image)).then(|| {
+            self.retry_image = false;
             let snapshot = target.snapshot();
             FrameImage {
                 width: snapshot.width,
@@ -334,6 +408,63 @@ mod tests {
         assert_eq!((image.width, image.height), (64, 32));
         assert_eq!(image.pixels.len(), 64 * 32);
         assert!(!out.ime_active);
+    }
+
+    #[test]
+    fn themed_frame_samples_before_build_and_never_builds_after_stop() {
+        #[derive(Default)]
+        struct ThemedApp {
+            prepared: usize,
+            observed: Vec<cpui::Color>,
+        }
+
+        impl App for ThemedApp {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let background = ui.theme().background;
+                self.observed.push(background);
+                ui.column()
+                    .w_fill()
+                    .h_fill()
+                    .bg(background)
+                    .children(|_| {});
+            }
+        }
+
+        let initial = Theme::dark();
+        let next = Theme::light();
+        let mut host =
+            CpuiHost::new_themed(ThemedApp::default(), 64.0, 32.0, 1.0, initial, move |app| {
+                app.prepared += 1;
+                (app.prepared <= 2).then_some(next)
+            })
+            .unwrap();
+        let bg = initial.background;
+        assert_eq!(
+            host.theme_background(),
+            Some((f64::from(bg.r), f64::from(bg.g), f64::from(bg.b)))
+        );
+        assert!(host.frame().image.is_some());
+        assert_eq!(host.app.observed.last(), Some(&next.background));
+        let observed = host.app.observed.len();
+        host.frame();
+        assert!(host.app.observed.len() >= observed);
+        let observed = host.app.observed.len();
+        for _ in 0..2 {
+            let stopped = host.frame();
+            assert!(stopped.image.is_none());
+            assert!(stopped.wake.is_none());
+            assert!(!stopped.repaint);
+        }
+        assert_eq!(host.app.observed.len(), observed);
+        assert_eq!(host.app.prepared, 3);
+    }
+
+    #[test]
+    fn failed_presentation_can_retry_an_unchanged_image() {
+        let mut host = host();
+        assert!((0..8).any(|_| host.frame().image.is_none()));
+        host.retry_image();
+        assert!(host.frame().image.is_some());
     }
 
     #[test]

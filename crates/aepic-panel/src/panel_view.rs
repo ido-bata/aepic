@@ -16,7 +16,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use aepic_core::ffi;
 use cpui::{App, Key, KeyCode, Mods, Shortcut};
@@ -36,8 +36,11 @@ use objc2_core_graphics::{
     CGImageByteOrderInfo,
 };
 use objc2_foundation::{NSObjectNSThreadPerformAdditions, NSObjectProtocol};
+use objc2_quartz_core::CATransaction;
 
 use crate::cpui_host::{CpuiHost, FrameImage, FrameOutcome, KeyInput};
+
+type Background = (f64, f64, f64);
 
 /// Platform-side contract the view drives; implemented by [`CpuiHost`].
 pub trait PanelBackend: 'static {
@@ -52,6 +55,11 @@ pub trait PanelBackend: 'static {
     fn modifiers(&mut self, shift: bool, command: bool);
     fn frame(&mut self) -> FrameOutcome;
     fn ime_active(&self) -> bool;
+    /// Opaque sRGB beneath the transparent frame, or `None` for legacy behavior.
+    fn theme_background(&self) -> Option<(f64, f64, f64)> {
+        None
+    }
+    fn retry_image(&mut self) {}
     /// Installs the callback a CPUI `ui.waker()` invokes from any thread;
     /// the view answers it by scheduling a frame on the main thread.
     /// Backends without a waker concept ignore it.
@@ -89,6 +97,12 @@ impl<A: App> PanelBackend for CpuiHost<A> {
     fn ime_active(&self) -> bool {
         CpuiHost::ime_active(self)
     }
+    fn theme_background(&self) -> Option<(f64, f64, f64)> {
+        CpuiHost::theme_background(self)
+    }
+    fn retry_image(&mut self) {
+        CpuiHost::retry_image(self);
+    }
     fn set_wake_sink(&mut self, sink: Arc<dyn Fn() + Send + Sync>) {
         CpuiHost::set_wake_sink(self, sink);
     }
@@ -104,6 +118,9 @@ struct PanelViewIvars {
     wake_deadline: Cell<Option<Instant>>,
     /// Last geometry pushed to the backend: (width, height, scale).
     geometry: Cell<(f32, f32, f32)>,
+    presented_background: Cell<Option<(f64, f64, f64)>>,
+    awaiting_image: Cell<bool>,
+    pending_image: RefCell<Option<(FrameImage, Background)>>,
 }
 
 define_class!(
@@ -176,14 +193,14 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             self.pointer_event(event);
-            self.with_backend(|b| b.primary_button(true));
+            self.with_input_backend(|b| b.primary_button(true));
             self.render_frame();
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
             self.pointer_event(event);
-            self.with_backend(|b| b.primary_button(false));
+            self.with_input_backend(|b| b.primary_button(false));
             self.render_frame();
         }
 
@@ -214,14 +231,14 @@ define_class!(
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &NSEvent) {
             self.pointer_event(event);
-            self.with_backend(|b| b.secondary_button(true));
+            self.with_input_backend(|b| b.secondary_button(true));
             self.render_frame();
         }
 
         #[unsafe(method(rightMouseUp:))]
         fn right_mouse_up(&self, event: &NSEvent) {
             self.pointer_event(event);
-            self.with_backend(|b| b.secondary_button(false));
+            self.with_input_backend(|b| b.secondary_button(false));
             self.render_frame();
         }
 
@@ -234,14 +251,14 @@ define_class!(
         #[unsafe(method(otherMouseDown:))]
         fn other_mouse_down(&self, event: &NSEvent) {
             self.pointer_event(event);
-            self.with_backend(|b| b.middle_button(true));
+            self.with_input_backend(|b| b.middle_button(true));
             self.render_frame();
         }
 
         #[unsafe(method(otherMouseUp:))]
         fn other_mouse_up(&self, event: &NSEvent) {
             self.pointer_event(event);
-            self.with_backend(|b| b.middle_button(false));
+            self.with_input_backend(|b| b.middle_button(false));
             self.render_frame();
         }
 
@@ -259,7 +276,7 @@ define_class!(
             let precise = event.hasPreciseScrollingDeltas();
             let dx = -event.scrollingDeltaX() as f32;
             let dy = -event.scrollingDeltaY() as f32;
-            self.with_backend(|b| b.scroll(dx, dy, precise));
+            self.with_input_backend(|b| b.scroll(dx, dy, precise));
             self.render_frame();
         }
 
@@ -289,7 +306,7 @@ define_class!(
             }
             self.sync_modifiers(event);
             if let Some(input) = key_input(event) {
-                self.with_backend(|b| b.key(input));
+                self.with_input_backend(|b| b.key(input));
                 self.render_frame();
             }
             true
@@ -327,14 +344,21 @@ impl AepicPanelView {
             text_focus: Cell::new(false),
             wake_deadline: Cell::new(None),
             geometry: Cell::new((0.0, 0.0, 1.0)),
+            presented_background: Cell::new(None),
+            awaiting_image: Cell::new(false),
+            pending_image: RefCell::new(None),
         });
         // SAFETY: NSView's `init` signature is correct.
         unsafe { msg_send![super(this), init] }
     }
 
     fn with_backend<R>(&self, f: impl FnOnce(&mut dyn PanelBackend) -> R) -> Option<R> {
-        let mut slot = self.ivars().backend.borrow_mut();
+        let mut slot = self.ivars().backend.try_borrow_mut().ok()?;
         slot.as_mut().map(|b| f(&mut **b))
+    }
+
+    fn with_input_backend(&self, f: impl FnOnce(&mut dyn PanelBackend)) -> bool {
+        !self.ivars().awaiting_image.get() && self.with_backend(f).is_some()
     }
 
     fn backend_ime_active(&self) -> bool {
@@ -364,47 +388,80 @@ impl AepicPanelView {
         if self.ivars().geometry.get() == geometry {
             return;
         }
-        self.ivars().geometry.set(geometry);
-        self.with_backend(|b| b.resize(geometry.0, geometry.1, geometry.2));
-        self.render_frame();
+        if self
+            .with_backend(|b| b.resize(geometry.0, geometry.1, geometry.2))
+            .is_some()
+        {
+            self.ivars().geometry.set(geometry);
+            self.ivars().pending_image.take();
+            self.render_frame();
+        }
     }
 
     /// Shared `keyDown:` decision: editing keys go to CPUI, everything
     /// else is forwarded down the responder chain (spec US3).
-    fn dispatch_key_down(&self, event: &NSEvent) {
+    fn dispatch_key_down(&self, event: &NSEvent) -> bool {
         self.sync_modifiers(event);
         if !self.backend_ime_active() {
             self.forward_key(event);
-            return;
+            return true;
         }
         if let Some(input) = key_input(event) {
-            self.with_backend(|b| b.key(input));
+            let delivered = self.with_input_backend(|b| b.key(input));
             self.render_frame();
+            return delivered;
         }
+        false
     }
 
     /// Runs frames until the outcome settles, applying each result.
     fn render_frame(&self) {
         for _ in 0..8 {
-            let Some(outcome) = self.with_backend(|b| b.frame()) else {
+            let Some((outcome, background)) = self.with_backend(|b| {
+                let frame = b.frame();
+                (frame, b.theme_background())
+            }) else {
                 return;
             };
             let repaint = outcome.repaint;
-            self.apply_outcome(outcome);
-            if !repaint {
+            if !self.apply_outcome(outcome, background) || !repaint {
                 return;
             }
         }
     }
 
-    fn apply_outcome(&self, outcome: FrameOutcome) {
-        if let Some(image) = outcome.image {
-            self.present_image(&image);
-        }
-        self.apply_cursor(outcome.cursor);
+    fn apply_outcome(&self, outcome: FrameOutcome, background: Option<(f64, f64, f64)>) -> bool {
+        // Copy and cut emit text once, even when this frame needs a presentation retry.
         if let Some(text) = outcome.clipboard {
             write_clipboard(&text);
         }
+        let pending = self.ivars().pending_image.take();
+        let image = if let Some(background) = background {
+            outcome.image.or_else(|| {
+                pending
+                    .filter(|(_, previous_background)| *previous_background == background)
+                    .map(|(image, _)| image)
+            })
+        } else {
+            self.ivars().awaiting_image.set(false);
+            outcome.image
+        };
+        if !self.present_frame(image.as_ref(), background) {
+            if let Some(background) = background {
+                // Keep the pixels with their background for a platform-only retry.
+                if let Some(image) = image {
+                    self.ivars().awaiting_image.set(true);
+                    self.ivars()
+                        .pending_image
+                        .replace(Some((image, background)));
+                }
+                self.with_backend(|b| b.retry_image());
+                self.update_first_responder(outcome.ime_active);
+                self.schedule_wake(Instant::now() + Duration::from_millis(100));
+                return false;
+            }
+        }
+        self.apply_cursor(outcome.cursor);
         self.update_first_responder(outcome.ime_active);
         match outcome.wake {
             Some(at) => self.schedule_wake(at),
@@ -413,20 +470,48 @@ impl AepicPanelView {
         if outcome.quit {
             ffi::log_line("aepic: cpui app requested quit (ignored in panel)");
         }
+        true
     }
 
-    /// Uploads `0xAARRGGBB` pixels as a `CGImage` into the layer.
-    fn present_image(&self, image: &FrameImage) {
-        let Some(cg_image) = cg_image_from_frame(image) else {
-            return;
+    /// Commit pixels and their composition background together, without animation.
+    fn present_frame(
+        &self,
+        image: Option<&FrameImage>,
+        background: Option<(f64, f64, f64)>,
+    ) -> bool {
+        let changed =
+            background.filter(|&rgb| self.ivars().presented_background.get() != Some(rgb));
+        let cg_image = match image {
+            Some(image) => match cg_image_from_frame(image) {
+                Some(image) => Some(image),
+                None => return false,
+            },
+            None if self.ivars().awaiting_image.get() => return false,
+            None => None,
         };
-        if let Some(layer) = self.layer() {
+        if cg_image.is_none() && changed.is_none() {
+            return true;
+        }
+        let Some(layer) = self.layer() else {
+            return false;
+        };
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        if let Some(cg_image) = cg_image {
             // SAFETY: `CGImage` is toll-free bridged; the pointer is a valid
             // Objective-C object for the duration of the call, and
             // `setContents` retains it.
             let object = unsafe { &*(CFRetained::as_ptr(&cg_image).as_ptr() as *const AnyObject) };
             unsafe { layer.setContents(Some(object)) };
+            self.ivars().awaiting_image.set(false);
         }
+        if let Some((red, green, blue)) = changed {
+            let color = NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, 1.0);
+            layer.setBackgroundColor(Some(&color.CGColor()));
+            self.ivars().presented_background.set(changed);
+        }
+        CATransaction::commit();
+        true
     }
 
     fn apply_cursor(&self, cursor: cpui::CursorIcon) {
@@ -491,10 +576,10 @@ impl AepicPanelView {
                     return "err click needs <x> <y>".into();
                 };
                 match (x.parse::<f32>(), y.parse::<f32>()) {
-                    (Ok(x), Ok(y)) => {
-                        self.simulate_click(x, y);
-                        "ok".into()
-                    }
+                    (Ok(x), Ok(y)) => match self.simulate_click(x, y) {
+                        Ok(()) => "ok".into(),
+                        Err(e) => format!("err {e}"),
+                    },
                     _ => "err click coords must be numbers".into(),
                 }
             }
@@ -549,12 +634,19 @@ impl AepicPanelView {
 
     /// Primary-button click at logical (top-left origin) panel coords.
     #[cfg(feature = "e2e")]
-    fn simulate_click(&self, x: f32, y: f32) {
-        self.with_backend(|b| b.pointer(Some((x, y))));
-        self.with_backend(|b| b.primary_button(true));
+    fn simulate_click(&self, x: f32, y: f32) -> Result<(), &'static str> {
+        if !self.with_input_backend(|b| {
+            b.pointer(Some((x, y)));
+            b.primary_button(true);
+        }) {
+            return Err("panel click not dispatched");
+        }
         self.render_frame();
-        self.with_backend(|b| b.primary_button(false));
+        if !self.with_input_backend(|b| b.primary_button(false)) {
+            return Err("panel click interrupted after button down");
+        }
         self.render_frame();
+        Ok(())
     }
 
     /// Synthetic `keyDown:` routed through [`Self::dispatch_key_down`], so
@@ -585,8 +677,11 @@ impl AepicPanelView {
                 key_code,
             )
         .ok_or_else(|| "failed to build synthetic key event".to_string())?;
-        self.dispatch_key_down(&event);
-        Ok(())
+        if self.dispatch_key_down(&event) {
+            Ok(())
+        } else {
+            Err("panel key not dispatched".into())
+        }
     }
 
     /// This view as `AnyObject` (for APIs typed on the root class).
@@ -627,7 +722,7 @@ impl AepicPanelView {
         let local = self.convertPoint_fromView(point, None);
         let bounds = self.bounds();
         let cpui_point = (local.x as f32, (bounds.size.height - local.y) as f32);
-        self.with_backend(|b| b.pointer(Some(cpui_point)));
+        self.with_input_backend(|b| b.pointer(Some(cpui_point)));
     }
 
     /// Forwards a key event down the responder chain when CPUI has no
@@ -685,17 +780,11 @@ pub fn install_panel(container: &NSView, mtm: MainThreadMarker, backend: Box<dyn
     // The CPUI frame presents through `layer.contents`; a fallback dark
     // background covers the gap before the first frame lands.
     nsview.setWantsLayer(true);
-    if let Some(layer) = nsview.layer() {
-        // Matches `Theme::dark().background` (0x18181b): the CPUI target is
-        // transparent, so this is the color unpainted pixels composite onto.
-        let color = NSColor::colorWithSRGBRed_green_blue_alpha(
-            24.0 / 255.0,
-            24.0 / 255.0,
-            27.0 / 255.0,
-            1.0,
-        );
-        layer.setBackgroundColor(Some(&color.CGColor()));
-    }
+    let initial_background = view.with_backend(|b| b.theme_background()).flatten();
+    view.present_frame(
+        None,
+        initial_background.or(Some((24.0 / 255.0, 24.0 / 255.0, 27.0 / 255.0))),
+    );
 
     container.addSubview(nsview);
     // The window (and its backing scale) is known only after the view is
