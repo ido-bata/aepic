@@ -40,6 +40,8 @@ use objc2_quartz_core::CATransaction;
 
 use crate::cpui_host::{CpuiHost, FrameImage, FrameOutcome, KeyInput};
 
+type Background = (f64, f64, f64);
+
 /// Platform-side contract the view drives; implemented by [`CpuiHost`].
 pub trait PanelBackend: 'static {
     /// Logical size in points and backing scale factor.
@@ -118,7 +120,7 @@ struct PanelViewIvars {
     geometry: Cell<(f32, f32, f32)>,
     presented_background: Cell<Option<(f64, f64, f64)>>,
     awaiting_image: Cell<bool>,
-    pending_image: RefCell<Option<FrameImage>>,
+    pending_image: RefCell<Option<(FrameImage, Background)>>,
 }
 
 define_class!(
@@ -434,22 +436,30 @@ impl AepicPanelView {
             write_clipboard(&text);
         }
         let pending = self.ivars().pending_image.take();
-        let image = if background.is_some() {
-            outcome.image.or(pending)
+        let image = if let Some(background) = background {
+            outcome.image.or_else(|| {
+                pending
+                    .filter(|(_, previous_background)| *previous_background == background)
+                    .map(|(image, _)| image)
+            })
         } else {
             self.ivars().awaiting_image.set(false);
             outcome.image
         };
-        if !self.present_frame(image.as_ref(), background) && background.is_some() {
-            // A backend need not repaint an unchanged image for a platform-only retry.
-            if image.is_some() {
-                self.ivars().awaiting_image.set(true);
+        if !self.present_frame(image.as_ref(), background) {
+            if let Some(background) = background {
+                // Keep the pixels with their background for a platform-only retry.
+                if let Some(image) = image {
+                    self.ivars().awaiting_image.set(true);
+                    self.ivars()
+                        .pending_image
+                        .replace(Some((image, background)));
+                }
+                self.with_backend(|b| b.retry_image());
+                self.update_first_responder(outcome.ime_active);
+                self.schedule_wake(Instant::now() + Duration::from_millis(100));
+                return false;
             }
-            self.ivars().pending_image.replace(image);
-            self.with_backend(|b| b.retry_image());
-            self.update_first_responder(outcome.ime_active);
-            self.schedule_wake(Instant::now() + Duration::from_millis(100));
-            return false;
         }
         self.apply_cursor(outcome.cursor);
         self.update_first_responder(outcome.ime_active);
