@@ -11,6 +11,7 @@
 pub mod layer;
 pub mod project;
 pub mod property;
+pub mod temporal;
 pub(crate) mod time;
 
 pub use layer::{LabelId, Layer};

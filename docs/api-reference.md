@@ -133,6 +133,38 @@ fn current_names(ctx: &AeContext, shown: &LayerSelection) -> Result<Option<Vec<S
 `Property`: `AnchorPoint` / `Position` / `Scale` / `Rotation` / `Opacity` / `Audio` / `Marker`。
 `StreamValue`: `Scalar(f64)` / `Vec2` / `Vec3` / `Color{r,g,b,a}`（stream type に応じた variant が必須。不一致は `AeError`）。
 
+## タイムラインの選択と時間イーズ
+
+`aepic_core::model::temporal` の型を使う。既存の `selected_layers` と `property_keyframes` の返り値は変わらない。
+
+- `Comp::timeline_selection(ctx)` はレイヤー、プロパティ、明示選択されたキーを `TimelineItem` で区別する。選択が空なら空の配列、未対応の項目があればその位置に `Unsupported`、取得できなければ `Err` を返す。選択キーは同じメインスレッド呼び出しの中で読み取る。項目やストリームの種類が不明、または範囲外ならエラーを返す。既知の未対応項目と区別する。
+- `Layer::temporal_key(ctx, property, index)` は選択に関係なく 0 始まりの index で 1 キーを取得する。対象は一次元の `Property::Opacity` と `Property::Rotation`。空間値、分離軸、エフェクト、マスク、汎用ストリーム参照には対応しない。
+- `TemporalKey::state()` の `stored_value` はキーの格納値。時刻を指定した評価値は `Layer::property_value` で取得する。入側と出側の補間、速度、影響度、時間補間の連続・自動設定、式の有無も確認できる。速度と影響度は SDK の単位のまま返す。
+- `key.set_ease(ctx, Side::Outgoing, ease)` は出側、`Side::Incoming` は入側の既存ベジェの速度と影響度を変更する。補間種別は変更しない。連続・自動補間、式が残るキー、ロックされたレイヤーでは変更を拒否する。速度は有限値、影響度は正の有限値を受け付ける。SDK の型宣言から影響度の上限は確認できない。画面のパーセント表示には換算せず、AE が受け付けた値を再取得して照合する。
+- 読み取り時にプロジェクトが 1 件でなければ書き込めない。書き込み直前に選択操作と共通の `Comp::resolve_active` でプロジェクト、アクティブ項目と直近のコンポを再照合する。対象のレイヤーと組み込みプロパティを再取得し、`AEGP_GetUniqueStreamID` の値、index、時刻の分数、格納値、両側の補間とイーズを照合する。選択から取得したキーでは、明示選択したレイヤーの ID 集合と対象キーの選択も確認する。他のキーやプロパティを含む選択全体の照合は呼び出し側で行う。
+- プロジェクト、ルート、項目とストリームの識別情報がすべて再利用された場合、同じ位置に同じ状態で作り直したキー、前面ビューアや OS のフォーカスは判別できない。書き込みや再取得が失敗した場合、または照合結果が異なる場合はエラーを返す。変更済みの可能性があるため、再実行前に AE で確認する。
+
+次の例では選択項目がキー 1 件だけのとき、出側の速度をゼロにする。呼び出し側が `AeContext::with_undo_group` で取り消しの単位を決める。
+
+```rust
+use aepic_core::{AeContext, Comp, Result};
+use aepic_core::model::temporal::{Side, TimelineItem};
+
+fn stop_outgoing(ctx: &AeContext, comp: &Comp) -> Result<()> {
+    let selected = comp.timeline_selection(ctx)?;
+    let [TimelineItem::Keyframe(key)] = selected.as_slice() else { return Ok(()) };
+    let key = key.clone();
+    let mut ease = key.state().outgoing.ease;
+    ease.speed = 0.0;
+    ctx.with_undo_group("Stop outgoing speed", move |main| {
+        key.set_ease(main, Side::Outgoing, ease)?;
+        Ok(())
+    })
+}
+```
+
+実機試験では同名の別レイヤーを用意し、未選択・複数選択・途中でキーを削除した場合も確認する。採取前後の選択とキー、片側変更後の逆側と対象外の値、Undo 後の復元を比較する。SDK を使わない単体試験ではホスト上の動作は判定できない。
+
 ## 型付き TS ブリッジ（route C）
 
 `scripts/*.ts` の `export function` は build 時に型検査・ES3 変換・Rust stub 生成され、`generated::scripts::<snake_case>(&ScriptContext, ...)` で呼ぶ。型写像: `string`/`number`（→ Rust `f64`。ExtendScript に整数/実数の区別はない）/`boolean`/`T|null`→`Option<T>`/`T[]`→`Vec<T>`/plain object→生成 serde struct（camelCase は `serde(rename)` で往復）/`Record<string,T>`/明示 `any`→`serde_json::Value`。union・tuple・function・非ローカル object 型は build エラー。

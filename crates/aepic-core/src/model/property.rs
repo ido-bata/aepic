@@ -31,7 +31,7 @@ pub enum Property {
 }
 
 impl Property {
-    fn stream(self) -> AEGP_LayerStream {
+    pub(super) fn stream(self) -> AEGP_LayerStream {
         match self {
             Property::AnchorPoint => AEGP_LayerStream_ANCHORPOINT as _,
             Property::Position => AEGP_LayerStream_POSITION as _,
@@ -160,15 +160,28 @@ pub struct Keyframe {
     pub interpolation: Interpolation,
 }
 
+/// Keep a suite-owned resource inside its dispatch, including early returns.
+pub(super) struct OnDrop<F: FnMut()>(pub(super) F);
+
+impl<F: FnMut()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)()
+    }
+}
+
 /// Open `which` stream on `layer`'s resolved handle, run `f` with the
 /// raw ref, dispose.
-fn with_stream<R>(
+pub(super) fn with_stream<R>(
     ae: &Ae,
     layer: &Layer,
     which: AEGP_LayerStream,
     f: impl FnOnce(&Ae, AEGP_StreamRefH) -> Result<R>,
 ) -> Result<R> {
     let layer_h = layer.resolve(ae)?;
+    let dispose = ae
+        .stream()
+        .AEGP_DisposeStream
+        .ok_or_else(|| AeError::local("AEGP_DisposeStream missing"))?;
     let mut stream_h: AEGP_StreamRefH = std::ptr::null_mut();
     let get = ae
         .stream()
@@ -184,17 +197,13 @@ fn with_stream<R>(
     if stream_h.is_null() {
         return Err(AeError::local("AEGP_GetNewLayerStream returned null"));
     }
-    let result = f(ae, stream_h);
-    let dispose = ae
-        .stream()
-        .AEGP_DisposeStream
-        .ok_or_else(|| AeError::local("AEGP_DisposeStream missing"));
-    if let Ok(d) = dispose {
+    let _owned = OnDrop(|| {
+        // SAFETY: this stream was opened above and never escapes this call.
         unsafe {
-            let _ = d(stream_h);
+            let _ = dispose(stream_h);
         }
-    }
-    result
+    });
+    f(ae, stream_h)
 }
 
 impl Layer {
