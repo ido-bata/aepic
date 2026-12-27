@@ -8,6 +8,28 @@
 
 凡例: 取得方法 = **native**（C suite 直叩き）/ **script**（ExtendScript 経由）/ **derived**（取得値からの導出）/ **table**（テーマ・コントラスト別の同梱対応表）/ **approx**（固定近似）/ **none**（取得経路なし）。
 
+### 証拠レベル（監査条件: 4 段階を区別する）
+
+各経路の確度を次の 4 段階で明示する。**L4（実機取得成功）が無い値を確定値として扱わない**。
+
+| レベル | 意味 | 本設計での扱い |
+| --- | --- | --- |
+| **L1 SDK 宣言** | Adobe SDK ヘッダに API/型/enum が宣言されている | 仕様の根拠。実機未検証の値として approx/table を併記 |
+| **L2 Adobe サンプル実績** | SDK サンプル・公式プラグインコードでの使用実績がある | 呼出方法の信頼性が高い。戻り値の意味は L4 待ち |
+| **L3 対象 PF 可用性** | aepic の対象形態（AEGP ドッキングパネル、macOS arm64、AE 25+/26/27）で利用可能と判断できる根拠がある | 実装対象とする。旧 AE での不在はフォールバックで吸収 |
+| **L4 実機取得成功** | 認定済み実機で値を取得し、期待どおりの値が返ることを確認済み | **現在ゼロ件**。認定後に verification-plan.md の手順で取得 |
+
+現状の経路評価:
+
+| 経路 | L1 | L2 | L3 | L4 |
+| --- | --- | --- | --- | --- |
+| `PFAppSuite6`（`PF_AppGetBgColor`/`PF_AppGetColor`/`PF_GetFontStyleSheet`） | ✓ `AE_EffectSuites.h` | ✓ `Util/AEGP_SuiteHandler.h` が v4/5/6 を acquire | ✓（AEGP パネルは AEGP suite 経由で `SPBasicSuite::AcquireSuite` 可能） | 未 |
+| script `app.getAppTheme()`/`getAllowedAppThemes()`/`getUseReducedContrast()` | ✓（AE Engineering 回答・UXP docs） | ✓（Adobe 公式回答） | △ min version 未確定（25.0 説 vs UXP 表記 27.0）→ feature detection 前提 | 未 |
+| DVAColorThemesV6.xml table | ✓（S1 として抽出済み） | — | ✓（同梱リソース由来、再配布はしない） | n/a（table 自体が正本） |
+| approx 固定値 | — | — | ✓ | n/a |
+
+**含意**: 全てのネイティブ/script 値は L1–L3。「native が返す色が Spectrum と一致するか」「`LABEL_*` がユーザー値を返すか」は L4 未取得のため、設計は「native 優先 + table/approx への降格が常に可能」な構造を必須とする。
+
 ### 1.1 色トークン
 
 | トークン群 | 代表値 | 取得経路 | SDK/出典 | 型・値域・単位 | 呼出時点 | 失敗時 |
@@ -87,6 +109,101 @@
 - **文字・アイコン**: フォント名が `PF_GetFontStyleSheet` で取得できた場合、CPUI の `FontStack` に登録を試行（権利・容量は配布側の問題として別 Issue）。取得できなければシステムフォント。
 - **再レイアウト・当たり判定**: テーマ変更でフォントサイズが変わる場合のみ再レイアウトが必要。色のみの変更は再レイアウト不要（rects は論理座標で不変）。`widget_rects` プロトコルで検証可能。
 
+### 2.5 ライフサイクル仕様（取得・更新・失効・再描画・終了）
+
+`HostSettings` の状態機械を確定する。実装はこの状態遷移に従う。
+
+```
+            ┌──────────┐  suite+script  ┌───────────┐  差分検出   ┌──────────┐
+            │ Uninit   │───────────────▶│ Resolving │───────────▶│ Resolved │
+            └──────────┘                └───────────┘            └──────────┘
+                 │                            │  部分失敗              │ 変更契機
+                 │ suite 失敗                 ▼                      ▼
+                 ▼                     ┌───────────┐          ┌───────────┐
+            ┌──────────┐               │ Degraded  │◀─────────│ Stale     │
+            │ Degraded │               │ (table/   │  ポーリング│(前回値で │
+            │ (approx  │               │  approx)  │  差分なし │ 描画継続) │
+            │  のみ)   │               └───────────┘          └───────────┘
+            └──────────┘
+                                    終了時: すべての状態で ReleaseSuite → script 解放 → 状態破棄
+```
+
+| 状態 | 意味 | 描画に使う値 | 遷移契機 |
+| --- | --- | --- | --- |
+| `Uninit` | 生成直後、未取得 | なし（初回 frame 前に必ず解決する） | `resolve()` 呼出 |
+| `Resolving` | 取得中（native + script） | なし（ブロッキング。AE メインスレッド上で実行するため UI は数 ms 止まるのみ） | 取得完了/失敗 |
+| `Resolved` | 全経路成功 | `ThemeSnapshot`（native 優先値 + table 補完） | 差分検出・契機で `Stale` へ |
+| `Stale` | 前回値を保持したまま再解決待ち | 前回 `ThemeSnapshot`（**古い値で描き続ける**。テーマ変更の瞬間に空白/ちらつきを出さない） | 再解決完了で `Resolved`/`Degraded` |
+| `Degraded` | 一部または全部の経路が失敗 | 失敗トークンのみ降格（native 失敗→table、script 失敗→既定テーマ、全失敗→approx） | 回復契機（ポーリング差分・手動 refresh）で `Resolved` へ復帰可 |
+
+**不変条件**
+
+1. `ThemeSnapshot` は常に完全（全トークンに値がある）。部分的に「未解決」のトークンを UI に渡さない — 解決時に fallback まで降りて確定させる。
+2. 描画は `Resolved`/`Stale`/`Degraded` のいずれでも常に直前の完全な `ThemeSnapshot` を使う。`Resolving` 中に frame が来た場合は前回値で描画する（`Stale` と同じ扱い）。
+3. `Uninit` から `Resolved`/`Degraded` への遷移は**最初の frame より前**に完了させる（`CpuiHost::new` の前または直後の同期解決）。
+
+**失効・破棄**
+
+- プラグイン終了（AE のアンロード、`AEGP_Dispose`）: suite `ReleaseSuite`、script 参照解放、`ThemeSnapshot` 破棄。**終了後のポーリング・再解決は行わない**。
+- suite が途中で無効化された場合（AE のバージョン差で `AcquireSuite` が後から失敗）: 次回ポーリングで検出し `Degraded` へ降格。既に取得済みの `PF_App_Color` 値はコピー済みなので安全。
+- script エンジンが利用不可（`scripting_available()` false、ExtendScript 無効化設定）: script 経路のみ無効化し `Degraded`（native 色 + 既定テーマ table）。パネル全体は動作継続。
+
+**再描画・再レイアウトの規則**
+
+| 変更種別 | 再描画 | 再レイアウト | 当たり判定 |
+| --- | --- | --- | --- |
+| 色のみ（背景・文字・状態色） | 必要（全 dirty） | 不要 | 不変（rects は論理座標） |
+| フォントサイズ変更 | 必要 | **必要**（行高・テキスト extents が変わる） | `widget_rects` で再計算・検証 |
+| フォントファミリのみ | 必要 | 条件付き（metrics が変わる場合） | 同上 |
+| 行高・余白トークン変更 | 必要 | 必要 | 同上 |
+
+- 再レイアウトは「フォントサイズ or 寸法トークンが前回値と異なる場合のみ」。比較は `ThemeSnapshot` の該当フィールドで行い、無変更ならレイアウトパスをスキップする（無駄な再計算を避ける）。
+- AE メインスレッド上での再解決は同期的に行い、完了後に 1 フレーム dirty を立てる。ポーリング間隔内の中間状態は作らない（解決は atomic に `ThemeSnapshot` を差し替える）。
+
+### 2.6 解決済みトークン対応表（全トークン）
+
+Proof 要求の「全トークンの取得元・適用条件・型・単位・保証範囲・優先順位・代替値」を一表に集約する。優先順位は §2.1 の 1–5（ユーザー上書き > native > script→table > table > approx）。
+
+#### 色トークン
+
+| design token | 解決ソース（優先順位順） | 型・単位 | 適用条件 | 保証範囲 | 代替値（最終 fallback） |
+| --- | --- | --- | --- | --- | --- |
+| `background` | ①user ②`PF_AppGetColor(PANEL_BACKGROUND)` ③table `PANEL_BACKGROUND_COLOR` | `Rgba`/hex | 常時 | native がホスト現在値を返す（L1–L3、L4 未） | dark `#333333` / darkest `#1f1f1f` / light `#f0f0f0` 系 |
+| `app_background`（窓地） | ②`PF_AppGetBgColor` ③table | 同上 | 常時 | 同上 | `background` と同値 |
+| `foreground` | ②`PF_AppGetColor(TEXT系)` ③table `BODY_TEXT_COLOR` | 同上 | 常時 | 同上 | テーマ別 `BODY_TEXT_COLOR` |
+| `muted_foreground` | ②`BUTTON_SECONDARY_TEXT_COLOR`/placeholder 系 ③table `TABLE_HEADER_TEXT_COLOR`/`TEXTFIELD_PLACEHOLDER` | 同上 | 常時 | **部分保証**: 対応 enum が無いテーマ差は table 依存 | テーマ別値 |
+| `surface`（浮き面） | ③table `CARD/POPOVER_BACKGROUND_COLOR`（native に直接対応なし） | hex | 常時 | table のみ（L1–L3） | dark `#262626` / darkest `#2e2e2e` |
+| `muted`（ホバー面） | ④derived: `ALIAS_HIGHLIGHT_HOVER`（白 7–8%）を背景に合成 ⑤approx | `Rgba`（alpha 合成） | 常時 | derived の合成は設計値。native 対応 enum なし | 白 8% 合成 |
+| `border` / `border_strong` | ②`TEXTFIELD_BORDER_COLOR`/`TABS_RULE_COLOR` ③table | hex | 常時 | border_strong は TEXTFIELD_BORDER が近似 | テーマ別値 |
+| `accent` | ②`BUTTON_CTA_BACKGROUND_COLOR` 相当 or `LINK_TEXT_COLOR` ③table `BUTTON_CTA_BACKGROUND_COLOR`/`TABS_FOCUS_RING_COLOR` | hex | 常時 | native に「アクセント」単一 enum は無く役割対応で選択 | `#1573e6`（dark/darkest 共通） |
+| `accent_hover`/`accent_active`/`ring`/`selection` | ④derived: accent から `with_accent` 相当の導出 + table `ALIAS_HIGHLIGHT_*` の alpha | `Rgba` | 常時 | **derived**: alpha 値は Spectrum 定義（L1） | accent `#1573e6` + alpha 0.15–0.30 |
+| `selected_hover` | ④derived: `ALIAS_HIGHLIGHT_SELECTED_HOVER`（青 25–30%） | `Rgba` | 選択行の hover 時 | table のみ | accent @0.30 |
+| `secondary`/`secondary_foreground` | ②`BUTTON_PRIMARY_TEXT_COLOR`/`BUTTON_SECONDARY_TEXT_COLOR` ③table | hex | 常時 | ghost ボタン文字・地 | テーマ別値 |
+| `danger`/`warning`/`success`/`info` | ③table `STATUSLIGHT_*_DOT_COLOR`（native 対応 enum なし） | hex | semantic 表示時 | table のみ | dark/darkest 値（design-spec §1.1） |
+| `tooltip`/`tooltip_foreground` | ③table `TOOLTIP_*` ②CPUI `theme.tooltip` | hex | tooltip 表示時 | table + CPUI 既定 | `#737373`/`#ffffff` |
+| `label_chip[i]`（i=0..16） | ②`PF_AppGetColor(LABEL_i)` ③AE 既定 16 色 table ④approx | hex | ラベル表示時 | **native がユーザー値を返すか L4 未**。返さない場合 table | AE 既定 16 色（ae-reference.md） |
+| `scrollbar` | ⑤CPUI 既定（色公開の有無は未確認） | — | スクロール時 | **保証なし**（CPUI 依存） | CPUI 既定 |
+
+#### タイポグラフィ・寸法トークン
+
+| design token | 解決ソース | 型・単位 | 適用条件 | 保証範囲 | 代替値 |
+| --- | --- | --- | --- | --- | --- |
+| `font_family` | ②`PF_GetFontStyleSheet(APP)` の fontName → CPUI `FontStack` 登録試行 ⑤システムフォント | 文字列 → `Font` | 全テキスト | **部分保証**: 取得できても同梱権利・和文代替は別問題。登録失敗時フォールバック | システムフォント（SF） |
+| `font_size_base`/`font_size_sm`/`font_size_lg` | ②`PF_GetFontStyleSheet` の size が UI スケールを反映するか**未確認** → 反映するなら採用 ⑤固定値 | px（論理） | 全テキスト | **未保証**（L4 待ち）。size が UI スケール非対応なら固定値 | 13 / 11 / 15 px（暫定） |
+| `line_height`/`letter_spacing` | ⑤approx（Spectrum 値） | px / em | 全テキスト | **保証なし**（SDK に API なし） | Spectrum `line-height 1.5` |
+| `control_height_*` | ⑤approx（Spectrum `*_HEIGHT`=32px） | px | ボタン/入力/選択 | table のみ（native 対応なし） | 24/32/40 |
+| `row_height` | ⑤approx（暫定 24px） | px | リスト行 | **暫定**。実機計測待ち | 24px |
+| `radius_*` | ⑤approx（Spectrum `BORDER_RADIUS`） | px | 全コンポーネント | table のみ | 2/4/4 |
+| `spacing`/`padding` | ⑤approx（4/8/12 リズム） | px | 全コンポーネント | 設計値 | 4/8/12 |
+| `ui_scale`（AE 側） | ①`PF_GetFontStyleSheet` size からの推定を試行 ②なし → **none** | 倍率 | 全体 | **未保証**。AE UI スケール専用 API はヘッダに無し | backing scale（`CpuiHost.scale`）のみ対応 |
+
+#### 解決の適用条件（いつ・どの経路を使うか）
+
+- **常時**: 色・フォント・寸法の全トークン。パネル表示中は常に解決済み `ThemeSnapshot` が存在する。
+- **semantic 色**（danger/warning/success）: 対応コンポーネントが使う時のみ参照。未使用なら解決をスキップしてよい（コスト削減）が、`ThemeSnapshot` には常に値を持たせる（§2.5 不変条件 1）。
+- **label_chip**: ラベルを表示するコンポーネントのみ。`LABEL_*` の native 取得は 17 回の `PF_AppGetColor` で済むため常時取得でよい。
+- **script 経路**: 初回 + 長周期 + 手動 refresh のみ（§2.2）。描画・ポーリングごとには呼ばない。
+
 ## 3. 反証条件（設計の検証計画）
 
 各ケースで「入力 → 採用値と出所 → 描画期待値」を定義。モック・局所試験・認定後のホスト実測を分離する。
@@ -104,6 +221,13 @@
 | C9 | ラベル色のカスタム | ユーザーがラベル色を変更 | `LABEL_*` が新色を返す（未検証） | チップが実ユーザー色に追従 | **実機必須**（native がユーザー値を返すか未確認） |
 | C10 | フォント取得 | `PF_GetFontStyleSheet(APP)` | フォント名/サイズ取得 → CPUI 登録試行 | UI フォントが AE と一致 or システムフォールバック | 実機 |
 | C11 | backing scale vs UI スケール | Retina 2x + AE UI scale 100%/150% | backing scale は `CpuiHost.scale`、UI スケールは別系統 | 混同しない。UI スケールの影響は未検証として記録 | 実機 |
+| C12 | suite バージョン不一致（旧 AE） | `AcquireSuite("PF AE App Suite", 1)` が失敗（AE < 対応版） | native 色経路をスキップ → script/table/approx へ降格 | パネルは動作継続、`Degraded` 状態 | mock（suite 失敗注入） |
+| C13 | script が例外/非文字列を返す | `getAppTheme()` が throw、または `"dark"` 以外の型を返す | 戻り値を検証し、不正値は未知テーマ扱い（C5 と同じ）→ 既定テーマ + 警告ログ | クラッシュしない、table の既定を使用 | mock |
+| C14 | 高速連続テーマ切替 | 表示中に dark→darkest→light を短時間に切替 | ポーリングは間引かれ、各遷移で atomic に `ThemeSnapshot` を差し替え。中間フレームの混在色なし | 最終状態が正しく、途中で色が混ざらない | mock（差分検出の単体試験）+ 実機 |
+| C15 | ラベルカスタム + 高コントラスト併用 | ユーザーがラベル色変更 + reduced contrast ON | `LABEL_*` の native 値（L4 次第）+ コントラスト別 table。ラベル色はコントラストで変わらない前提を検証 | チップ色はユーザー値、文字コントラストは 4.5:1 維持 | 実機 |
+| C16 | フォント取得失敗・未登録 | `PF_GetFontStyleSheet` が空/失敗、または CPUI `FontStack` 登録失敗 | フォント名を検証し、失敗時はシステムフォントにフォールバック | クラッシュしない、システムフォントで描画 | mock（font 名空を注入） |
+| C17 | プラグイン再読込 | AE でパネルを閉じて再度開く（同一プロセス内 reload） | `Uninit`→`Resolving`→`Resolved` を再実行。前回の suite/script 参照は解放済み | 新しい `ThemeSnapshot` で描画、リソースリークなし | mock + 実機 |
+| C18 | 非表示中の長時間経過 | パネル非表示のまま AE テーマを変更→1 時間後に表示 | `AEGP_IsShown` false→true で全トークン再解決（script は長周期でも可） | 表示時点の最新値、古い色の残留なし | mock |
 
 ## 4. 既存資料との整合（差分）
 
@@ -112,11 +236,13 @@
 | `design-spec.md` §1.1 | 「Darkest 系を既定」→「ホスト解決優先 + テーマ×コントラスト table + approx fallback」の動的解決に書き換え。色値表は「dark 基準の参考値」として位置づけ変更 |
 | `design-spec.md` §7 | 「既定テーマを Darkest で確定」→「テーマ名を script で取得し table 選択。Darkest 固定は撤回」 |
 | `comparison.md` | 判定表の「地色 `#1f1f1f`」を「ホスト解決値（native PANEL_BACKGROUND）」に修正。退行リスクの muted_foreground 記述をテーマ依存に修正 |
-| `issues.md` | Issue A を「トークン取得・解決基盤」に再定義（native suite + script + table + fallback）。Darkest 固定の受入条件を撤回 |
+| `issues.md` | Issue A0（aepic-sys/aepic-core の取得プリミティブ + 解決ロジック）と Issue A（aepic-panel の公開 API + 動的テーマ基盤）に分解。Darkest 固定の受入条件を撤回 |
 | `ae-reference.md` | 変更なし（参照資料として維持）。テーマ一覧に「script が返すのは light/dark/darkest の 3 値、DVA の 6 テーマは内部定義の可能性」を追記 |
 | `assets/*.svg` | モックは「dark 基準の illustrative」と注記。実際の色はホスト解決に依存 |
 
-## 5. 未検証事項（実機認定後）
+## 5. 未検証事項と実機検証計画
+
+以下は **L4（実機取得成功）が無い項目**であり、確定値として扱わない。確認手順・前提条件・期待値・影響範囲は [verification-plan.md](verification-plan.md) に集約した。実機でしか確定できない事実と、モック/単体試験で先に確定できる動作仕様を分離している。
 
 1. `PF_AppGetColor` が Spectrum テーマに追従するか、レガシー値を返すか。
 2. `PF_App_Color_LABEL_*` がユーザーカスタムラベル色を返すか。
@@ -125,3 +251,4 @@
 5. AE UI スケール設定がドッキングパネルのポイントサイズ・フォントに効くか。
 6. テーマ変更時に native 色が即時更新されるか、再取得が必要か。
 7. 高コントラスト（reduced contrast）時の PF 色の変化。
+8. `PF_AppGetColor` が返す色と DVAColorThemesV6.xml の対応関係（native 値と table 値が矛盾した場合の優先順位の最終決定に必要）。

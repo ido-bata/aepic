@@ -14,9 +14,9 @@
 | --- | --- | --- | --- | --- |
 | `background` | `#333333` | `#1f1f1f` | PANEL_BACKGROUND_COLOR | `#18181b` → ホスト解決値 |
 | `foreground` | `#e3e3e3` | `#c7c7c7` | BODY_TEXT_COLOR | `#f4f4f5` → ホスト解決値 |
-| `surface` | `#2e2e2e`/`#262626` | `#262626` | POPOVER/CARD 系の持ち上げ面 | `#1f1f23` → ホスト解決値 |
+| `surface` | card `#262626` / popover `#2e2e2e` | `#262626`/`#2e2e2e` | CARD/POPOVER 系の持ち上げ面 | `#1f1f23` → ホスト解決値 |
 | `muted` | `#383838` 系 | `#2b2b2b` | ホバー面（白 7–8% 相当） | `#27272a` → ホスト解決値 |
-| `muted_foreground` | `#bababa`/`#8f8f8f` | `#a3a3a3`/`#8f8f8f` | SECONDARY/PLACEHOLDER 系 | `#a1a1aa` → ホスト解決値 |
+| `muted_foreground` | secondary `#bababa` / placeholder `#8f8f8f` | `#a3a3a3` / `#7d7d7d` | SECONDARY/PLACEHOLDER 系 | `#a1a1aa` → ホスト解決値 |
 | `border` | `#3d3d3d` | `#2b2b2b` | TABS_RULE / 微細区切り | `#2e2e33` → ホスト解決値 |
 | `border_strong` | `#4a4a4a` | `#383838` | TEXTFIELD_BORDER 系 | `#46464e` → ホスト解決値 |
 | `accent` | `#1573e6` | `#1573e6` | BUTTON_CTA / FOCUS_RING | `#3b82f6` → `#1573e6` |
@@ -262,7 +262,7 @@ ui.text(...).text_sm().muted().text_size(..).line_height(..)
 
 ## 6. 生成物への反映方針
 
-- `aepic-panel` に `ThemeSnapshot`（解決済みトークン）と `HostSettings`（native/script 取得層）を追加。`CpuiHost` は `ThemeSnapshot` から `Theme` を構築する。`ThemeSnapshot` の解決順序・更新契機は host-settings.md §2 が正本。
+- `aepic-core` に `ThemeSnapshot`（解決済みトークンの純粋データ型）と解決ロジックを置く（AE ホスト値の解釈は core の責務）。`aepic-panel` に `HostSettings` の公開ラッパーを追加し、`CpuiHost` は `ThemeSnapshot` から `Theme` を構築する。公開 API の詳細は §8。`ThemeSnapshot` の解決順序・更新契機・状態機械は host-settings.md §2 が正本。
 - `panel_view.rs`：NSView background を `ThemeSnapshot.background` に連動（`Theme::dark()` 直書きを廃止）。初回描画・リサイズ・テーマ変更後の再描画で同じ値を使う。
 - `ui.rs`：見出し階層を修正、nav を `tabs_underline` に、ラベルチップを 24px+active ring に。
 - `catalog.rs`：gap/padding を 4/8/12 に整理、ボタンを ghost/CTA に分離、select 幅を可変に、slider 幅を `w_full` に。
@@ -278,3 +278,143 @@ ui.text(...).text_sm().muted().text_size(..).line_height(..)
 5. **AE UI スケールがパネルに効くか** — ドッキングパネルのポイントサイズ・フォントへの影響は未検証。
 6. **本文 13px vs Spectrum 14px** — 暫定 13px。`PF_GetFontStyleSheet` の実測値が取れれば再評価。
 7. **AdobeClean フォントの同梱** — 権利・容量・和文代替が未決。`PF_GetFontStyleSheet` で名前が取れても同梱は別問題。
+
+## 8. 開発者向け公開 API 案と Starter 使用例
+
+「開発者が個別に AE の外観設定や描画規則を実装しなくてよい」ことをフレームワークの提供価値とするための公開面。3 層に分ける：**取得層**（aepic-panel）・**テーマ層**（aepic-panel）・**コンポーネント層**（生成テンプレート）。
+
+### 8.1 取得層：`aepic_panel::host_settings`（新設、public）
+
+```rust
+/// AE ホストの外観設定を解決したスナップショット。
+/// 全トークンが必ず値を持つ（fallback まで降りて確定）。
+/// host-settings.md §2.5 の状態機械に従い atomic に差し替わる。
+pub struct ThemeSnapshot { /* colors, typography, dimensions, labels */ }
+
+/// ホスト設定の取得層。suite/script の生存期間を管理する。
+pub struct HostSettings { /* PFAppSuite6 handle, script ctx, state */ }
+
+impl HostSettings {
+    /// 初回解決。CpuiHost::new の前に呼ぶ。
+    pub fn resolve(&mut self) -> &ThemeSnapshot;
+    /// 表示再開・ポーリング契機での再解決（差分があれば Snapshot 差替）。
+    pub fn refresh(&mut self);
+    /// 現在のスナップショット（常に完全）。
+    pub fn snapshot(&self) -> &ThemeSnapshot;
+    /// 現在の状態（Uninit/Resolving/Resolved/Stale/Degraded）。診断用。
+    pub fn state(&self) -> HostSettingsState;
+}
+```
+
+- **公開する理由**: 開発者が「自分のコンポーネントでホスト色を使いたい」場合に、AE 設定の再実装をさせない。`snapshot().colors.background` のように解決済み値を読むだけでよい。
+- **隠すもの**: `PFAppSuite6` の suite handle・ExtendScript 呼出・状態機械の内部。開発者は `HostSettings` を `CpuiHost` に渡すだけで、取得タイミング・フォールバック・ポーリングはフレームワークが管理する。
+
+### 8.2 テーマ層：`CpuiHost` への統合
+
+```rust
+impl CpuiHost<A> {
+    /// 既存: Theme::dark() 固定 → 廃止
+    /// 新規: HostSettings の ThemeSnapshot から Theme を構築
+    pub fn new_with_host_settings(
+        app: A,
+        host_settings: HostSettings,
+        width: f32, height: f32, scale: f32,
+    ) -> Result<Self, cpui::Error>;
+
+    /// 現在の ThemeSnapshot（読み取り専用）。
+    pub fn theme_snapshot(&self) -> &ThemeSnapshot;
+
+    /// 手動 refresh（開発者向け invoker `refresh_theme` から呼ぶ）。
+    pub fn refresh_theme(&mut self);
+}
+```
+
+- `panel_view.rs` の NSView background は `theme_snapshot().colors.background` を参照（単一 SoT）。
+- テーマ変更時は `refresh_theme` → `HostSettings::refresh` → 差分があれば `Theme` 再構築 + frame dirty。色のみなら再レイアウトなし、フォントサイズ変更時のみ再レイアウト（host-settings.md §2.5）。
+
+### 8.3 コンポーネント層：生成テンプレートのヘルパー
+
+生成物の `src/ui.rs`（または `src/components.rs`）に、AE 標準に沿ったコンポーネントを関数として提供する。開発者はこれらを呼ぶだけで、色・状態・寸法を個別に指定しない。
+
+```rust
+// 提案する公開コンポーネント（生成テンプレート内、crate::ui or crate::components）
+
+/// ghost ボタン（通常操作）。地は透明/surface、枠は border_strong。
+pub fn ghost_button(ui: &mut Ui, label: &str, on_click: impl Fn(&mut Window, &mut App)) -> Response;
+
+/// CTA ボタン（確定操作のみ、1 画面 1 個まで）。地は accent、文字は白。
+pub fn cta_button(ui: &mut Ui, label: &str, on_click: impl Fn(&mut Window, &mut App)) -> Response;
+
+/// danger ボタン（破壊的操作）。枠・文字は danger。
+pub fn danger_button(ui: &mut Ui, label: &str, on_click: impl Fn(&mut Window, &mut App)) -> Response;
+
+/// 下線タブ（AE パネルタブ風）。選択は accent 下線。
+pub fn tabs_underline<'a>(ui: &mut Ui, items: impl IntoIterator<Item = &'a str>, selected: usize) -> usize;
+
+/// ラベルチップ。色は HostSettings の label_chip[i]、active は accent ring。
+pub fn label_chip(ui: &mut Ui, label_id: u8, active: bool) -> Response;
+
+/// セクション見出し。text_sm + muted_foreground。
+pub fn section_heading(ui: &mut Ui, title: &str);
+
+/// 画面主見出し。text_base + MEDIUM。
+pub fn screen_heading(ui: &mut Ui, title: &str);
+```
+
+- これらは `cx.theme()`（= `ThemeSnapshot` 由来）を内部で参照し、開発者が色・サイズを指定する引数を持たない。
+- 状態（hover/active/selected/focus）は `Container::hover/active/focus_within` フックで内部処理。開発者は `Response` の `clicked()` 等だけを見る。
+
+### 8.4 Starter 使用例：生成アプリでの実際の書き方
+
+`aepic new` が生成するプロジェクトの `render` 関数で、開発者が AE 外観を意識せずに UI を書く例：
+
+```rust
+// 生成物 src/ui.rs の render 関数（抜粋・提案形）
+fn render(&mut self, ui: &mut Ui, _window: &mut Window, cx: &mut Context<Self>) {
+    // ナビゲーション: 下線タブ（AE パネルタブ風）
+    let nav = self.nav;
+    self.nav = ui::tabs_underline(ui, ["Layers", "Components"], nav);
+
+    match self.nav {
+        0 => self.render_layers(ui, cx),
+        _ => self.render_components(ui, cx),
+    }
+}
+
+fn render_layers(&mut self, ui: &mut Ui, cx: &mut Context<Self>) {
+    ui::screen_heading(ui, "Layer Labels");
+    ui::section_heading(ui, "Select Labels");
+
+    // ラベルチップ: 色はホスト解決値、active は ring で区別
+    for id in 0..17u8 {
+        let active = self.selected_label == Some(id);
+        if ui::label_chip(ui, id, active).clicked() {
+            self.selected_label = Some(id);
+        }
+    }
+
+    // 通常操作は ghost、確定操作だけ CTA
+    ui::ghost_button(ui, "Clear", |_, cx| self.clear_labels(cx));
+    ui::cta_button(ui, "Apply", |_, cx| self.apply_labels(cx));
+}
+```
+
+- 開発者は `ui::ghost_button`/`cta_button`/`label_chip`/`tabs_underline` を呼ぶだけ。**色・フォント・状態色・寸法を一切指定しない**。
+- `HostSettings`・`ThemeSnapshot`・`PFAppSuite6`・ExtendScript の存在を開発者は意識しない。`aepic_panel` が `CpuiHost` 生成時に内部で解決する。
+- 追加コンポーネントを作る場合も、`cx.theme()` のトークンと `ui::` ヘルパーを使えば AE 外観に自動適合する。トークンを直接いじる必要がある場合のみ `theme_snapshot()` を読む。
+
+### 8.5 公開 API の保証範囲
+
+| API | 保証 | 保証しない |
+| --- | --- | --- |
+| `HostSettings::resolve/refresh/snapshot` | 全トークンが必ず値を持つ。状態機械に従う。fallback まで降りる | native/script 値が AE の実値と一致すること（L4 未検証） |
+| `ThemeSnapshot` | 不変・完全・`Send` 可能（描画スレッドへ渡せる） | 個々の色値が「正しい」こと（fallback 値を含む） |
+| `CpuiHost::theme_snapshot` | 常に直前の完全なスナップショット | テーマ変更の即時性（ポーリング間隔に依存） |
+| `ui::ghost_button` 等 | AE 標準の状態表現・寸法・色に従う | 開発者が独自スタイルを上書きすること（上書きは `cx.theme()` を直接いじるか、コンポーネントを自作する） |
+| `ui::label_chip` | ホスト解決のラベル色 + 番号 + active ring | ユーザーがカスタムしたラベル色の反映（V2 が「取れる」と確定するまで table 値） |
+
+### 8.6 生成物への反映方針（§6 の補足）
+
+- `aepic-panel` に `host_settings` モジュールを新設し、`ThemeSnapshot`/`HostSettings` を公開。`CpuiHost::new_with_host_settings` を追加（既存 `new` は `Theme::dark()` のまま残し、deprecated または内部用に）。
+- 生成テンプレートの `src/ui.rs`/`catalog.rs`/`logic.rs` に §8.3 のコンポーネントを実装。既存の `.primary()`/`.button()` の直書きをこれらに置き換える。
+- `aepic new` の生成物は `HostSettings` を意識しない。`CpuiHost` が内部で解決し、`ui::` ヘルパーが `cx.theme()` を参照するだけ。
