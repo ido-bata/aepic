@@ -426,6 +426,10 @@ impl AepicPanelView {
     }
 
     fn apply_outcome(&self, outcome: FrameOutcome, background: Option<(f64, f64, f64)>) -> bool {
+        // Copy and cut emit text once, even when this frame needs a presentation retry.
+        if let Some(text) = outcome.clipboard {
+            write_clipboard(&text);
+        }
         if !self.present_frame(outcome.image.as_ref(), background) && background.is_some() {
             self.ivars().awaiting_image.set(true);
             self.with_backend(|b| b.retry_image());
@@ -433,9 +437,6 @@ impl AepicPanelView {
             return false;
         }
         self.apply_cursor(outcome.cursor);
-        if let Some(text) = outcome.clipboard {
-            write_clipboard(&text);
-        }
         self.update_first_responder(outcome.ime_active);
         match outcome.wake {
             Some(at) => self.schedule_wake(at),
