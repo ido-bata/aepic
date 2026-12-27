@@ -1,13 +1,13 @@
 [package]
 name = "aepic-core"
-version = "0.3.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Safe AEGP wrappers for aepic plugins"
 
 [dependencies]
-aepic-sys = { path = "../aepic-sys", version = "0.3.0" }
+aepic-sys = { path = "../aepic-sys", version = "0.5.0" }
 
 [features]
 # Non-intrusive E2E test boundary; never enabled for release plugins.

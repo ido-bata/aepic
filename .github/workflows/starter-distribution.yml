@@ -1,0 +1,115 @@
+name: Starter distribution
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/starter-distribution.yml'
+      - 'scripts/check/starter-registry.mts'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'mise.toml'
+      - 'mise.lock'
+  push:
+    branches: [release-0-5-0]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: starter-distribution-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scaffold:
+    name: Starter distribution (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - name: Build an offline registry from the candidate
+        shell: bash
+        run: |
+          mkdir -p "$PWD/.tmp"
+          proof=$(mktemp -d "$PWD/.tmp/starter-distribution.XXXXXX")
+          echo "STARTER_PROOF=$proof" >> "$GITHUB_ENV"
+          cargo fetch --locked
+          CARGO_TARGET_DIR="$proof/pack" cargo package --workspace --no-verify --locked --offline
+          bun scripts/check/starter-registry.mts "$proof/pack/package/tmp-registry" "$proof/registry"
+          mkdir "$proof/cargo-home"
+          cat > "$proof/cargo-home/config.toml" <<EOF
+          [source.crates-io]
+          replace-with = "candidate"
+          [source.candidate]
+          local-registry = "$proof/registry"
+          EOF
+      - name: Verify generated projects and refuse plugin bundles without the SDK
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: |
+          export CARGO_HOME="$STARTER_PROOF/cargo-home"
+          export CARGO_TARGET_DIR="$STARTER_PROOF/target"
+          AEPIC_VERSION=$(bun -e 'console.log(Bun.TOML.parse(await Bun.file("Cargo.toml").text()).workspace.package.version)')
+          export AEPIC_VERSION
+          cargo install --locked --root "$STARTER_PROOF/tools" --version "=$AEPIC_VERSION" aepic-cli
+          cli="$STARTER_PROOF/tools/bin/aepic"
+          test "$("$cli" --version)" = "aepic $AEPIC_VERSION"
+          "$cli" new "$STARTER_PROOF/standard"
+          "$cli" new "$STARTER_PROOF/extended"
+          extended="$STARTER_PROOF/extended"
+          awk '
+            { print }
+            /fn render_routes\(&mut self, ui:/ {
+              print "        render_tools(ui, &mut self.catalog.clicks);"
+              inserted = 1
+            }
+            END { if (!inserted) exit 1 }
+          ' "$extended/src/ui.rs" > "$extended/src/ui.rs.extended"
+          mv "$extended/src/ui.rs.extended" "$extended/src/ui.rs"
+          grep -q '^fn render_tools(' "$extended/AGENTS.md"
+          sed -n '/^fn render_tools(/,/^}/p' "$extended/AGENTS.md" >> "$extended/src/ui.rs"
+
+          for variant in standard extended; do
+            (
+              cd "$STARTER_PROOF/$variant"
+              bun install
+              cargo generate-lockfile
+              bun -e '
+                const lock = Bun.TOML.parse(await Bun.file("Cargo.lock").text());
+                for (const name of ["aepic-build", "aepic-core", "aepic-panel", "aepic-sys"]) {
+                  const rows = lock.package.filter((entry) => entry.name === name);
+                  const [entry] = rows;
+                  if (rows.length !== 1 || entry.version !== process.env.AEPIC_VERSION ||
+                      entry.source !== "registry+https://github.com/rust-lang/crates.io-index") {
+                    throw new Error(`Generated dependency ${name} did not resolve to the candidate`);
+                  }
+                  const archive = Bun.file(`${process.env.STARTER_PROOF}/registry/${name}-${entry.version}.crate`);
+                  const checksum = new Bun.CryptoHasher("sha256").update(await archive.arrayBuffer()).digest("hex");
+                  if (entry.checksum !== checksum) {
+                    throw new Error(`Generated dependency ${name} does not match the candidate archive`);
+                  }
+                }
+              '
+              cargo check --release --locked
+              test -s src/generated/config.rs
+              test -s src/generated/scripts.bundle.js
+              if [[ "$RUNNER_OS" == macOS ]]; then
+                "$cli" test
+              fi
+              install_dir="$STARTER_PROOF/$variant-install"
+              if "$cli" build --release --install --plugins-dir "$install_dir" > "$STARTER_PROOF/$variant-build.log" 2>&1; then
+                echo "Plugin bundle unexpectedly built without the After Effects SDK" >&2
+                exit 1
+              fi
+              cat "$STARTER_PROOF/$variant-build.log"
+              grep -F 'a genuine After Effects SDK is required to build plugin bundles' "$STARTER_PROOF/$variant-build.log"
+              test ! -e "$install_dir"
+              test ! -e dist
+            )
+          done
