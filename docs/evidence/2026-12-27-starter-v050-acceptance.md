@@ -21,7 +21,7 @@
 
 ## 画面外比較
 
-旧 `b4e3729` と [#87 の Starter](https://github.com/ido-bata/aepic/pull/87) の描画コードを、同じ CPUI 0.1.4・macOS・高さ560pt・backing scale 2×で実行した。AE は起動せず、レイヤー名・ラベル・ロック状態は固定入力。旧版は固定パネル背景、新版はホスト未取得時の代替背景に、透明な描画画素を合成した。画像は上端を含む初期表示で、スクロール後のビューは含まない。
+旧 `b4e3729` と [#87 の Starter](https://github.com/ido-bata/aepic/pull/87) の描画コードを、同じ CPUI 0.1.4・macOS・高さ560pt・backing scale 2×で実行した。AE は起動せず、レイヤー名・ラベル・ロック状態は固定入力。旧版は固定パネル背景、新版はホスト未取得時の代替背景に、透明な描画画素を合成した。最初の表は上端を含む初期表示。
 
 | ビュー | 230pt（旧 → 新） | 360pt（旧 → 新） | 640pt（旧 → 新） |
 | --- | --- | --- | --- |
@@ -33,6 +33,18 @@
 - **不変:** 旧版・新版とも17スロットと混在状態を表示する。色は AE のカスタム設定を表さない。
 - **退行と再検証:** Components の可変幅スライダーが親の幅指定なしでは潰れた。親の列と行を幅いっぱいにして修正し、3幅でトラックが伸び、中央クリックで値が変わることを回帰試験で確認した。
 - **AE 標準との差:** [標準 UI の参照](https://github.com/ido-bata/aepic/blob/04b4be4c9668d988cabad99fa8fe9cd151d72772/docs/evidence/2026-12-27-issue-75/ae-reference.md)の選択行、下線、塗りの少ない操作階層に寄せた。透明な ghost 操作では輪郭を常時描かないため、標準資料の枠付き操作とは区別する。AE のラベル列は小さな色チップだが、Starter は編集先を特定するため番号を表示する。参照の縮尺が揃っていないため、実効寸法・配色の一致は判定しない。
+
+### Components のスクロール末尾
+
+同じ条件で Components に下向きスクロールを送り、同じ同梱画像を各モードで表示した。新版は `6b59823` の無修正 Starter を使用し、試験側から fit を切り替えた。セレクトの実操作を証明する画像ではない。
+
+| モード | 230pt（旧 → 新） | 360pt（旧 → 新） | 640pt（旧 → 新） |
+| --- | --- | --- | --- |
+| Contain | [旧](starter-v050/before-contain-230.webp) → [新](starter-v050/after-contain-230.webp) | [旧](starter-v050/before-contain-360.webp) → [新](starter-v050/after-contain-360.webp) | [旧](starter-v050/before-contain-640.webp) → [新](starter-v050/after-contain-640.webp) |
+| Stretch | [旧](starter-v050/before-stretch-230.webp) → [新](starter-v050/after-stretch-230.webp) | [旧](starter-v050/before-stretch-360.webp) → [新](starter-v050/after-stretch-360.webp) | [旧](starter-v050/before-stretch-640.webp) → [新](starter-v050/after-stretch-640.webp) |
+| Cover | [旧](starter-v050/before-cover-230.webp) → [新](starter-v050/after-cover-230.webp) | [旧](starter-v050/before-cover-360.webp) → [新](starter-v050/after-cover-360.webp) | [旧](starter-v050/before-cover-640.webp) → [新](starter-v050/after-cover-640.webp) |
+
+230pt でもグリッドの末尾から Media の説明まで到達できる。新版の Cover は旧版と異なり画像の中央を残す。Contain の余白と Stretch の枠全体への表示は維持した。画像の中央とクリップ境界は、ギャラリー画像とは別に [#87 の画素試験](https://github.com/ido-bata/aepic/pull/87#issuecomment-8117557748) で検証した。
 
 ## 反証条件
 
