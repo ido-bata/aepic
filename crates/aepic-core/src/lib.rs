@@ -29,6 +29,7 @@ pub mod error;
 pub mod ffi;
 #[cfg(feature = "e2e")]
 pub mod harness;
+pub mod host_settings;
 mod mem;
 pub mod model;
 pub mod plugin;
