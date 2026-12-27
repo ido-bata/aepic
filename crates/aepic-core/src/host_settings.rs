@@ -102,10 +102,18 @@ mod tests {
         });
         assert_eq!(failed, Some(Err("unavailable")));
         let at = |ms| schedule.refresh_if_due(t + Duration::from_millis(ms), None, |p| p);
+        let native_only = RefreshPlan {
+            script: false,
+            ..BOTH
+        };
+        let script_only = RefreshPlan {
+            native: false,
+            ..BOTH
+        };
         assert_eq!(at(1999), None);
-        assert_eq!(at(2000), Some(RefreshPlan { script: false, ..BOTH }));
-        assert!(at(29999).unwrap().native);
-        assert_eq!(at(30000), Some(RefreshPlan { native: false, ..BOTH }));
+        assert_eq!(at(2000), Some(native_only));
+        assert_eq!(at(29999), Some(native_only));
+        assert_eq!(at(30000), Some(script_only));
         assert_eq!(at(61000), Some(BOTH));
     }
 
