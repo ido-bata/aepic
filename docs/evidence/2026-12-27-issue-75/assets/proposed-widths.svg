@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="580" viewBox="0 0 1320 580" font-family="-apple-system, 'Hiragino Sans', sans-serif">
+<style>.cap{font:700 11px sans-serif;fill:#8f8f8f}.note{font:10px sans-serif;fill:#7d7d7d}</style>
+<text x="10" y="20" class="cap">PROPOSED — AE-native tokens — 230 / 360 / 640pt (same content)</text>
+<rect x="10" y="32" width="230" height="520" fill="#1f1f1f"/>
+<line x1="10" y1="64" x2="240" y2="64" stroke="#2b2b2b"/>
+<text x="22" y="26" font-size="9" fill="#5c5c5c">230pt</text>
+<text x="22" y="53" font-size="11" fill="#c7c7c7">Labels</text>
+<line x1="22" y1="60" x2="66" y2="60" stroke="#1573e6" stroke-width="2"/>
+<text x="74" y="53" font-size="11" fill="#8f8f8f">Components</text>
+<text x="22" y="92" font-size="13" font-weight="500" fill="#c7c7c7">Layer labels</text>
+<text x="22" y="108" font-size="11" fill="#8f8f8f">Select layers, then pick a label</text>
+<rect x="22" y="124" width="206" height="120" fill="#1a1a1a"/>
+<text x="30" y="140" font-size="11" fill="#8f8f8f">Layer</text>
+<text x="30" y="164" font-size="11" fill="#c7c7c7">Null 3</text>
+<rect x="22" y="172" width="206" height="24" fill="#267eeb" fill-opacity="0.20"/>
+<text x="30" y="188" font-size="11" fill="#c7c7c7">Shape Layer 2</text>
+<text x="30" y="212" font-size="11" fill="#c7c7c7">Camera</text>
+<rect x="22" y="220" width="206" height="24" fill="#2b2b2b"/>
+<text x="30" y="236" font-size="11" fill="#c7c7c7">Solid 1</text>
+<text x="22" y="252" font-size="11" fill="#8f8f8f">Label</text>
+<rect x="22" y="258" width="24" height="24" rx="4" fill="#B53838"/>
+<rect x="50" y="258" width="24" height="24" rx="4" fill="#E4D84C"/>
+<rect x="78" y="258" width="24" height="24" rx="4" fill="#677DE0"/>
+<rect x="106" y="258" width="24" height="24" rx="4" fill="#4AA44C" stroke="#1573e6" stroke-width="2"/>
+<rect x="134" y="258" width="24" height="24" rx="4" fill="#8E2C9A"/>
+<rect x="162" y="258" width="24" height="24" rx="4" fill="#F46DD6"/>
+<rect x="190" y="258" width="24" height="24" rx="4" fill="#E8920D"/>
+<rect x="22" y="286" width="24" height="24" rx="4" fill="#3DA2A5"/>
+<rect x="50" y="286" width="24" height="24" rx="4" fill="#E7C19E"/>
+<rect x="78" y="286" width="24" height="24" rx="4" fill="#A9CBC7"/>
+<rect x="106" y="286" width="24" height="24" rx="4" fill="#E5BCC9"/>
+<rect x="134" y="286" width="24" height="24" rx="4" fill="#A9A9CA"/>
+<rect x="162" y="286" width="24" height="24" rx="4" fill="#1E401E"/>
+<rect x="190" y="286" width="24" height="24" rx="4" fill="#7F452A"/>
+<rect x="22" y="314" width="24" height="24" rx="4" fill="#86D145"/>
+<rect x="50" y="314" width="24" height="24" rx="4" fill="#595959"/>
+<rect x="22" y="350" width="99" height="32" rx="4" fill="#2e2e2e" stroke="#383838"/>
+<text x="71.5" y="370" font-size="13" fill="#c7c7c7" text-anchor="middle">Apply label</text>
+<rect x="129" y="350" width="99" height="32" rx="4" fill="#1573e6"/>
+<text x="178.5" y="370" font-size="13" fill="#fff" text-anchor="middle">Create layer</text>
+<text x="22" y="398" font-size="11" fill="#8f8f8f">Layer tools</text>
+<rect x="22" y="404" width="206" height="32" rx="4" fill="#262626" stroke="#383838"/>
+<text x="30" y="424" font-size="13" fill="#c7c7c7">comp name…</text>
+<rect x="22" y="448" width="99" height="32" rx="4" fill="#262626" stroke="#383838"/>
+<text x="30" y="468" font-size="13" fill="#c7c7c7">Comfortable</text>
+<rect x="129" y="448" width="99" height="32" rx="4" fill="#262626" stroke="#383838"/>
+<text x="137" y="468" font-size="13" fill="#c7c7c7">42</text>
+<rect x="22" y="504" width="206" height="2" rx="1" fill="#383838"/>
+<circle cx="145.6" cy="505" r="8" fill="#c7c7c7"/>
+<text x="22" y="528" class="note">bg #1f1f1f · sel #267eeb@20% · accent #1573e6</text>
+<rect x="270" y="32" width="360" height="520" fill="#1f1f1f"/>
+<line x1="270" y1="64" x2="630" y2="64" stroke="#2b2b2b"/>
+<text x="282" y="26" font-size="9" fill="#5c5c5c">360pt</text>
+<text x="282" y="53" font-size="11" fill="#c7c7c7">Labels</text>
+<line x1="282" y1="60" x2="326" y2="60" stroke="#1573e6" stroke-width="2"/>
+<text x="334" y="53" font-size="11" fill="#8f8f8f">Components</text>
+<text x="282" y="92" font-size="13" font-weight="500" fill="#c7c7c7">Layer labels</text>
+<text x="282" y="108" font-size="11" fill="#8f8f8f">Select layers, then pick a label</text>
+<rect x="282" y="124" width="336" height="120" fill="#1a1a1a"/>
+<text x="290" y="140" font-size="11" fill="#8f8f8f">Layer</text>
+<text x="290" y="164" font-size="11" fill="#c7c7c7">Null 3</text>
+<rect x="282" y="172" width="336" height="24" fill="#267eeb" fill-opacity="0.20"/>
+<text x="290" y="188" font-size="11" fill="#c7c7c7">Shape Layer 2</text>
+<text x="290" y="212" font-size="11" fill="#c7c7c7">Camera</text>
+<rect x="282" y="220" width="336" height="24" fill="#2b2b2b"/>
+<text x="290" y="236" font-size="11" fill="#c7c7c7">Solid 1</text>
+<text x="282" y="252" font-size="11" fill="#8f8f8f">Label</text>
+<rect x="282" y="258" width="24" height="24" rx="4" fill="#B53838"/>
+<rect x="310" y="258" width="24" height="24" rx="4" fill="#E4D84C"/>
+<rect x="338" y="258" width="24" height="24" rx="4" fill="#677DE0"/>
+<rect x="366" y="258" width="24" height="24" rx="4" fill="#4AA44C" stroke="#1573e6" stroke-width="2"/>
+<rect x="394" y="258" width="24" height="24" rx="4" fill="#8E2C9A"/>
+<rect x="422" y="258" width="24" height="24" rx="4" fill="#F46DD6"/>
+<rect x="450" y="258" width="24" height="24" rx="4" fill="#E8920D"/>
+<rect x="478" y="258" width="24" height="24" rx="4" fill="#3DA2A5"/>
+<rect x="506" y="258" width="24" height="24" rx="4" fill="#E7C19E"/>
+<rect x="534" y="258" width="24" height="24" rx="4" fill="#A9CBC7"/>
+<rect x="562" y="258" width="24" height="24" rx="4" fill="#E5BCC9"/>
+<rect x="590" y="258" width="24" height="24" rx="4" fill="#A9A9CA"/>
+<rect x="282" y="286" width="24" height="24" rx="4" fill="#1E401E"/>
+<rect x="310" y="286" width="24" height="24" rx="4" fill="#7F452A"/>
+<rect x="338" y="286" width="24" height="24" rx="4" fill="#86D145"/>
+<rect x="366" y="286" width="24" height="24" rx="4" fill="#595959"/>
+<rect x="282" y="322" width="160" height="32" rx="4" fill="#2e2e2e" stroke="#383838"/>
+<text x="362.0" y="342" font-size="13" fill="#c7c7c7" text-anchor="middle">Apply label</text>
+<rect x="450" y="322" width="168" height="32" rx="4" fill="#1573e6"/>
+<text x="534.0" y="342" font-size="13" fill="#fff" text-anchor="middle">Create layer</text>
+<text x="282" y="370" font-size="11" fill="#8f8f8f">Layer tools</text>
+<rect x="282" y="376" width="336" height="32" rx="4" fill="#262626" stroke="#383838"/>
+<text x="290" y="396" font-size="13" fill="#c7c7c7">comp name…</text>
+<rect x="282" y="420" width="164" height="32" rx="4" fill="#262626" stroke="#383838"/>
+<text x="290" y="440" font-size="13" fill="#c7c7c7">Comfortable</text>
+<rect x="454" y="420" width="164" height="32" rx="4" fill="#262626" stroke="#383838"/>
+<text x="462" y="440" font-size="13" fill="#c7c7c7">42</text>
+<rect x="282" y="476" width="336" height="2" rx="1" fill="#383838"/>
+<circle cx="483.6" cy="477" r="8" fill="#c7c7c7"/>
+<text x="282" y="500" class="note">bg #1f1f1f · sel #267eeb@20% · accent #1573e6</text>
+<rect x="660" y="32" width="640" height="520" fill="#1f1f1f"/>
+<line x1="660" y1="64" x2="1300" y2="64" stroke="#2b2b2b"/>
+<text x="672" y="26" font-size="9" fill="#5c5c5c">640pt</text>
+<text x="672" y="53" font-size="11" fill="#c7c7c7">Labels</text>
+<line x1="672" y1="60" x2="716" y2="60" stroke="#1573e6" stroke-width="2"/>
+<text x="724" y="53" font-size="11" fill="#8f8f8f">Components</text>
+<text x="672" y="92" font-size="13" font-weight="500" fill="#c7c7c7">Layer labels</text>
+<text x="672" y="108" font-size="11" fill="#8f8f8f">Select layers, then pick a label</text>
+<rect x="672" y="124" width="616" height="120" fill="#1a1a1a"/>
+<text x="680" y="140" font-size="11" fill="#8f8f8f">Layer</text>
+<text x="680" y="164" font-size="11" fill="#c7c7c7">Null 3</text>
+<rect x="672" y="172" width="616" height="24" fill="#267eeb" fill-opacity="0.20"/>
+<text x="680" y="188" font-size="11" fill="#c7c7c7">Shape Layer 2</text>
+<text x="680" y="212" font-size="11" fill="#c7c7c7">Camera</text>
+<rect x="672" y="220" width="616" height="24" fill="#2b2b2b"/>
+<text x="680" y="236" font-size="11" fill="#c7c7c7">Solid 1</text>
+<text x="672" y="252" font-size="11" fill="#8f8f8f">Label</text>
+<rect x="672" y="258" width="24" height="24" rx="4" fill="#B53838"/>
+<rect x="700" y="258" width="24" height="24" rx="4" fill="#E4D84C"/>
+<rect x="728" y="258" width="24" height="24" rx="4" fill="#677DE0"/>
+<rect x="756" y="258" width="24" height="24" rx="4" fill="#4AA44C" stroke="#1573e6" stroke-width="2"/>
+<rect x="784" y="258" width="24" height="24" rx="4" fill="#8E2C9A"/>
+<rect x="812" y="258" width="24" height="24" rx="4" fill="#F46DD6"/>
+<rect x="840" y="258" width="24" height="24" rx="4" fill="#E8920D"/>
+<rect x="868" y="258" width="24" height="24" rx="4" fill="#3DA2A5"/>
+<rect x="896" y="258" width="24" height="24" rx="4" fill="#E7C19E"/>
+<rect x="924" y="258" width="24" height="24" rx="4" fill="#A9CBC7"/>
+<rect x="952" y="258" width="24" height="24" rx="4" fill="#E5BCC9"/>
+<rect x="980" y="258" width="24" height="24" rx="4" fill="#A9A9CA"/>
+<rect x="1008" y="258" width="24" height="24" rx="4" fill="#1E401E"/>
+<rect x="1036" y="258" width="24" height="24" rx="4" fill="#7F452A"/>
+<rect x="1064" y="258" width="24" height="24" rx="4" fill="#86D145"/>
+<rect x="1092" y="258" width="24" height="24" rx="4" fill="#595959"/>
+<rect x="672" y="294" width="160" height="32" rx="4" fill="#2e2e2e" stroke="#383838"/>
+<text x="752.0" y="314" font-size="13" fill="#c7c7c7" text-anchor="middle">Apply label</text>
+<rect x="840" y="294" width="448" height="32" rx="4" fill="#1573e6"/>
+<text x="1064.0" y="314" font-size="13" fill="#fff" text-anchor="middle">Create layer</text>
+<text x="672" y="342" font-size="11" fill="#8f8f8f">Layer tools</text>
+<rect x="672" y="348" width="616" height="32" rx="4" fill="#262626" stroke="#383838"/>
+<text x="680" y="368" font-size="13" fill="#c7c7c7">comp name…</text>
+<rect x="672" y="392" width="304" height="32" rx="4" fill="#262626" stroke="#383838"/>
+<text x="680" y="412" font-size="13" fill="#c7c7c7">Comfortable</text>
+<rect x="984" y="392" width="304" height="32" rx="4" fill="#262626" stroke="#383838"/>
+<text x="992" y="412" font-size="13" fill="#c7c7c7">42</text>
+<rect x="672" y="448" width="616" height="2" rx="1" fill="#383838"/>
+<circle cx="1041.6" cy="449" r="8" fill="#c7c7c7"/>
+<text x="672" y="472" class="note">bg #1f1f1f · sel #267eeb@20% · accent #1573e6</text>
+</svg>

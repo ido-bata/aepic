@@ -88,6 +88,37 @@
 | 画像 | Spectrum に画像規格なし。AE のサムネイルは固定比 | `img()` Contain/Stretch/Cover | 現行の fit options は拡張として妥当 | 拡張（妥当） |
 | グリッド | — | `grid(96)` 固定 | `min_w` + wrap で可変にする方が AE 的（グリッドは AE 標準でないため拡張のまま） | 拡張 |
 
+## 提案の評価判定（改善・不変・退行）
+
+各提案を「現行比で AE 適合が改善するか」で明示する。**退行**は現行より AE から遠ざかるもの。
+
+| 提案 | 判定 | 理由 |
+| --- | --- | --- |
+| 地色 `#18181b` → `#1f1f1f` | **改善** | 計測 `#1d1d1d`・Darkest PANEL token に一致。AE パネルとの並置で明確に近づく |
+| 地色の単一 SoT 化（panel_view 直書き廃止） | **改善** | 二重管理による透過・初回描画の色割れリスクを構造的に除去 |
+| 本文 13px 維持・見出し 17→13px/セクション 11px | **改善**（暫定） | 見出し逆転を解消。13px は AE ネイティブ高密度に近い暫定値。14px 化は実機計測待ち |
+| 選択 `accent@0.38` → `#267eeb@20%`、hover `#2b2b2b` | **改善** | Spectrum ALIAS_HIGHLIGHT と一致。「選択 A・ホバー B」の区別が可能になる |
+| `selected_hover` 合成の widget 実装 | **改善**（条件付き） | CPUI Theme に無いが container `hover`/`active` フックで実現可能。widget 側実装が増える点はコスト |
+| danger `#ef4444`→`#d63840`、warning/success 追加 | **改善** | Spectrum semantic 値に一致。warning/success は現行欠落 |
+| radius 4/6/10 → 2/4/4 | **改善** | Spectrum の角丸体系（2px checkbox、4px controls）に一致。10px は AE に存在しない |
+| row_height 28→24 | **改善**（暫定） | 高密度パネルとして妥当。Spectrum 32px はデスクトップフォーム向け。実機計測で確定 |
+| ボタン ghost 主体・CTA 1 個 | **改善** | Spectrum の「primary=ghost、塗り=CTA のみ」に一致。塗り過多を解消 |
+| nav を pill → 下線タブ | **改善** | Spectrum TABS の下線型に近い。pill は AE に無い表現 |
+| ラベル色 Tailwind → AE 既定 16 色 | **改善** | AE ラベル再現という機能目的に対して正しい色に。コントラスト制約は維持 |
+| ラベルチップ 30→24px + active ring | **改善** | hover==active の区別不能を解消。サイズは Spectrum TAG 24px に一致 |
+| gap/padding を 4/8/12 に整理 | **改善** | リズムのある密度。Spectrum PANEL padding 24px は 230pt 幅に広すぎるため 12px を採用 |
+| select/slider 幅の固定→可変 | **改善** | 230pt 幅での破綻を防ぐ。AE の可変パネルに適合 |
+| 書体 SF 維持（AdobeClean 不採用） | **不変**（近似） | 権利・容量・和文代替が未決。AE との差は記録済み。将来 Issue で再検討 |
+| スクロールバー・スライダー細部 | **不明** | CPUI 既定依存。実装 Issue で `ui/scroll.rs`/`ui/slider.rs` を確認して判定 |
+| UI スケール連動 | **不変** | `with_text_scale` の土台はあるが、AE UIScale との対応は別 Issue |
+| Dark/Light テーマ切替 | **不変** | 今回は Darkest 系のみ。AE の 6 テーマ対応は将来 Issue |
+| 画像 fit options・グリッド | **不変** | AE 標準に対応物がない拡張として妥当。現行維持 |
+
+**退行リスク**：
+- `muted_foreground #8f8f8f` は background `#1f1f1f` 上で約 4.9:1。11px の補助文字では WCAG AA（4.5:1）を辛うじて満たすが、**小さい文字では境界的**。実機・実フォントで再確認が必要。
+- `foreground #c7c7c7` への変更は本文を暗くする。背景が明るい環境やハイコントラスト設定では読みにくくなる可能性 → 将来のテーマ切替 Issue で Light 対応が必要。
+- 行高 24px は日本語の descender（「g」「y」等）で窮屈になる可能性 → 実機計測で 24/28 を確定。
+
 ## 問題の根本原因（優先順位付き）
 
 | # | 問題 | 根本原因 | 優先度 |

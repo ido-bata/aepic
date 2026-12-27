@@ -12,7 +12,9 @@ Issue: https://github.com/ido-bata/aepic/issues/75
 | [comparison.md](comparison.md) | 部品別比較表（AE 参照 / 現行 / 提案 / 判定）、問題分析、優先順位 |
 | [design-spec.md](design-spec.md) | デザイントークン、コンポーネント、アイコン、レイアウト、インタラクション仕様、CPUI 能力境界 |
 | [issues.md](issues.md) | 実装 Issue 分解案（依存関係・受入条件・推奨リリース対象） |
-| [assets/panel-360-comparison.svg](assets/panel-360-comparison.svg) | 現行 vs 提案の同条件モック（360pt 幅） |
+| [assets/panel-360-comparison.svg](assets/panel-360-comparison.svg) | 現行 vs 提案の同条件モック（360pt 幅、部品対応が分かる詳細版） |
+| [assets/proposed-widths.svg](assets/proposed-widths.svg) | 提案デザインの 230/360/640pt 3 幅モック（同一内容・同一縮尺） |
+| [assets/current/](assets/current/) | 現行 UI の実レンダ（画面外描画 BMP→WebP、2x、`b4e3729` の catalog-probe 産物）: `top-230/360/640.webp`, `bottom-360.webp` |
 
 ## 要約
 
@@ -26,4 +28,5 @@ Issue: https://github.com/ido-bata/aepic/issues/75
 
 - 参照値は AE 2027 同梱ファイル（DVAColorThemesV6.xml、dvaui resources）から抽出した公式トークンに基づく。
 - 画面計測は Adobe 公式ドキュメント画像 25 枚の画素解析。縮尺不明のため pt 値への換算は行わず、相対構造のみ使用。
-- 実機での AE パネル計測・並置比較は未認定のため未実施。**同条件の実レンダ比較（画面外描画）は容量制約により今回未生成。Issue A–F 実装後に catalog-probe で生成予定。**
+- 実機での AE パネル計測・並置比較は未認定のため未実施。
+- **視覚資料の構成**：現行側は `b4e3729` の catalog-probe による実レンダ WebP（230/360/640pt、2x）を `assets/current/` に収録。提案側は同一内容・同一縮尺の SVG モック（`proposed-widths.svg`）と 360pt 詳細対比（`panel-360-comparison.svg`）。提案側の実レンダは Issue A–F 実装後に同じ probe 経路で生成し、同条件比較を完成させる（容量制約により今回はモックまで）。
