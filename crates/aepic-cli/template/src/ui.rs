@@ -18,12 +18,15 @@ use std::time::{Duration, Instant};
 use aepic_core::plugin::PluginState;
 use aepic_core::LabelId;
 use aepic_panel::host_settings::HostSettings;
+use aepic_panel::ui::{label_chip, list_row, screen_heading, section_heading};
 use aepic_sys::AEGP_GlobalRefcon;
-use cpui::{App, Color, Font, Rect, Theme, Ui};
+use cpui::{App, Theme, Ui};
+#[cfg(feature = "e2e")]
+use cpui::Rect;
 
 use crate::actions;
 use crate::catalog::{self, CatalogState};
-use crate::generated::config::{PANEL_TITLE, PLUGIN_MATCH_NAME};
+use crate::generated::config::PLUGIN_MATCH_NAME;
 use crate::generated::scripts;
 use crate::logic;
 
@@ -194,7 +197,7 @@ impl PanelApp {
     /// Layer-label section: comp/selection summary, per-layer rows and
     /// the label chip picker.
     fn render_labels(&mut self, ui: &mut Ui<'_>) {
-        ui.heading("Layer Labels");
+        screen_heading(ui, "Layer Labels");
         // The picker edits every selected layer, so it needs at least
         // one unlocked (editable) row.
         let editable = self.ae.layers.iter().any(|row| !row.locked);
@@ -244,9 +247,9 @@ impl PanelApp {
                 .gap(1)
                 .children(|ui| {
                     for row in &self.ae.layers {
-                        ui.row().gap(6).children(|ui| {
+                        list_row(ui, self.host_settings.snapshot(), true, |ui| {
                             let name = row.name.clone();
-                            ui.text(name).text_sm().w_fill();
+                            ui.text(name).text_sm().w_fill().truncate();
                             let label_text = row
                                 .label
                                 .map(logic::label_name)
@@ -265,23 +268,26 @@ impl PanelApp {
         // highlighted; mixed selections highlight nothing (the note
         // above says why). The whole row is disabled when nothing in
         // the selection can be edited.
-        ui.text("Apply label:").text_sm().muted();
+        section_heading(ui, "Apply label");
+        let mut action = None;
         ui.row()
             .flex_wrap()
             .gap(4)
-            .disabled(!editable)
             .children(|ui| {
                 for id in LabelId::ALL {
                     let active = uniform == Some(id);
-                    let response = label_chip(ui, id, active);
+                    let response = label_chip(ui, self.host_settings.snapshot(), id, active, !editable);
                     #[cfg(feature = "e2e")]
                     self.widget_rects
                         .push((format!("label_{}", id.raw()), response.rect()));
                     if response.clicked() && editable {
-                        self.apply_label(id);
+                        action = Some(id);
                     }
                 }
             });
+        if let Some(id) = action {
+            self.apply_label(id);
+        }
         ui.text("Match labels by number. AE colors may differ.")
             .text_sm()
             .muted();
@@ -357,36 +363,6 @@ impl PanelApp {
     }
 }
 
-/// One clickable label chip: a colored rounded square with the slot
-/// number (or "None"). Returns the response so the caller can read the
-/// rect (e2e) and the click.
-fn label_chip(ui: &mut Ui<'_>, id: LabelId, active: bool) -> cpui::Response {
-    let fill = Color::hex(logic::label_color(id));
-    let ink = Color::hex(logic::label_text_color(id));
-    let caption = logic::label_name(id);
-    let size = 30.0f32;
-    ui.canvas(size, size).paint(move |p| {
-        let (w, h) = p.size();
-        let hovered = p.response().hovered() || active;
-        let rect = Rect::new(0.0, 0.0, w, h);
-        if hovered {
-            // Border ring: an outer rounded rect in the theme border
-            // color with the fill inset on top.
-            p.rounded(rect, 6.0, p.theme().border_strong);
-            p.rounded(
-                Rect::new(2.0, 2.0, w - 4.0, h - 4.0),
-                4.0,
-                fill,
-            );
-        } else {
-            p.rounded(rect, 6.0, fill);
-        }
-        let font = Font::ui(11.0);
-        let tw = p.measure(font, &caption);
-        p.text(font, ((w - tw) / 2.0, (h - 11.0) / 2.0), caption, ink);
-    })
-}
-
 impl App for PanelApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.maybe_refresh();
@@ -397,15 +373,14 @@ impl App for PanelApp {
         #[cfg(feature = "e2e")]
         self.widget_rects.clear();
 
-        ui.column().w_fill().px(10).pt(8).gap(6).children(|ui| {
-            ui.title(PANEL_TITLE);
+        ui.column().w_fill().px(12).pt(8).children(|ui| {
             self.render_nav(ui);
         });
         match self.view {
             // Only the view content scrolls; the title and nav stay
             // pinned so the switcher is always reachable.
             View::Labels => {
-                ui.scroll().w_fill().h_fill().p(10).gap(8).children(|ui| {
+                ui.scroll().w_fill().h_fill().p(12).gap(8).children(|ui| {
                     self.render_labels(ui);
                     self.render_routes(ui);
                 });
