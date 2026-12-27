@@ -88,7 +88,8 @@
 | ラベル色の table/approx フォールバック | 単体試験で 17 色のコントラストを検証（#69 制約） | D |
 | ボタン ghost/CTA・幅の可変化 | 画面外描画で 3 幅を確認 | E |
 | アイコン・タブ・区切り | 画面外描画で確認 | F |
-| CPUI widget の scrollbar 色・selected+hover・letter-spacing | `ui/scroll.rs`/`ui/table.rs`/`StyledText` のソース確認 | H |
+| ~~CPUI widget の scrollbar 色・selected+hover・letter-spacing~~ → **静的調査で確定済み**（design-spec §5）：scrollbar 色はテーマ非公開の内部導出、selected+hover は排他合成、letter-spacing は機構なし。残るのは upstream issue 化の判断のみ | `ui/scroll.rs:286-310`/`ui/table.rs:826-834`/`ui.rs:195-208` を精査済み | H |
+| CPUI フォント適用の blocked 解除 | upstream が透過+FontSet の公開 API を追加した場合に `Offscreen::with_fonts` 相当で `FontSpec::Name` が AE フォントを解決できるかを確認 | H → A0 フォント経路の有効化 |
 
 ## 3. 実機検証の実施手順（認定成立後）
 

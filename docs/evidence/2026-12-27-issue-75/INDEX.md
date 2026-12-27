@@ -21,9 +21,9 @@ Issue: https://github.com/ido-bata/aepic/issues/75
 ## 要約
 
 - **根本原因**：地色の二重管理（`panel_view.rs`/`theme.rs`）、状態色が accent 単系で選択/ホバーが区別しにくい、見出し階層の逆転、ラベル色が AE 既定と不一致、ボタン塗り過多。
-- **主要な設計判断（改訂）**：**ホスト解決優先の動的トークン基盤**（native `PFAppSuite6` の色・フォント + script `getAppTheme`/`getUseReducedContrast` + テーマ×コントラスト table + approx fallback）。Darkest 固定は撤回。証拠レベル L1–L4 を区別し、L4（実機取得）が無い値を確定値として扱わない。本文 13px/補助 11px、行高 24px・radius 2/4/4（暫定）、ghost ボタン主体 + CTA 1 個、選択=テーマ別ティント/ホバー=白 8%。
-- **公開 API**：`aepic_panel::host_settings`（`HostSettings`/`ThemeSnapshot`/`HostSettingsState`）+ `CpuiHost::new_with_host_settings`/`theme_snapshot`/`refresh_theme` + 生成テンプレートの `ui::` コンポーネントヘルパー（`ghost_button`/`cta_button`/`tabs_underline`/`label_chip`/`section_heading`/`screen_heading`）。開発者は AE 外観設定を意識せず、解決済みトークンとコンポーネントを使うだけ（design-spec §8）。
-- **CPUI 境界**：色・寸法・状態フック・tooltip は `cpui 0.1.4` で実現可能。scrollbar 色・selected+hover・letter-spacing は未確認で、実装 Issue で widget 実装を確認してから aepic/upstream の責務を決める。
+- **主要な設計判断（改訂）**：**ホスト解決優先の動的トークン基盤**（native `"PF AE App Suite"` v4 の色・フォント + script `getAppTheme`/`getUseReducedContrast` + テーマ×コントラスト table + approx fallback）。Darkest 固定は撤回。証拠レベル L1–L4 を区別し、L4（実機取得）が無い値を確定値として扱わない。本文 13px/補助 11px、行高 24px・radius 2/4/4（暫定）、ghost ボタン主体 + CTA 1 個、選択=テーマ別ティント/ホバー=白 8%。
+- **公開 API**：`HostSettings`/`ThemeSnapshot`/`HostSettingsState`（型は aepic-core、公開ラッパーは aepic-panel）+ `CpuiHost::new_themed`（`Fn(&A)->Theme` theme source を毎フレーム評価し `ctx.set_theme` で自動反映）+ `PanelBackend::theme_background`（NSView layer 連動）+ 生成テンプレートの `ui::` コンポーネントヘルパー（`ghost_button`/`cta_button`/`tabs_underline`/`label_chip`/`section_heading`/`screen_heading`、`Response::clicked()` パターン）。所有者は生成アプリ（`PanelApp`）で、suite は `Ae` が acquire/release を一体管理。開発者は AE 外観設定を意識しない（design-spec §8.0–8.6、実ソース照合済み）。
+- **CPUI 境界（静的調査完了）**：色・寸法・状態フック・tooltip・実行時テーマ差替・ボタン variant は `cpui 0.1.4` で実現可能。**blocked**：透過 Offscreen + カスタムフォント（`Offscreen::with_fonts` が doc(hidden)・不透明固定、`set_transparent` が pub(crate)）。**widget 側実装**：selected+hover（`ui/table.rs` は排他合成）、scrollbar 色（`ui/scroll.rs` が内部導出）。**機構なし**：letter-spacing。
 - **未実測**：`PF_AppGetColor` の Spectrum 追従・`LABEL_*` のカスタム対応・`PF_GetFontStyleSheet` の UI スケール反映・`getAppTheme` の正確な min version・AE UI スケールのパネル影響は実機認定後に確認（verification-plan.md V1–V8）。
 - **推奨リリース**：v0.4.0 または v0.5.0。v0.3.0 固定候補 `b4e3729` には含めない（issues.md「推奨統合先とその技術的根拠」参照）。
 - **再監査対応**：Darkest 固定を撤回し、ホスト設定取得・解決・追従の設計を `host-settings.md` に追加。SDK ヘッダ・ExtendScript・Adobe Engineering 回答を照合済み。さらに証拠レベル区分・ライフサイクル状態機械・全トークン解決対応表・公開 API 案・実機検証計画を追加し、実装着手可能な仕様として確定。

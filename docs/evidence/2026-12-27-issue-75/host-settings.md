@@ -4,7 +4,7 @@
 
 ## 1. 取得経路の棚卸し
 
-対象: aepic が生成する AEGP ドッキングパネルプラグイン（PF 効果プラグインではない）。比較基準 AE: 2027（ローカル）/ SDK ヘッダは `Examples/Headers`（AE_GeneralPlug.h v26.x 系、kAEGPCompSuiteVersion13=27 等から AE 26.3+ 時点のものと推定）。
+対象: aepic が生成する AEGP ドッキングパネルプラグイン（PF 効果プラグインではない）。比較基準 AE: 2027（ローカル）/ SDK ヘッダはローカルの `AeSDK/Examples/Headers`（`kAEGPCompSuiteVersion13=27` 等から AE 26.3+ 時点のものと推定）を一次資料として照合済み。本節の suite 名・version 定数・関数シグネチャ・行番号はすべて当該ヘッダの実測値。
 
 凡例: 取得方法 = **native**（C suite 直叩き）/ **script**（ExtendScript 経由）/ **derived**（取得値からの導出）/ **table**（テーマ・コントラスト別の同梱対応表）/ **approx**（固定近似）/ **none**（取得経路なし）。
 
@@ -23,7 +23,7 @@
 
 | 経路 | L1 | L2 | L3 | L4 |
 | --- | --- | --- | --- | --- |
-| `PFAppSuite6`（`PF_AppGetBgColor`/`PF_AppGetColor`/`PF_GetFontStyleSheet`） | ✓ `AE_EffectSuites.h` | ✓ `Util/AEGP_SuiteHandler.h` が v4/5/6 を acquire | ✓（AEGP パネルは AEGP suite 経由で `SPBasicSuite::AcquireSuite` 可能） | 未 |
+| `PF AE App Suite`（`PF_AppGetBgColor`/`PF_AppGetColor`/`PF_GetFontStyleSheet`） | ✓ `AE_EffectSuites.h:350-604` | ✓ **Panelator**（公式 AEGP パネルサンプル）が `kPFAppSuite, kPFAppSuiteVersion4` で acquire し `PANEL_BACKGROUND`/`LIST_BOX_FILL`/`TEXT_ON_LIGHTER_BG`/`DARK_CAPTION_*` を自パネル UI に使用（`PanelatorUI.cpp:29`、`PanelatorUI_Plat.cpp:63-113`）。`Util/AEGP_SuiteHandler.h:570-572` が v4/5/6 の acquire/release を実装。`UI/ColorGrid` が `PF_App_Color` を `kMaxShortColor 65535` で 0–1 float に正規化（`ColorGrid_UI_Handler.cpp:22-26`） | ✓（AEGP パネルは `SPBasicSuite::AcquireSuite` で取得可。aepic の `Ae` は entry で受け取る `spbasic` を保持済み、`ae.rs:68-127`） | 未 |
 | script `app.getAppTheme()`/`getAllowedAppThemes()`/`getUseReducedContrast()` | ✓（AE Engineering 回答・UXP docs） | ✓（Adobe 公式回答） | △ min version 未確定（25.0 説 vs UXP 表記 27.0）→ feature detection 前提 | 未 |
 | DVAColorThemesV6.xml table | ✓（S1 として抽出済み） | — | ✓（同梱リソース由来、再配布はしない） | n/a（table 自体が正本） |
 | approx 固定値 | — | — | ✓ | n/a |
@@ -34,10 +34,10 @@
 
 | トークン群 | 代表値 | 取得経路 | SDK/出典 | 型・値域・単位 | 呼出時点 | 失敗時 |
 | --- | --- | --- | --- | --- | --- | --- |
-| パネル背景 | `PANEL_BACKGROUND` | **native** `PF_AppGetColor(PF_App_Color_PANEL_BACKGROUND)` | `kPFAppSuite` v6 (`"PF AE App Suite"`, version 1)。AEGP から `SPBasicSuite::AcquireSuite` で取得可（`Util/AEGP_SuiteHandler.h:572` が AEGP 側で v4/5/6 を acquire する実例） | `PF_App_Color` = u16×3、**0–65535**（`ColorGrid_UI_Handler.cpp` の `kMaxShortColor 65535` で確認） | パネル生成時・表示再開時・低頻度ポーリング | table → approx |
-| アプリ背景 | `PF_AppGetBgColor` | **native** 同上 | 同上 | 同上 | 同上 | table → approx |
-| 本文/枠/ボタン/状態色 | `PF_App_Color_{FRAME,FILL,TEXT,BUTTON_*,_DISABLED,TEXT_ON_LIGHTER_BG,LIST_BOX_FILL,DARK_CAPTION_*}` | **native** `PF_AppGetColor`（enum 約 100 値、`AE_EffectSuites.h:355-466`） | 同上 | 同上 | 同上 | 未対応 enum は個別 fallback |
-| **ラベル色（実ユーザー値）** | `PF_App_Color_LABEL_0..16` | **native** `PF_AppGetColor` | 同上 | 同上 | 同上 | table（AE 既定 16 色、コミュニティ検証値）→ approx |
+| パネル背景 | `PF_App_Color_PANEL_BACKGROUND`（enum 値 1000） | **native** `PF_AppGetColor` | suite 名 `kPFAppSuite = "PF AE App Suite"`。version 定数は `kPFAppSuiteVersion4=6`（AE 10.0 凍結）/`v5=7`（AE 12.0）/`v6=1`（AE 13.1）（`AE_EffectSuites.h:351-352`、`AE_EffectSuitesOld.h:141,203`）。**推奨は v4（version 6）の acquire**：必要な全関数（GetBgColor/GetColor/GetFontStyleSheet）を含み、Panelator が実使用する唯一の実績ある版。v5 は `PF_AppGetLanguage` 追加、v6 は進捗ダイアログ追加のみで本用途に不要。AEGP からは `SPBasicSuite::AcquireSuite(nameZ, versionL, &suiteP)`（`AEGP_SuiteHandler.h:281`）。aepic の `Ae` は `spbasic` を保持済み（`ae.rs:126-141`）だが private のため `Ae::acquire_suite` 追加が必要（Issue A0） | `PF_App_Color` = `A_u_short`(u16)×3（`AE_EffectSuites.h:476-481`）、**0–65535**。`UI/ColorGrid` が `1.0f/65535` で 0–1 float に正規化する実例あり（`ColorGrid_UI_Handler.cpp:22-26`） | パネル生成時・表示再開時・低頻度ポーリング | table → approx |
+| アプリ背景 | `PF_AppGetBgColor` | **native** 同上 | 同上（`AE_EffectSuites.h:521`） | 同上 | 同上 | table → approx |
+| 本文/枠/ボタン/状態色 | `PF_App_Color_{FRAME,FILL,TEXT,BUTTON_*,_DISABLED,TEXT_ON_LIGHTER_BG,LIST_BOX_FILL,DARK_CAPTION_*}` | **native** `PF_AppGetColor`（enum `PF_App_Color_NONE=-1`〜`PF_App_Color_NUMTYPES`、`AE_EffectSuites.h:354-463`。Panelator が `PANEL_BACKGROUND`/`LIST_BOX_FILL`/`TEXT_ON_LIGHTER_BG`/`DARK_CAPTION_FILL`/`DARK_CAPTION_TEXT` を使用する実績あり: `PanelatorUI_Plat.cpp:83-113`） | 同上 | 同上 | 同上 | 未対応 enum は個別 fallback |
+| **ラベル色（実ユーザー値）** | `PF_App_Color_LABEL_0..16`（enum 428-444） | **native** `PF_AppGetColor` | 同上 | 同上 | 同上 | table（AE 既定 16 色、コミュニティ検証値）→ approx |
 | タイムライン系 | `PF_App_Color_TLW_*` | **native** 同上 | 同上 | 同上 | 同上 | table |
 | Spectrum 固有トークン（選択ティント・フォーカスリング・semantic 色等） | `ALIAS_HIGHLIGHT_*`, `STATUSLIGHT_*`, `TABS_FOCUS_RING` | **table**（native API に対応 enum なし） | `DVAColorThemesV6.xml`（ae-reference.md） | hex | テーマ名確定後に table 選択 | approx（Dark/Darkest の中間値） |
 | テーマ名 | `"light"`/`"dark"`/`"darkest"` | **script** `app.getAppTheme()` | Adobe AE Engineering 回答（AE 25.0 で scripting 追加、community.adobe.com Q529）。UXP 公式 docs は min 27.0 | string | 初回・設定変更検知時のみ（後述） | `app.themeColor` は AE 2026 で削除済み（throw）。AE <25 は API なし → table の既定テーマ or approx |
@@ -49,9 +49,10 @@
 
 | トークン | 取得経路 | SDK/出典 | 型・値域 | 呼出時点 | 失敗時 |
 | --- | --- | --- | --- | --- | --- |
-| フォント名・サイズ・スタイル | **native** `PF_GetFontStyleSheet(PF_FontStyleSheet)` | `kPFAppSuite` v6。slot: `SYS/SMALL/MED/APP` + `_BOLD/_ITALIC`（`AE_EffectSuites.h:490-505`）。戻り値: `PF_FontName`(255文字), size, style（A_short） | char* + i16 | パネル生成時・再取得時 | システムフォールバック（CPUI 既定） |
+| フォント名・サイズ・スタイル | **native** `PF_GetFontStyleSheet(sheet, font_nameP0, font_numPS0, sizePS0, stylePS0)`（`AE_EffectSuites.h:532-537`。PFAppSuite4 にも存在、`AE_EffectSuitesOld.h:154-159`） | sheet は `PF_FontStyleSheet` enum：`SYS/SMALL/SMALL_BOLD/SMALL_ITALIC/MED/MED_BOLD/APP/APP_BOLD/APP_ITALIC`（`AE_EffectSuites.h:492-504`）。戻り値 `PF_FontName` = `A_char[256]`（同:507-512）、`size`/`style` は `A_short*` で **NULL 可**（P0 接尾辞）。`font_numPS0` の単位・style のビット意味はヘッダに記述なし → L4 未確認 | char* + i16（size の単位は pt かどうか未確認） | パネル生成時・再取得時 | システムフォールバック（CPUI 既定） |
 | フォントサイズ（UI 全体） | **native（部分）** — `PF_GetFontStyleSheet` の `size` が UI フォントサイズを反映するかは**未確認**。AE の UI スケール専用 API はヘッダ内に見つからず | — | — | — | approx（13px）+ text_scale 機構 |
-| 行高・letter-spacing | **none** | SDK に該当 API なし | — | — | approx（Spectrum 値） |
+| フォントの CPUI 適用 | **blocked（CPUI 境界）** — `ui.text().font(FontKind::Custom)` は存在するが（`ui/text.rs:377`）、透過 Offscreen に `FontSet` を渡す公開 API が cpui 0.1.4 に無い。`Offscreen::with_fonts` は `#[doc(hidden)]` で背景が不透明固定（`offscreen.rs:170-184`）、`set_transparent` は pub(crate)、`new_transparent` に fonts 版が無い → **AE フォント名を取得できてもパネルへ適用できない**。upstream への公開 API 追加が必要（Issue H） | — | — | — | プラットフォームフォント（macOS は SF 系）で確定。フォント名は `ThemeSnapshot` に記録のみ |
+| 行高・letter-spacing | **none** | SDK に該当 API なし。CPUI にも letter-spacing 機構なし（`cpui-0.1.4/src` 全体に該当フィールド無し） | — | — | approx（Spectrum 値） |
 
 ### 1.3 寸法・その他
 
@@ -86,15 +87,15 @@
 
 ### 2.2 更新契機
 
-| 契機 | 処理 | コスト |
+| 契機 | 処理 | コスト・実装上の根拠 |
 | --- | --- | --- |
-| パネル生成（初回） | 全トークン解決: native 色/フォント一括 + script テーマ名 + table 選択 | native ~100 回の `PF_AppGetColor`（C 呼出、軽い）+ script 1 回 |
-| パネル表示再開 | `AEGP_IsShown` のポーリングで false→true を検出したら再解決 | IsShown は安い native 呼出。script は再実行しない（テーマ名は前回値を使用、または低頻度で再確認） |
-| 定期ポーリング | 表示中のみ、例えば 2–5 秒間隔で `PF_AppGetColor` の主要色（背景・テキスト・パネル背景の 3–5 色）を再取得し、差分があれば全体再解決 | native 呼出のみ、script なし。コストは無視できるレベル |
-| script 再取得 | テーマ名・コントラストは script 実行が重いため、初回 + 明示的 refresh + 長周期（例: 30 秒 or 表示再開時）に限定 | `AEGP_ExecuteScript` 1 回/回 |
+| パネル生成（初回） | 全トークン解決: native 色/フォント一括 + script テーマ名 + table 選択 | native ~100 回の `PF_AppGetColor`（C 呼出、軽い）+ script 1 回。呼出位置は `PanelApp::new`（AE メインスレッド、`plugin_macro.rs` の create_panel_hook 内） |
+| 表示中ポーリング | `App::ui` の既存 `maybe_refresh`（`ui.rs:153-158`、`POLL_INTERVAL=400ms`）に相乗りし、間引いた cadence（例: 2–5 秒ごとに 1 回）で `PF_AppGetColor` の主要色（背景・テキスト・パネル背景の 3–5 色）を再取得。差分があれば全体再解決 | フレーム駆動の `ui.request_repaint_after(POLL_INTERVAL)`（`ui.rs:376`）が既に 400ms 周期で frame を起こすため、AEGP idle hook の追加登録は不要。native 呼出のみ、script なし |
+| 表示再開 | `AEGP_IsShown`（`context().panel_visibility`、`ae.rs` 実装済み）で false→true を検出したら全トークン再解決。script は再実行しない（テーマ名は前回値を使用、または長周期で再確認） | IsShown は `AeContext` 経由の dispatch でメインスレッド実行。追加コストは dispatch 1 件/ポーリング |
+| script 再取得 | テーマ名・コントラストは script 実行が重いため、初回 + 明示的 refresh + 長周期（例: 30 秒 or 表示再開時）に限定 | `AEGP_ExecuteScript` 1 回/回（`script.rs:60-117`）。`scripting_available()` で事前確認 |
 | 手動 refresh | 開発者向け invoker（`refresh_theme`）を生成物に用意 | 任意 |
 
-**禁止事項（監査条件）**: 描画ごとのスクリプト実行・設定書込みは行わない。script は上記契機のみに限定。
+**禁止事項（監査条件）**: 描画ごとのスクリプト実行・設定書込みは行わない。script は上記契機のみに限定。AEGP idle hook（`dispatch_idle_hook`）は dispatch キュー専用であり、テーマポーリングをそこに載せると dispatch 済みジョブと競合するため、**テーマポーリングは frame ループ（`App::ui` → `maybe_refresh`）側に置く**のが正しい境界。
 
 ### 2.3 キャッシュと失効
 
@@ -104,9 +105,10 @@
 
 ### 2.4 描画への反映
 
-- `CpuiHost` の `Theme` を `ThemeSnapshot` から再構築し、`resize`/`frame` 時に差分があれば `Offscreen` ターゲットはそのまま（テーマは描画時に参照されるため再生成不要、再描画フラグのみ）。
-- **透明合成背景**: `panel_view.rs` の NSView background を `ThemeSnapshot.background` に連動（P0 の二重管理を SoT 化で解消）。
-- **文字・アイコン**: フォント名が `PF_GetFontStyleSheet` で取得できた場合、CPUI の `FontStack` に登録を試行（権利・容量は配布側の問題として別 Issue）。取得できなければシステムフォント。
+- `CpuiHost` の `Theme` を `ThemeSnapshot` から再構築する。`Context::set_theme(Theme)` が公開 API（`context/settings.rs:36-41`）で、`resolve_theme` が `settle=true` を立てて再描画を予約する（同:278-306）ため、テーマ差替は `CpuiHost::frame` 内で `ctx.set_theme` を呼ぶだけで次フレームに反映される。`Offscreen` ターゲットの再生成は不要。
+- **テーマの受け渡し経路（実装の確定形）**: `App::ui` のシグネチャは `fn ui(&mut self, ui: &mut Ui<'_>)` で `Context`/`Window` を受け取らないため、アプリ側から `ctx.set_theme` を直接呼べない。そこで `CpuiHost` が `Fn(&A) -> Theme` の theme source を保持し、`frame()` の先頭で `source(&self.app)` を評価・差分があれば `ctx.set_theme` する（design-spec §8.2）。生成アプリの `PanelApp` は `HostSettings` を所有し、`host_theme()` で現在の `Theme` を返す。
+- **透明合成背景**: `panel_view.rs` の NSView background を `ThemeSnapshot.background` に連動（P0 の二重管理を SoT 化で解消）。`PanelBackend` に `theme_background()` を追加し、`install_panel` の初期設定と frame 後の差分検出で layer 色を更新する。
+- **文字・フォント**: `PF_GetFontStyleSheet` でフォント名は取得できるが、**cpui 0.1.4 の公開 API では透過 Offscreen に `FontSet` を渡せない**（§1.2「フォントの CPUI 適用」）。したがって AE フォント名は `ThemeSnapshot.font_family` に記録するのみで、実際の描画はプラットフォームフォントにフォールバックする。upstream で透過+フォント指定の公開 API が追加された時点で有効化する二段階とする（Issue H）。
 - **再レイアウト・当たり判定**: テーマ変更でフォントサイズが変わる場合のみ再レイアウトが必要。色のみの変更は再レイアウト不要（rects は論理座標で不変）。`widget_rects` プロトコルで検証可能。
 
 ### 2.5 ライフサイクル仕様（取得・更新・失効・再描画・終了）
@@ -140,11 +142,12 @@
 
 1. `ThemeSnapshot` は常に完全（全トークンに値がある）。部分的に「未解決」のトークンを UI に渡さない — 解決時に fallback まで降りて確定させる。
 2. 描画は `Resolved`/`Stale`/`Degraded` のいずれでも常に直前の完全な `ThemeSnapshot` を使う。`Resolving` 中に frame が来た場合は前回値で描画する（`Stale` と同じ扱い）。
-3. `Uninit` から `Resolved`/`Degraded` への遷移は**最初の frame より前**に完了させる（`CpuiHost::new` の前または直後の同期解決）。
+3. `Uninit` から `Resolved`/`Degraded` への遷移は**最初の frame より前**に完了させる。実装位置は生成アプリの `PanelApp::new`（`plugin_macro.rs` が `CpuiHost::new` に渡す前に `<$app>::new(refcon)` が走る、AE メインスレッド上の同期解決）。
 
 **失効・破棄**
 
 - プラグイン終了（AE のアンロード、`AEGP_Dispose`）: suite `ReleaseSuite`、script 参照解放、`ThemeSnapshot` 破棄。**終了後のポーリング・再解決は行わない**。
+- **suite の所有者は `Ae` に一本化する**: `Ae` は entry で `spbasic` を保持し（`ae.rs:126-141`）、既存 `Drop` が 12 suite を `ReleaseSuite` する（`ae.rs:336-360`）。`PF AE App Suite` の acquire 結果も同じ `Ae` が保持し、同じ `Drop` で解放する。`HostSettings` は `&Ae` を借りて解決するだけで suite handle を所有しない — これにより「誰が acquire し誰が release するか」の一意性を保ち、`HostSettings` が app より長生きする経路（無いが）でも二重解放にならない。script 側に保持物は無い（`execute_script` は呼出ごとに完結、`script.rs:60-117`）。
 - suite が途中で無効化された場合（AE のバージョン差で `AcquireSuite` が後から失敗）: 次回ポーリングで検出し `Degraded` へ降格。既に取得済みの `PF_App_Color` 値はコピー済みなので安全。
 - script エンジンが利用不可（`scripting_available()` false、ExtendScript 無効化設定）: script 経路のみ無効化し `Degraded`（native 色 + 既定テーマ table）。パネル全体は動作継続。
 
@@ -190,9 +193,9 @@ Proof 要求の「全トークンの取得元・適用条件・型・単位・�
 
 | design token | 解決ソース | 型・単位 | 適用条件 | 保証範囲 | 代替値 |
 | --- | --- | --- | --- | --- | --- |
-| `font_family` | ②`PF_GetFontStyleSheet(APP)` の fontName → CPUI `FontStack` 登録試行 ⑤システムフォント | 文字列 → `Font` | 全テキスト | **部分保証**: 取得できても同梱権利・和文代替は別問題。登録失敗時フォールバック | システムフォント（SF） |
-| `font_size_base`/`font_size_sm`/`font_size_lg` | ②`PF_GetFontStyleSheet` の size が UI スケールを反映するか**未確認** → 反映するなら採用 ⑤固定値 | px（論理） | 全テキスト | **未保証**（L4 待ち）。size が UI スケール非対応なら固定値 | 13 / 11 / 15 px（暫定） |
-| `line_height`/`letter_spacing` | ⑤approx（Spectrum 値） | px / em | 全テキスト | **保証なし**（SDK に API なし） | Spectrum `line-height 1.5` |
+| `font_family` | ②`PF_GetFontStyleSheet(APP)` の fontName を `ThemeSnapshot` に記録。**CPUI 適用は blocked**（透過 Offscreen に FontSet を渡す公開 API が cpui 0.1.4 に無い、§1.2）→ 実描画は ⑤プラットフォームフォント | 文字列（`A_char[256]`）→ `Font`（将来） | 全テキスト | **記録のみ保証**。upstream API 追加後に `FontKind::Custom` で適用予定。fontdb が AE 同梱フォントを解決できるかは未確認 | システムフォント（SF）で確定 |
+| `font_size_base`/`font_size_sm`/`font_size_lg` | ②`PF_GetFontStyleSheet` の size が UI スケールを反映するか**未確認**（size の単位も未確認） → 反映するなら採用 ⑤固定値 | px（論理） | 全テキスト | **未保証**（L4 待ち）。size が UI スケール非対応なら固定値 | 13 / 11 / 15 px（暫定）。`Theme.font_size*` フィールドで CPUI 側へ反映可能（`theme.rs:84-92`） |
+| `line_height`/`letter_spacing` | ⑤approx（Spectrum 値） | px / em | 全テキスト | **保証なし**。SDK に API なし、CPUI に letter-spacing 機構なし（`TextSpec` に該当フィールド無し） | Spectrum `line-height 1.5` |
 | `control_height_*` | ⑤approx（Spectrum `*_HEIGHT`=32px） | px | ボタン/入力/選択 | table のみ（native 対応なし） | 24/32/40 |
 | `row_height` | ⑤approx（暫定 24px） | px | リスト行 | **暫定**。実機計測待ち | 24px |
 | `radius_*` | ⑤approx（Spectrum `BORDER_RADIUS`） | px | 全コンポーネント | table のみ | 2/4/4 |
@@ -221,13 +224,13 @@ Proof 要求の「全トークンの取得元・適用条件・型・単位・�
 | C7 | 表示中のテーマ変更 | パネル表示中に AE テーマを変更 | ポーリングで native 色差分を検出 → 再解決 → 再描画 | 次フレームで新色が反映。ちらつきなし | mock（差分検出）+ 実機 |
 | C8 | 非表示中の変更→再表示 | 非表示中に変更、IsShown で検出 | 表示再開時に全トークン再解決 | 表示時点の最新値 | mock |
 | C9 | ラベル色のカスタム | ユーザーがラベル色を変更 | `LABEL_*` が新色を返す（未検証） | チップが実ユーザー色に追従 | **実機必須**（native がユーザー値を返すか未確認） |
-| C10 | フォント取得 | `PF_GetFontStyleSheet(APP)` | フォント名/サイズ取得 → CPUI 登録試行 | UI フォントが AE と一致 or システムフォールバック | 実機 |
+| C10 | フォント取得 | `PF_GetFontStyleSheet(APP)` | フォント名/サイズ/スタイルを `ThemeSnapshot` に記録。**CPUI 適用は upstream API 待ちのため描画はプラットフォームフォント** | UI フォントはプラットフォームフォントで描画（AE フォント非適用は既知の境界として記録）。取得値自体は snapshot に残る | 実機（取得値の確認のみ。適用は CPUI upstream 待ち） |
 | C11 | backing scale vs UI スケール | Retina 2x + AE UI scale 100%/150% | backing scale は `CpuiHost.scale`、UI スケールは別系統 | 混同しない。UI スケールの影響は未検証として記録 | 実機 |
-| C12 | suite バージョン不一致（旧 AE） | `AcquireSuite("PF AE App Suite", 1)` が失敗（AE < 対応版） | native 色経路をスキップ → script/table/approx へ降格 | パネルは動作継続、`Degraded` 状態 | mock（suite 失敗注入） |
+| C12 | suite バージョン不一致（旧 AE） | `AcquireSuite("PF AE App Suite", 6)`（v4）が失敗（AE < 10.0 相当） | native 色経路をスキップ → script/table/approx へ降格 | パネルは動作継続、`Degraded` 状態 | mock（suite 失敗注入） |
 | C13 | script が例外/非文字列を返す | `getAppTheme()` が throw、または `"dark"` 以外の型を返す | 戻り値を検証し、不正値は未知テーマ扱い（C5 と同じ）→ 既定テーマ + 警告ログ | クラッシュしない、table の既定を使用 | mock |
 | C14 | 高速連続テーマ切替 | 表示中に dark→darkest→light を短時間に切替 | ポーリングは間引かれ、各遷移で atomic に `ThemeSnapshot` を差し替え。中間フレームの混在色なし | 最終状態が正しく、途中で色が混ざらない | mock（差分検出の単体試験）+ 実機 |
 | C15 | ラベルカスタム + 高コントラスト併用 | ユーザーがラベル色変更 + reduced contrast ON | `LABEL_*` の native 値（L4 次第）+ コントラスト別 table。ラベル色はコントラストで変わらない前提を検証 | チップ色はユーザー値、文字コントラストは 4.5:1 維持 | 実機 |
-| C16 | フォント取得失敗・未登録 | `PF_GetFontStyleSheet` が空/失敗、または CPUI `FontStack` 登録失敗 | フォント名を検証し、失敗時はシステムフォントにフォールバック | クラッシュしない、システムフォントで描画 | mock（font 名空を注入） |
+| C16 | フォント取得失敗・未登録 | `PF_GetFontStyleSheet` が空/失敗、または戻り値が非 UTF-8/空文字 | フォント名を検証し、失敗時は `font_family` を未設定のまま `ThemeSnapshot` に記録（描画は常にプラットフォームフォント）。クラッシュしない | クラッシュしない、プラットフォームフォントで描画 | mock（font 名空・非 UTF-8 を注入） |
 | C17 | プラグイン再読込 | AE でパネルを閉じて再度開く（同一プロセス内 reload） | `Uninit`→`Resolving`→`Resolved` を再実行。前回の suite/script 参照は解放済み | 新しい `ThemeSnapshot` で描画、リソースリークなし | mock + 実機 |
 | C18 | 非表示中の長時間経過 | パネル非表示のまま AE テーマを変更→1 時間後に表示 | `AEGP_IsShown` false→true で全トークン再解決（script は長周期でも可） | 表示時点の最新値、古い色の残留なし | mock |
 
@@ -254,3 +257,6 @@ Proof 要求の「全トークンの取得元・適用条件・型・単位・�
 6. テーマ変更時に native 色が即時更新されるか、再取得が必要か。
 7. 高コントラスト（reduced contrast）時の PF 色の変化。
 8. `PF_AppGetColor` が返す色と DVAColorThemesV6.xml の対応関係（native 値と table 値が矛盾した場合の優先順位の最終決定に必要）。
+9. `PF_GetFontStyleSheet` の `size`/`style`/`font_numPS0` の単位と意味（ヘッダに記述なし。size が pt かどうか、style のビット構成）。
+10. `PF_FontName`（`A_char[256]`）のエンコーディング（ASCII 前提か UTF-8 か。日本語フォント名の扱い）。
+11. CPUI upstream: 透過 Offscreen + カスタム `FontSet` の公開 API（`new_transparent_with_fonts` 相当）が追加されるか、追加された場合に `FontSpec::Name` が AE 同梱フォントを fontdb 経由で解決できるか。

@@ -7,8 +7,8 @@
 **目的**：AE ホストの現在値を取得する**生の経路と解決ロジック**を実装する。`ThemeSnapshot` 型と解決ロジックは aepic-core に置き（AE ホスト値の解釈は core の責務）、aepic-panel はそれを `Theme` に写して公開する（design-spec §8.1–8.2）。Darkest 固定は撤回済み。
 
 **変更範囲**
-- `crates/aepic-sys/shim.h`：`PFAppSuite6` の最小バインディング（`PF_App_ColorType` enum、`PF_App_Color`、`PF_FontStyleSheet`、`PF_FontName`、`PF_AppGetBgColor`/`PF_AppGetColor`/`PF_GetFontStyleSheet`）。Adobe ヘッダは同梱しない。
-- `crates/aepic-core/src/ae.rs`：suite 定数 `("PF AE App Suite", 1)` 追加、`AcquireSuite`/`ReleaseSuite` 経由の取得・解放。
+- `crates/aepic-sys/shim.h`：`PFAppSuite4` の最小バインディング（`PF_App_ColorType` enum、`PF_App_Color`(u16×3)、`PF_FontStyleSheet`、`PF_FontName`、`PF_AppGetBgColor`/`PF_AppGetColor`/`PF_GetFontStyleSheet`）。suite 名は `"PF AE App Suite"`、version は **v4=6**（`kPFAppSuiteVersion4`、AE 10.0 凍結。Panelator が実使用する唯一の実績ある版で、必要な全関数を含む）。Adobe ヘッダは同梱しない。
+- `crates/aepic-core/src/ae.rs`：`Ae::acquire_suite(name, version)` を追加し `spbasic.AcquireSuite` を呼ぶ。取得した `PF AE App Suite` handle は `Ae` が保持し、既存 `Drop` の `ReleaseSuite` 列に追加して一体解放（所有者を `Ae` に一本化、host-settings.md §2.5）。
 - `crates/aepic-core/src/host_settings.rs`（新設）：`ThemeSnapshot`（解決済みトークン一式、純粋データ型）・`HostSettingsState`・取得プリミティブ（`RawHostColors`/`RawHostFont`/`HostThemeName`/`UseReducedContrast`）・script feature detection・**解決ロジック**（優先順位・fallback・table 選択、host-settings.md §2.1/§2.6）。
 - script 経路：`execute_script` で `app.getAppTheme()`/`getAllowedAppThemes()`/`getUseReducedContrast()` を feature detection 付きで呼ぶ。`scripting_available()` false やメソッド欠落時は table/approx に降格。
 
@@ -24,18 +24,20 @@
 **目的**：`ThemeSnapshot`（aepic-core）から `Theme` を構築する単一 SoT を作り、ホスト設定に追従する。design-spec §8.2 の公開 API を実装する。
 
 **変更範囲**
-- `crates/aepic-panel/src/host_settings.rs`（新設）：`HostSettings` の公開ラッパー（aepic-core の解決ロジックを保持し、suite/script の生存期間を管理）。`resolve()`/`refresh()`/`snapshot()`/`state()`。
-- `cpui_host.rs`：`CpuiHost::new_with_host_settings(app, host_settings, w, h, scale)` を追加。`theme_snapshot()`/`refresh_theme()` を公開。既存 `new` は `Theme::dark()` のまま残すか deprecated 化を判断。
-- `panel_view.rs`：NSView background を `theme_snapshot().colors.background` に連動（`Theme::dark()`/`#18181b` 直書きを廃止）。
-- 更新契機：生成時・`AEGP_IsShown` ポーリングでの表示再開・低頻度ポーリング・手動 refresh（host-settings.md §2.2）。再描画・再レイアウト規則は §2.5。
-- lib.rs：`pub mod host_settings` 追加、`ThemeSnapshot`/`HostSettings`/`HostSettingsState` を re-export。
+- `crates/aepic-panel/src/host_settings.rs`（新設）：`HostSettings` の公開ラッパー（aepic-core の解決ロジックを呼び、`ThemeSnapshot`/`HostSettingsState` を保持）。`resolve(&mut self, ae: &Ae)`/`refresh(&mut self, ae: &Ae)`/`snapshot()`/`state()`/`cpui_theme()`。**所有者は生成アプリ（`PanelApp`）**で、`CpuiHost` は `&Ae` に到達できないため `HostSettings` を受け取らない（design-spec §8.0–8.1）。
+- `cpui_host.rs`：`CpuiHost::new_themed(app, w, h, scale, source: F)` を追加（`F: Fn(&A)->Theme`）。`frame()` 先頭で `source(&self.app)` を評価し `ctx.theme()` と差分があれば `ctx.set_theme`（`Context::set_theme` は公開 API、`context/settings.rs:36-41`）。既存 `new` は `Theme::dark()` のまま残す。
+- `panel_view.rs`：`PanelBackend` に `fn theme_background(&self) -> Option<(f64,f64,f64)>` を追加（`CpuiHost` が `ctx.theme().background` を返す）。NSView layer background を install 時と frame 後の差分で `theme_background` に連動（`Theme::dark()`/`#18181b` 直書きを廃止）。
+- `plugin_macro.rs`：`CpuiHost::new` → `CpuiHost::new_themed(app, w, h, 1.0, |a| a.host_theme())` に変更。`host_theme()` は生成アプリが実装するメソッド。
+- 更新契機：生成時（`PanelApp::new` で `resolve`）・`App::ui` の `maybe_refresh` に相乗りした間引きポーリング・`AEGP_IsShown` 表示再開・手動 `refresh_theme`（host-settings.md §2.2）。再描画・再レイアウト規則は §2.5。
+- lib.rs：`pub mod host_settings` 追加、`HostSettings`/`HostSettingsState`/`ThemeSnapshot` を re-export。
 
 **依存**：A0
 
 **受入条件**
 - `cargo test -p aepic-panel` 合格。
 - 画面外描画で `background` が `ThemeSnapshot` と全フレーム・全サイズで一貫。
-- テーマ変更のモック（native/script を差し替え）で再描画・再レイアウト規則（host-settings.md §2.5）が確認できる。
+- theme source のモック（`Fn(&A)->Theme` を差し替え）で `ctx.set_theme` が呼ばれ、再描画・再レイアウト規則（host-settings.md §2.5）が確認できる。
+- `PanelBackend::theme_background` が NSView layer 色を `ThemeSnapshot.background` に連動することを install/変更後の両方で確認。
 - `#69` のラベルコントラスト試験が引き続き合格。
 - 公開 API が design-spec §8.5 の保証範囲を満たす（全トークンが必ず値を持つ・状態機械に従う・fallback まで降りる）。
 
@@ -105,7 +107,7 @@
 
 ## Issue F：アイコン・タブ・区切り・コンポーネント公開 API（template）
 
-**目的**：`tabs_underline` 新設、アイコン対応表の適用、区切り整理、design-spec §8.3 のコンポーネントヘルパーを生成テンプレートに実装。
+**目的**：`tabs_underline` 新設、アイコン対応表の適用、区切り整理、design-spec §8.3 のコンポーネントヘルパーを生成テンプレートに実装。シグネチャは cpui 0.1.4 の実 API（`App::ui(&mut self, ui: &mut Ui)`、`Response::clicked()` パターン）に合わせる。
 
 **変更範囲**
 - `template/src/ui.rs`（または `components.rs`）：`ui::tabs_underline`/`ghost_button`/`cta_button`/`danger_button`/`label_chip`/`section_heading`/`screen_heading` を実装。nav を `tabs_underline` に。
@@ -117,8 +119,9 @@
 **受入条件**
 - nav が AE パネルタブに近い下線型（画面外描画で確認）。
 - アイコンが design-spec §3.2 の対応表に従う。
-- design-spec §8.3 の全コンポーネントが公開シグネチャで提供され、design-spec §8.4 の使用例がそのままコンパイルできる。
+- design-spec §8.3 の全コンポーネントが公開シグネチャ（`Response` 返却・`Option<usize>` 返却の `tabs_underline` を含む）で提供され、design-spec §8.4 の使用例がそのままコンパイルできる。
 - 開発者が色・フォント・状態色・寸法を個別に指定しなくても AE 外観に適合することを、生成物のコードレビューで確認。
+- `PanelApp` に `host_settings: HostSettings` フィールドと `host_theme()`/`refresh_theme()`/`maybe_refresh_theme()` が実装され、`plugin_macro.rs` の `new_themed` 呼出と整合する。
 
 ## Issue G：スクロールバー・行高・密度の実機計測と確定（調査）
 
@@ -133,12 +136,13 @@
 
 ## Issue H：CPUI upstream 貢献判断（調査）
 
-**目的**：scrollbar 色・selected+hover・letter-spacing 等、CPUI に不足する機能の upstream issue 化。
+**目的**：scrollbar 色・selected+hover・letter-spacing・**透過 Offscreen + カスタムフォント**等、CPUI に不足する機能の upstream issue 化。静的調査は完了済み（design-spec §5）：scrollbar 色は `ui/scroll.rs` がテーマ非公開の内部導出、selected+hover は `ui/table.rs` が排他合成、letter-spacing は `TextSpec` にフィールド無し、フォントは `Offscreen::with_fonts` が doc(hidden) かつ不透明固定で `set_transparent` が pub(crate)。
 
 **依存**：C, F
 
 **受入条件**
-- 不足機能の一覧と「aepic 側で回避可能か / upstream 必要か」の判定表。
+- 不足機能の一覧と「aepic 側で回避可能か / upstream 必要か」の判定表（design-spec §5 の境界結論を Issue 化）。
+- 優先度: **透過+フォント**（AE フォント適用の前提、`new_transparent_with_fonts` 相当）> scrollbar 色 > selected+hover > letter-spacing。
 - upstream issue を切る場合は cpui repo への issue 作成（権限確認後）。
 
 ## 依存グラフ

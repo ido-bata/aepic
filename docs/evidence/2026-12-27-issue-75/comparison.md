@@ -133,5 +133,5 @@
 | P2 | gap/padding/角丸の値が場当たり（4,6,8,10,14, radius 4/6/10 混在） | デザイントークンの spacing/radius 階層が実質未整備 | 中：全体のリズム |
 | P2 | warning/success トークン欠落、danger が不一致 | Theme に semantic 3 色のうち danger のみ | 中 |
 | P2 | hover==active のラベルチップ | 状態設計の未分化 | 中 |
-| P3 | スクロールバー・スライダー細部・行高は CPUI 依存で未確認 | フレームワーク境界の未棚卸し | 低（境界分析で処理） |
-| P3 | 書体が SF で AdobeClean でない | フォント同梱の権利・容量未決 | 低（近似として記録） |
+| P3 | スクロールバー・スライダー細部・行高は CPUI 依存 | フレームワーク境界は design-spec §5 で確定済み：scrollbar 色はテーマ非公開の内部導出（`ui/scroll.rs`）、selected+hover は排他合成（`ui/table.rs`）、letter-spacing は機構なし。フォントは透過 Offscreen+FontSet の公開 API が無く blocked | 低（境界確定済み） |
+| P3 | 書体が SF で AdobeClean でない | `PF_GetFontStyleSheet` で名前取得は可能だが、CPUI 0.1.4 では透過 Offscreen に FontSet を渡せず適用 blocked（design-spec §5）。upstream API 追加待ち | 低（blocked として確定） |
