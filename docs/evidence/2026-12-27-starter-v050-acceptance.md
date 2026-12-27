@@ -12,8 +12,10 @@
 | ホスト設定 | [#84](https://github.com/ido-bata/aepic/pull/84) の `23fe4e9` で SDK 非依存の fast / integration 合格。ローカル SDK 型でも取得の模擬試験を実施 | SDK 型と模擬入力を検証。AE 上での返値は未確認 |
 | 初回テーマと提示失敗 | [#85](https://github.com/ido-bata/aepic/pull/85) の macOS 画面外試験6件合格 | CPUI の描画順と画像再取得。AppKit 上の提示順は未確認 |
 | チップ・タブ | [#86](https://github.com/ido-bata/aepic/pull/86)・[#87](https://github.com/ido-bata/aepic/pull/87) の局所試験。全17色の文字コントラスト、チップ状態の画素差、230/360/640pt のタブ位置とクリックを確認 | 画面外コンポーネント試験。全画面の比較画像ではない |
+| Components 操作・画像 | [#87](https://github.com/ido-bata/aepic/pull/87) の macOS 画面外試験。230pt でカウンターの加算・リセットとスクロール後のクリック、色帯で横長・縦長画像の `Contain` / `Stretch` / `Cover` を検証 | `Cover` が端から切り抜いていたため、中央から切り抜くよう修正。画素で余白、切り抜き、枠外へのはみ出しがないことを確認。AE 内の表示・操作は未確認 |
 | 無修正生成・ガイド拡張 | `bffe10b` の CLI ソースから生成。配布用 manifest を編集せず、両方の `build.rs` のコード生成と Rust 単体試験各6件を確認 | 既存ローカル依存を使った直接コンパイル。隔離レジストリでの依存解決・標準 CLI による bundle 組立は未実施 |
 | v0.5.0 の配布依存 | `cargo package --workspace --no-verify --locked --offline` で5 crate を梱包。梱包済みソースからコンパイルした CLI の `new` を実行し、無修正の生成物に対する `cargo metadata --offline --filter-platform aarch64-apple-darwin` が隔離レジストリから4つの aepic 依存すべてを `0.5.0` で解決。`Cargo.lock` の checksum は各 `.crate` と一致 | パッケージ化と依存解決。隔離 `cargo install`、隔離環境での Rust コンパイル、bundle 組立は未実施 |
+| SDK の配布境界 | SDK を外した環境で `aepic-sys` のビルドスクリプトに `sdk-required` を指定し、診断を出してバインディング生成前に停止することを確認 | 局所検証。Starter distribution CI は隔離 CLI と生成物を検査し、SDK なしの bundle ビルドを拒否することを確認する。SDK ありの bundle 検証とは別 |
 | 旧 `plugin!` | `examples/layerbatch` のテーマ指定なしの展開を macOS のローカル SDK 型で型検査 | マクロ互換の証拠。旧プラグインを起動していない |
 
 ## 画面外比較
