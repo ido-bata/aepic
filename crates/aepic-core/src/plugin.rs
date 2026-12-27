@@ -9,6 +9,7 @@
 
 use std::ffi::{CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::{Rc, Weak};
 
 use aepic_sys::*;
 
@@ -23,6 +24,7 @@ use crate::ffi::log_line;
 /// Allocated once at entry, freed by the death hook. `!Send` by virtue of
 /// the raw pointers inside `Ae`.
 pub struct PluginState {
+    lifetime: Option<Rc<()>>,
     /// Heap-allocated so `Dispatcher`/`DispatchHandle`'s `*const Ae`
     /// stays valid after `PluginState` itself moves into its `Box`.
     ae: Box<Ae>,
@@ -50,11 +52,20 @@ impl Drop for PluginState {
     /// that window on every teardown path (`death_hook`, `StateGuard`,
     /// panic unwind).
     fn drop(&mut self) {
+        self.lifetime.take();
         self.dispatcher.shutdown();
     }
 }
 
 impl PluginState {
+    /// Main-thread lifetime check for callbacks that may outlive the refcon.
+    /// The guard never retains or grants access to the plugin state.
+    #[doc(hidden)]
+    pub fn lifetime_check(&self) -> impl Fn() -> bool + 'static {
+        let weak: Weak<()> = Rc::downgrade(self.lifetime.as_ref().expect("live plugin state"));
+        move || weak.strong_count() != 0
+    }
+
     /// Borrow the plugin state AE passes back as the global refcon.
     ///
     /// # Safety
@@ -209,6 +220,7 @@ unsafe fn entry_point_inner(
     let extra_command_ids: Vec<AEGP_Command> = commands.iter().map(|c| c.0).collect();
 
     let state = Box::new(PluginState {
+        lifetime: Some(Rc::new(())),
         ae,
         dispatcher,
         context,

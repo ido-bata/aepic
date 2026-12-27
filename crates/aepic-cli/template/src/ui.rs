@@ -17,12 +17,13 @@ use std::time::{Duration, Instant};
 
 use aepic_core::plugin::PluginState;
 use aepic_core::LabelId;
+use aepic_panel::host_settings::HostSettings;
 use aepic_sys::AEGP_GlobalRefcon;
-use cpui::{App, Color, Font, Rect, Ui};
+use cpui::{App, Color, Font, Rect, Theme, Ui};
 
 use crate::actions;
 use crate::catalog::{self, CatalogState};
-use crate::generated::config::PANEL_TITLE;
+use crate::generated::config::{PANEL_TITLE, PLUGIN_MATCH_NAME};
 use crate::generated::scripts;
 use crate::logic;
 
@@ -71,6 +72,7 @@ struct AeSnapshot {
 pub struct PanelApp {
     /// `PluginState` pointer AE handed to the create-panel hook.
     refcon: AEGP_GlobalRefcon,
+    host_settings: HostSettings,
     /// Text input contents, used as the created layer's name.
     layer_name: String,
     /// Last action outcome, shown under the controls.
@@ -93,10 +95,15 @@ pub struct PanelApp {
 
 impl PanelApp {
     pub fn new(refcon: AEGP_GlobalRefcon) -> Self {
+        let mut host_settings = HostSettings::with_label_samples();
+        // The create-panel hook provides the live main-thread refcon.
+        let state = unsafe { PluginState::from_global_refcon(refcon) };
+        host_settings.resolve(state.ae());
         #[cfg(feature = "e2e")]
         harness::init(refcon);
         PanelApp {
             refcon,
+            host_settings,
             layer_name: String::new(),
             status: String::new(),
             ae: AeSnapshot::default(),
@@ -106,6 +113,18 @@ impl PanelApp {
             #[cfg(feature = "e2e")]
             widget_rects: Vec::new(),
         }
+    }
+
+    pub(crate) fn initial_theme(&self) -> Theme {
+        self.host_settings.cpui_theme()
+    }
+
+    pub(crate) fn prepare_theme(&mut self) -> Theme {
+        let refcon = self.refcon;
+        // The macro checks plugin lifetime before invoking this callback.
+        let state = unsafe { PluginState::from_global_refcon(refcon) };
+        self.host_settings.refresh(state.ae(), PLUGIN_MATCH_NAME);
+        self.initial_theme()
     }
 
     fn state(&self) -> &PluginState {
