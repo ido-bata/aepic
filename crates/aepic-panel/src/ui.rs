@@ -87,14 +87,16 @@ pub fn image_preview(ui: &mut Ui<'_>, bitmap: &Bitmap, fit: ImageFit, alt: &str)
     ui.container(
         Style::column()
             .size(SIDE, SIDE)
-            .items_center()
-            .justify_center()
             .border(1, theme.border)
             .rounded(theme.radius)
             .overflow_hidden(),
     )
     .children(|ui| {
-        ui.image(bitmap).size(width, height).alt(alt);
+        // Layout alignment does not center an oversized child in the clip.
+        ui.image(bitmap)
+            .size(width, height)
+            .offset((SIDE - width) / 2.0, (SIDE - height) / 2.0)
+            .alt(alt);
     });
 }
 
@@ -292,6 +294,67 @@ mod tests {
             ctx.frame(&mut target, &mut app);
             assert_eq!(app.page, 1, "tab click at {width} pt");
         }
+    }
+
+    #[test]
+    fn image_fit_letterboxes_stretches_or_crops_without_spilling() {
+        struct Preview {
+            bitmap: Bitmap,
+            fit: ImageFit,
+        }
+
+        impl App for Preview {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                image_preview(ui, &self.bitmap, self.fit, "Color bars");
+            }
+        }
+
+        let row = [
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ];
+        let render = |bitmap: &Bitmap, fit| {
+            let mut app = Preview {
+                bitmap: bitmap.clone(),
+                fit,
+            };
+            let mut ctx = Context::new(HostSettings::default().cpui_theme());
+            let mut target = Offscreen::new_transparent(180.0, 140.0, 1.0).unwrap();
+            for _ in 0..3 {
+                ctx.frame(&mut target, &mut app);
+            }
+            target.snapshot().pixels.clone()
+        };
+        let landscape = Bitmap::from_rgba(4, 2, row.repeat(2)).unwrap();
+        let contain = render(&landscape, ImageFit::Contain);
+        let stretch = render(&landscape, ImageFit::Stretch);
+        let cover = render(&landscape, ImageFit::Cover);
+        let pixel = |image: &[u32], x, y| image[y * 180usize + x];
+        assert_eq!(pixel(&contain, 15, 15) >> 24, 0);
+        assert_eq!(pixel(&stretch, 15, 15) >> 24, 255);
+        assert_eq!(pixel(&cover, 15, 15) >> 24, 255);
+        let red = |p: u32| (p >> 16) & 255;
+        let green = |p: u32| (p >> 8) & 255;
+        let stretched_edge = pixel(&stretch, 15, 60);
+        let cropped_edge = pixel(&cover, 15, 60);
+        assert!(red(stretched_edge) > green(stretched_edge));
+        assert!(green(cropped_edge) > red(cropped_edge));
+        assert_eq!(pixel(&cover, 130, 60) >> 24, 0);
+
+        let portrait = Bitmap::from_rgba(
+            2,
+            4,
+            row.chunks_exact(4)
+                .flat_map(|color| color.repeat(2))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let contain = render(&portrait, ImageFit::Contain);
+        let cover = render(&portrait, ImageFit::Cover);
+        assert_eq!(pixel(&contain, 15, 15) >> 24, 0);
+        assert_eq!(pixel(&cover, 15, 15) >> 24, 255);
+        let cropped_edge = pixel(&cover, 60, 15);
+        assert!(green(cropped_edge) > red(cropped_edge));
+        assert_eq!(pixel(&cover, 60, 130) >> 24, 0);
     }
 
     #[test]
