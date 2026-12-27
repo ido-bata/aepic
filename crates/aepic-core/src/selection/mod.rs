@@ -6,7 +6,8 @@
 use std::sync::Arc;
 
 use crate::context::{project_count, recent_comp};
-use crate::{AeContext, Comp, Layer, Project, Result};
+use crate::{Ae, AeContext, Comp, Layer, Project, Result};
+use aepic_sys::AEGP_CompH;
 
 mod watch;
 pub use watch::SelectionSubscription;
@@ -72,7 +73,7 @@ impl LayerSelection {
     /// Read AE again and require the same active target. For a guarded
     /// operation prefer [`Self::with_current`] to avoid a second dispatch.
     pub fn is_current(&self, ctx: &AeContext) -> Result<bool> {
-        Ok(self.matching(&ctx.editing_target()?).is_some())
+        self.with_current(ctx, |_, _| Ok(())).map(|v| v.is_some())
     }
 
     /// Re-read AE and run `operation` on the main thread in the same
@@ -99,8 +100,16 @@ impl LayerSelection {
     {
         let shown = self.clone();
         let main = ctx.clone();
-        ctx.call(move |_| {
-            shown.run_if_matching(main.editing_target()?, |fresh| operation(&main, fresh))
+        ctx.call(move |ae| {
+            let Some(h) = shown.comp.resolve_active(ae)? else {
+                return Ok(None);
+            };
+            let Some(current) = read_layers(ae, shown.comp.clone(), h)? else {
+                return Ok(None);
+            };
+            shown.run_if_matching(EditingTarget::Active(current), |fresh| {
+                operation(&main, fresh)
+            })
         })
     }
 
@@ -113,19 +122,77 @@ impl LayerSelection {
     }
 }
 
-fn classify(
-    active: Option<&Comp>,
-    recent: Option<Comp>,
-    read: impl FnOnce(Comp) -> Result<Option<LayerSelection>>,
-) -> Result<EditingTarget> {
-    Ok(match (active, recent) {
-        (None, None) => EditingTarget::None,
-        (None, Some(comp)) => EditingTarget::Recent(comp),
-        (Some(item), Some(comp)) if item == &comp => {
-            read(comp)?.map_or(EditingTarget::Unknown, EditingTarget::Active)
+/// Classify current signals once, independently of the collection a caller needs.
+enum Focus {
+    Active(Comp),
+    Recent(Comp),
+    None,
+    Unknown,
+}
+
+impl Focus {
+    fn classify(active: Option<&Comp>, recent: Option<Comp>) -> Self {
+        match (active, recent) {
+            (None, None) => Self::None,
+            (None, Some(comp)) => Self::Recent(comp),
+            (Some(item), Some(comp)) if item == &comp => Self::Active(comp),
+            _ => Self::Unknown,
         }
-        _ => EditingTarget::Unknown,
-    })
+    }
+
+    // The second value is the fresh handle for this callback only.
+    fn observe(ae: &Ae) -> Result<(Self, AEGP_CompH)> {
+        match project_count(ae)? {
+            0 => return Ok((Self::None, std::ptr::null_mut())),
+            1 => {}
+            _ => return Ok((Self::Unknown, std::ptr::null_mut())),
+        }
+        let project = Project::foreground(ae)?;
+        let active = Comp::active_item(ae, &project)?;
+        let h = recent_comp(ae)?;
+        let recent = (!h.is_null())
+            .then(|| Comp::from_raw(ae, &project, h))
+            .transpose()?;
+        Ok((Self::classify(active.as_ref(), recent), h))
+    }
+
+    fn matches(&self, shown: &Comp, same_handle: impl FnOnce() -> Result<bool>) -> Result<bool> {
+        if matches!(self, Self::Active(current) if current == shown) {
+            same_handle()
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn selection(
+        self,
+        read: impl FnOnce(Comp) -> Result<Option<LayerSelection>>,
+    ) -> Result<EditingTarget> {
+        Ok(match self {
+            Self::None => EditingTarget::None,
+            Self::Recent(comp) => EditingTarget::Recent(comp),
+            Self::Active(comp) => read(comp)?.map_or(EditingTarget::Unknown, EditingTarget::Active),
+            Self::Unknown => EditingTarget::Unknown,
+        })
+    }
+}
+
+impl Comp {
+    /// Resolve the displayed project and comp immediately before an edit.
+    /// Only compare live handles within this callback. The caller still has
+    /// to check the specific layer, property or key before it may write.
+    pub(crate) fn resolve_active(&self, ae: &Ae) -> Result<Option<AEGP_CompH>> {
+        let (focus, h) = Focus::observe(ae)?;
+        Ok(focus
+            .matches(self, || Ok(self.resolve(ae)? == h))?
+            .then_some(h))
+    }
+}
+
+fn read_layers(ae: &Ae, comp: Comp, h: AEGP_CompH) -> Result<Option<LayerSelection>> {
+    Ok(comp
+        .read_selection(ae, h)?
+        .map(|(layers, other)| LayerSelection::new(comp, layers, other)))
 }
 
 impl AeContext {
@@ -144,22 +211,8 @@ impl AeContext {
     /// agree. SDK call failures are returned to the caller.
     pub fn editing_target(&self) -> Result<EditingTarget> {
         self.call(|ae| {
-            match project_count(ae)? {
-                0 => return Ok(EditingTarget::None),
-                1 => {}
-                _ => return Ok(EditingTarget::Unknown),
-            }
-            let project = Project::foreground(ae)?;
-            let active = Comp::active_item(ae, &project)?;
-            let h = recent_comp(ae)?;
-            let recent = (!h.is_null())
-                .then(|| Comp::from_raw(ae, &project, h))
-                .transpose()?;
-            classify(active.as_ref(), recent, |comp| {
-                Ok(comp
-                    .read_selection(ae, h)?
-                    .map(|(layers, other)| LayerSelection::new(comp, layers, other)))
-            })
+            let (focus, h) = Focus::observe(ae)?;
+            focus.selection(|comp| read_layers(ae, comp, h))
         })
     }
 }

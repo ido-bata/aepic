@@ -58,11 +58,9 @@ enum ItemKey {
     /// The project's root folder — resolved directly via
     /// `AEGP_GetProjectRootFolder`.
     RootFolder,
-    /// `AEGP_GetItemID` value plus the `AEGP_ItemH` pointer observed at
-    /// acquisition. The pointer is a compare-only hint: for untitled
-    /// projects it distinguishes a recycled item-ID slot after a
-    /// project switch; it is never dereferenced.
-    Id { id: A_long, ptr: Option<usize> },
+    /// Compare the numeric address too, even if a saved project reuses
+    /// the path and the item ID. It is never converted back to a handle.
+    Id { id: A_long, ptr: usize },
 }
 
 /// A project item (comp, footage, folder, ...). Identity is the item's
@@ -83,6 +81,11 @@ pub struct Comp {
 
 #[cfg(test)]
 pub(crate) fn test_comp(path: &str, root_ptr: usize, id: i32) -> Comp {
+    test_comp_with_item(path, root_ptr, id, 100)
+}
+
+#[cfg(test)]
+pub(crate) fn test_comp_with_item(path: &str, root_ptr: usize, id: i32, item: usize) -> Comp {
     let project = Project {
         index: 0,
         path: path.into(),
@@ -94,10 +97,7 @@ pub(crate) fn test_comp(path: &str, root_ptr: usize, id: i32) -> Comp {
     Comp {
         item: Item {
             project,
-            key: ItemKey::Id {
-                id,
-                ptr: path.is_empty().then_some(100),
-            },
+            key: ItemKey::Id { id, ptr: item },
         },
     }
 }
@@ -262,7 +262,7 @@ impl Item {
             project: project.clone(),
             key: ItemKey::Id {
                 id,
-                ptr: project.path.is_empty().then_some(item_h as usize),
+                ptr: item_h as usize,
             },
         })
     }
@@ -290,10 +290,7 @@ impl Item {
         else {
             unreachable!()
         };
-        // Untitled projects have no path identity; item IDs restart per
-        // project, so a matching ID alone can belong to a different
-        // project. The acquisition-time pointer hint (compare-only)
-        // rejects that rebind.
+        // An ID can be recycled even when the project path is unchanged.
         let mut cur: AEGP_ItemH = std::ptr::null_mut();
         let first = ae
             .item()
@@ -308,7 +305,7 @@ impl Item {
                 .ok_or_else(|| missing("AEGP_GetItemID"))?;
             unsafe { check(ae, "AEGP_GetItemID", get_id(cur, &mut id))? };
             if id == want {
-                if want_ptr.is_some_and(|hint| cur as usize != hint) {
+                if cur as usize != want_ptr {
                     return Err(AeError::local("project item no longer exists"));
                 }
                 return Ok(cur);
@@ -674,7 +671,7 @@ impl Comp {
             if h.is_null() {
                 return Ok(None);
             }
-            let ItemKey::Id { id: want_item, .. } = this.item.key else {
+            let ItemKey::Id { id: want_item, ptr } = this.item.key else {
                 return Ok(None);
             };
             let mut parent_comp = std::ptr::null_mut();
@@ -707,7 +704,7 @@ impl Comp {
                 .AEGP_GetItemID
                 .ok_or_else(|| missing("AEGP_GetItemID"))?;
             unsafe { check(ae, "AEGP_GetItemID", get_id(item_h, &mut item_id))? };
-            if item_id != want_item {
+            if item_id != want_item || item_h as usize != ptr {
                 return Ok(None);
             }
             Layer::from_raw(ae, &this, h).map(Some)
@@ -842,7 +839,9 @@ impl Comp {
         ctx.call(move |ae| {
             let comp_h = this.resolve(ae)?;
             for l in &layers {
-                if l.comp != this {
+                // A first save may add a path to the same live project.
+                // Compare both freshly resolved comps in that case.
+                if l.comp != this && l.comp.resolve(ae)? != comp_h {
                     return Err(AeError::local("layer belongs to a different comp"));
                 }
             }

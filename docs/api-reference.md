@@ -83,13 +83,17 @@ fn current_names(ctx: &AeContext, shown: &LayerSelection) -> Result<Option<Vec<S
 
 **削除と Undo** では、操作のたびに ID を再解決する。safe API、AE UI、Undo、ExtendScript のどこで削除した場合も、解決できなければ `AeError` を返す。Undo で同じ ID と照合に必要な値が戻った場合に限り、以前のハンドルを再び使用できる。
 
-**プロジェクトの同一性**は、同一セッション内の `Project`、`Item`、`Comp`、`Layer` に対して `==` で比較できる。AEGP は固有のプロジェクト ID を提供しない。取得時の順番とパスに加え、同じパスを開き直した場合も検出するため、プロジェクトとルートフォルダーのアドレス値を照合する。未保存時は項目のアドレス値も比較する。値は比較専用で、生ハンドルとして保持したり外部に渡したりしない。保存でパスが変わった場合や、Undo で同じ ID が戻っても照合用の値が変わった場合、以前の選択との比較は不一致になる。すべての値が再利用されると、別のプロジェクトを識別できない。セッションをまたいだ保存先の識別には使えない。
+**プロジェクトの同一性**は、同一セッション内の `Project`、`Item`、`Comp`、`Layer` に対して `==` で比較できる。AEGP は固有のプロジェクト ID を提供しない。取得時の順番とパスに加え、同じパスを開き直した場合も検出するため、プロジェクトとルートフォルダーのアドレス値を照合する。保存の有無を問わず項目のアドレス値も比較する。値は比較専用で、生ハンドルとして保持したり外部に渡したりしない。保存でパスが変わった場合や、Undo で同じ ID が戻っても照合用の値が変わった場合、以前の選択との比較は不一致になる。すべての値が再利用されると、別のプロジェクトを識別できない。セッションをまたいだ保存先の識別には使えない。
+
+**編集直前の再照合**では、内部の `Comp::resolve_active` がプロジェクトを 1 件だけ開いていること、取得時のコンポと現在のアクティブ項目、最終使用コンポの一致を調べる。さらに同じコールバックで項目を再解決し、取得したコンポを最終使用コンポと照合する。ここまでは選択コレクションを読まない。対象が変わった場合は処理を見送り、SDK が失敗した場合はエラーを返す。レイヤー操作では続けて選択を読み直す。プロパティやキーの操作には、操作ごとにストリームやキーの追加照合が必要になる。
+
+初回保存を挟むと選択表示の再確認が必要になる。既存の `Comp::set_selected_layers` に保存前のレイヤーを明示的に渡した場合は、その所属コンポと指定先がともに同じコンポへ再解決できれば選択できる。
 
 **Dispatcher の停止**: plugin の death hook で `Dispatcher::shutdown` が走り、(1) 以後の `AeContext::call` は `AEGP dispatcher shut down` で即失敗、(2) queue に残った job は実行せず全 worker を error で解放、(3) enqueue+wake は shutdown と同一 mutex で順序付けられ、解放済み `Ae` への `AEGP_CauseIdleRoutinesToBeCalled` は起きない。plugin パネルや worker が death 後に `AeContext` clone を保持していても安全に失敗する。shutdown は `PluginState::drop` が field 解放より先に明示実行するため、`death_hook`/`StateGuard`/panic unwind の全経路で `Ae` suite 解放前に dispatcher が止まる。
 
 **設計比較（SDK 正本で再検証済み）**:
 
-- *ID 再解決（採用）* — `AEGP_GetLayerID`/`AEGP_GetLayerFromLayerID`（LayerSuite9）と `AEGP_GetItemID` + project 全域 flat 列挙（ItemSuite9、folder 内容を含む）で、item/layer/comp の逆引き再解決を実現。project は index + path 照合。pointer を一切 cache しないため SDK 推奨形に一致し、UI/Undo/ES 経由の削除にも安全。
+- *ID 再解決（採用）* — `AEGP_GetLayerID`/`AEGP_GetLayerFromLayerID`（LayerSuite9）と `AEGP_GetItemID` + project 全域 flat 列挙（ItemSuite9、folder 内容を含む）で、item/layer/comp の逆引き再解決を実現。project は index、パスと比較専用の値を照合する。UI、Undo、スクリプト経由の削除後も生ハンドルを持ち越さない。
 - *短寿命借用*（dispatch 境界で handle 失効）— idle callback を跨いで `Project`/`Comp` を保持する通常 plugin パターンを拒否するため不採用。ID 保持は「pointer を保持しない」点で同等の安全性を持ちながら DX を維持する。
 - *pointer キャッシュ + invalidation 木（旧案・棄却）* — AEGP に無効化通知がなく、UI/Undo/ES/project close の mutation を観測できないため、通常利用で stale pointer を渡しうる。元設計 §4.2 の危険領域隔離を満たさない。
 

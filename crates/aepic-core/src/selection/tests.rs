@@ -14,14 +14,27 @@ fn snapshot(comp: &Comp, ids: &[i32], mixed: bool) -> LayerSelection {
 }
 
 #[test]
+fn a_replaced_item_with_the_same_project_path_and_ids_cannot_receive_an_edit() {
+    use crate::model::project::test_comp_with_item;
+
+    for path in ["scene.aep", ""] {
+        let shown = snapshot(&test_comp_with_item(path, 1, 7, 100), &[42], false);
+        let other = snapshot(&test_comp_with_item(path, 1, 7, 101), &[42], false);
+        let called = shown
+            .run_if_matching(EditingTarget::Active(other), |_| Ok(()))
+            .unwrap();
+        assert_eq!(called, None);
+    }
+}
+
+#[test]
 fn only_agreeing_active_item_and_recent_comp_read_the_selection() {
     let comp = test_comp("scene.aep", 1, 7);
     let other = test_comp("scene.aep", 1, 8);
     let read = |active: Option<Comp>, recent: Option<Comp>| {
-        classify(active.as_ref(), recent, |_| {
-            panic!("unexpected selection read")
-        })
-        .unwrap()
+        Focus::classify(active.as_ref(), recent)
+            .selection(|_| panic!("unexpected selection read"))
+            .unwrap()
     };
     assert!(matches!(read(None, None), EditingTarget::None));
     assert!(matches!(read(None, Some(comp.clone())), EditingTarget::Recent(c) if c == comp));
@@ -33,15 +46,39 @@ fn only_agreeing_active_item_and_recent_comp_read_the_selection() {
         read(Some(other), Some(comp.clone())),
         EditingTarget::Unknown
     ));
-    let active = classify(Some(&comp), Some(comp.clone()), |c| {
-        Ok(Some(snapshot(&c, &[], false)))
-    })
-    .unwrap();
+    let active = Focus::classify(Some(&comp), Some(comp.clone()))
+        .selection(|c| Ok(Some(snapshot(&c, &[], false))))
+        .unwrap();
     assert!(
         matches!(active, EditingTarget::Active(s) if s.comp() == &comp && s.layers().is_empty())
     );
-    let unavailable = classify(Some(&comp), Some(comp.clone()), |_| Ok(None)).unwrap();
+    let unavailable = Focus::classify(Some(&comp), Some(comp.clone()))
+        .selection(|_| Ok(None))
+        .unwrap();
     assert!(matches!(unavailable, EditingTarget::Unknown));
+}
+
+#[test]
+fn the_comp_guard_requires_both_signals_and_a_newly_resolved_handle() {
+    let comp = test_comp("scene.aep", 1, 7);
+    let reopened = test_comp("scene.aep", 2, 7);
+    for focus in [
+        Focus::None,
+        Focus::Unknown,
+        Focus::Recent(comp.clone()),
+        Focus::Active(reopened),
+        Focus::Active(test_comp("scene.aep", 1, 8)),
+    ] {
+        assert!(!focus
+            .matches(&comp, || panic!("resolved a stale item"))
+            .unwrap());
+    }
+    let active = Focus::Active(comp.clone());
+    assert!(active.matches(&comp, || Ok(true)).unwrap());
+    assert!(!active.matches(&comp, || Ok(false)).unwrap());
+    assert!(active
+        .matches(&comp, || Err(AeError::local("lookup failed")))
+        .is_err());
 }
 
 #[test]
