@@ -16,8 +16,8 @@ script bridge で代替）
 | AEGP_RegisterSuite5 | 5 | plugin 登録・idle hook |
 | AEGP_CommandSuite1 | 1 | Window メニューコマンド |
 | AEGP_PanelSuite1 | 1 | ドッキングパネル |
-| AEGP_ItemSuite9 | 9 | project item 列挙・選択・名前・`AEGP_GetItemID`（handle 再解決の identity） |
-| AEGP_CompSuite13 | 13 | comp 作成・次元・レイヤー列挙・`AEGP_SetSelection`（`Comp::set_selected_layers`） |
+| AEGP_ItemSuite9 | 9 | project item 列挙・選択・名前・`AEGP_GetItemID`・`AEGP_GetActiveItem` |
+| AEGP_CompSuite13 | 13 | comp 作成・次元・レイヤー列挙・`AEGP_SetSelection`・`AEGP_GetMostRecentlyUsedComp` |
 | AEGP_UtilitySuite6 | 6 | undo group・idle 起こし・script 実行 |
 | AEGP_MemorySuite1 | 1 | AE メモリハンドル確保/解放（内部用） |
 | AEGP_ProjSuite6 | 6 | project 列挙・root folder・path・`AEGP_NewProject`（aepic 未使用: 名称指定不可） |
@@ -35,6 +35,8 @@ Collection suite は comp 選択（`Comp::selected_layers` /
 | 領域 | 状況 | 安全 API |
 | --- | --- | --- |
 | project 列挙・選択 | ✅ | `AeContext::projects` / `project`、`Item::select` / `is_selected` |
+| 編集対象 | ◐ | `AeContext::editing_target` はアクティブ項目と最終使用コンポの一致、最終使用のみ、該当なし、判別不能を区別する。実行直前は同じコールバックでプロジェクトとコンポを再照合する。前面ビューアとフォーカスは保証しない。`active_comp` は最終使用のみ |
+| 選択の変化 | ◐ | `subscribe_selection` は購読中のみ idle ごとに 1 回、選択項目を読み、選択レイヤーだけを ID 順に並べる。最新の変化だけを配送する。レイヤー以外は有無のみ。`LayerSelection::is_current` は再照合のみ、`with_current` は一致した場合だけ同じ呼び出し内で操作する |
 | project item | ✅ | `Item::kind` / `name` / `set_name` / `as_comp` / `duration_secs` / `dimensions` / `delete` |
 | comp | ✅ | `AeContext::active_comp` / `new_comp`、`Comp::name` / `dimensions` / `fps` / `duration_secs` / `num_layers` / `layer` / `active_layer` / `set_selected_layers` / `set_dimensions` / `set_duration_secs` |
 | comp 作成 | ✅ | `AeContext::new_comp`（root folder へ `AEGP_CreateComp`） |
@@ -47,7 +49,7 @@ Collection suite は comp 選択（`Comp::selected_layers` /
 | スレッド越境 | ✅ | `AeContext`（`Send + Sync`）。worker thread からの呼び出しは idle hook 経由で main thread に直列化。panic は `AeError` に変換 |
 | project 新規作成 | ◐ | `AeContext::new_project`（`AEGP_NewProject` は存在するが名称指定不可・現行 project を保存せず閉じるため、名称を取る `app.newProject` script bridge を使用） |
 | project close | ❌ | AEGP suite に close API なし（SDK 制約）。script bridge（`app.project.close()`）で代替 |
-| handle 寿命 | ✅ | handle は identity token（project index+path / item_id / comp+layer_id）。`AEGP_*H` pointer は dispatch 内のみで cache せず毎回再解決。UI/Undo/ES 経由の削除も解決失敗として clean error。残余: 未保存 project 間の遷移のみ project identity を照合不能（api-reference §寿命・停止契約） |
+| handle 寿命 | ◐ | `Project`、`Comp`、`Layer` を同じセッション内で比較できる。`Layer::id` は改名や並べ替えで変わらない。削除は再解決時に検出する。パス、ルートフォルダー、保存済みの項目の比較値を含むすべての識別情報が再利用されると、プロジェクトの切り替えを識別できない（api-reference の寿命・停止契約を参照） |
 | marker / text / effect / mask | ❌ | 型付きラッパ未整備。`AeContext::call` の低レベル境界から suite を直接呼ぶか script bridge を使う |
 | footage import / render / queue | ❌ | 対象外（v0.1.0 スコープ） |
 
