@@ -2,6 +2,7 @@ use super::*;
 
 fn state() -> KeyState {
     KeyState {
+        stream_id: 10,
         index: 2,
         time_secs: 0.25,
         stamp: Stamp { value: 1, scale: 4 },
@@ -39,6 +40,10 @@ fn exact_key_only_and_preserve_opposite_side() {
     assert_eq!(after.time_secs, before.time_secs);
     assert_eq!(after.stored_value, before.stored_value);
     for changed in [
+        KeyState {
+            stream_id: 11,
+            ..before
+        },
         KeyState { index: 1, ..before },
         KeyState {
             time_secs: 0.250001,
@@ -52,6 +57,16 @@ fn exact_key_only_and_preserve_opposite_side() {
     ] {
         assert!(before.replacing(&changed, Side::Incoming, wanted).is_err());
     }
+}
+
+#[test]
+fn deleting_the_last_key_makes_its_previous_index_invalid() {
+    let index = state().index;
+    assert!(check_index(index, 3).is_ok());
+    for count in [2, 0, -1] {
+        assert!(check_index(index, count).is_err());
+    }
+    assert!(check_index(-1, 3).is_err());
 }
 
 #[test]
@@ -120,6 +135,47 @@ fn empty_selection_is_distinct_from_unknown_and_unsupported() {
         decode(raw(layer, Property::Position, Some(3))).unwrap(),
         Entry::Unsupported(UnsupportedItem::Keyframe { index: 3 })
     );
+}
+
+fn stream_entry(item: &mut AEGP_CollectionItemV2) -> &mut AEGP_StreamCollectionItem {
+    // SAFETY: raw initialized the field matching the discriminant.
+    unsafe {
+        if item.type_ == AEGP_CollectionItemType_KEYFRAME as i8 {
+            &mut item.u.keyframe.stream_coll
+        } else {
+            assert_eq!(item.type_, AEGP_CollectionItemType_STREAM as i8);
+            &mut item.u.stream
+        }
+    }
+}
+
+#[test]
+fn sentinel_values_do_not_describe_a_known_unsupported_selection() {
+    let layer = std::ptr::dangling_mut();
+    let mut item = raw(layer, Property::Opacity, None);
+    for tag in [AEGP_CollectionItemType_NONE, AEGP_CollectionItemType_END] {
+        item.type_ = tag as _;
+        assert!(decode(item).is_err());
+    }
+    for index in [None, Some(0)] {
+        let mut value = raw(layer, Property::Opacity, index);
+        stream_entry(&mut value).u.layer_stream.layer_stream = AEGP_LayerStream_NONE as _;
+        assert!(decode(value).is_err());
+        let mut value = raw(layer, Property::Opacity, index);
+        for tag in [
+            AEGP_StreamCollectionItemType_NONE,
+            AEGP_StreamCollectionItemType_END,
+            AEGP_StreamCollectionItemType_MASK,
+        ] {
+            stream_entry(&mut value).type_ = tag as _;
+            let decoded = decode(value);
+            if tag == AEGP_StreamCollectionItemType_MASK {
+                assert!(matches!(decoded, Ok(Entry::Unsupported(_))));
+            } else {
+                assert!(decoded.is_err());
+            }
+        }
+    }
 }
 
 #[test]

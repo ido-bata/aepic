@@ -510,7 +510,13 @@ typedef A_long AEGP_EffectIndex;
 typedef A_long AEGP_MaskIndex;
 typedef A_long AEGP_VertexIndex;
 typedef A_LegacyEnumType AEGP_StreamCollectionItemType;
-enum { AEGP_StreamCollectionItemType_LAYER = 1 };
+enum {
+    AEGP_StreamCollectionItemType_NONE = 0,
+    AEGP_StreamCollectionItemType_LAYER,
+    AEGP_StreamCollectionItemType_MASK,
+    AEGP_StreamCollectionItemType_EFFECT,
+    AEGP_StreamCollectionItemType_END
+};
 
 typedef struct
 {
@@ -896,7 +902,7 @@ typedef struct AEGP_StreamSuite7
     A_Err (*AEGP_GetExpression)(AEGP_PluginID plugin, AEGP_StreamRefH stream, AEGP_MemHandle *text);
     A_Err (*f25)(void);
     A_Err (*f26)(void);
-    A_Err (*f27)(void);
+    A_Err (*AEGP_GetUniqueStreamID)(AEGP_StreamRefH stream, A_long *id);
 } AEGP_StreamSuite7;
 
 /* kAEGPKeyframeSuite / kAEGPKeyframeSuiteVersion5 == 5 (frozen AE 22.5). */

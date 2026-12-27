@@ -29,11 +29,11 @@ mod target;
 
 use super::property::{with_stream, OnDrop};
 use super::{time, Comp, Interpolation, Layer, Property};
-use crate::context::check;
+use crate::context::{check, project_count};
 use crate::mem::MemHandle;
 use crate::{Ae, AeContext, AeError, Result};
 use aepic_sys::*;
-use target::{ProjectHint, SelectedLayers};
+use target::{edit_comp, SelectedLayers};
 
 /// A single entry in the comp selection, including entries we cannot edit.
 #[derive(Clone)]
@@ -93,6 +93,8 @@ pub struct KeyState {
     /// Comp time, in seconds.
     pub time_secs: f64,
     stamp: Stamp,
+    // A newly resolved stream must match even if all the key values coincide.
+    stream_id: i32,
     /// Stored key value. Does not evaluate the expression or sample the stream.
     pub stored_value: f64,
     pub incoming: Timing,
@@ -110,7 +112,7 @@ pub struct TemporalKey {
     layer: Layer,
     property: Property,
     state: KeyState,
-    hint: Option<ProjectHint>,
+    single_project: bool,
     selected: Option<SelectedLayers>,
 }
 
@@ -236,7 +238,16 @@ fn stored_value(ae: &Ae, stream: AEGP_StreamRefH, index: i32) -> Result<f64> {
     Ok(value)
 }
 
+fn check_index(index: i32, count: i32) -> Result<()> {
+    if !(0..count).contains(&index) {
+        return Err(AeError::local("keyframe no longer exists"));
+    }
+    Ok(())
+}
+
 fn read(ae: &Ae, stream: AEGP_StreamRefH, index: i32) -> Result<KeyState> {
+    let unique_id = require(ae.stream().AEGP_GetUniqueStreamID, "AEGP_GetUniqueStreamID")?;
+    let mut stream_id = 0;
     let keys = ae.keyframe();
     let ty = require(ae.stream().AEGP_GetStreamType, "AEGP_GetStreamType")?;
     let dimensions = require(
@@ -273,9 +284,12 @@ fn read(ae: &Ae, stream: AEGP_StreamRefH, index: i32) -> Result<KeyState> {
         )?;
         scalar(kind, dims)?;
         check(ae, "AEGP_GetStreamNumKFs", count(stream, &mut length))?;
-        if !(0..length).contains(&index) {
-            return Err(AeError::local("keyframe no longer exists"));
-        }
+        check_index(index, length)?;
+        check(
+            ae,
+            "AEGP_GetUniqueStreamID",
+            unique_id(stream, &mut stream_id),
+        )?;
         check(
             ae,
             "AEGP_GetKeyframeTime",
@@ -301,6 +315,7 @@ fn read(ae: &Ae, stream: AEGP_StreamRefH, index: i32) -> Result<KeyState> {
         ));
     }
     Ok(KeyState {
+        stream_id,
         index,
         time_secs: time::time_to_seconds(&stamp),
         stamp: Stamp {
@@ -347,7 +362,9 @@ fn decode(item: AEGP_CollectionItemV2) -> Result<Entry> {
             (key.stream_coll, Some(key.index))
         } else if item.type_ == AEGP_CollectionItemType_STREAMREF as i8 {
             return Ok(Entry::Unsupported(UnsupportedItem::Property));
-        } else if item.type_ == AEGP_CollectionItemType_NONE as i8 {
+        } else if item.type_ <= AEGP_CollectionItemType_NONE as i8
+            || item.type_ >= AEGP_CollectionItemType_END as i8
+        {
             return Err(AeError::local("unknown selection item"));
         } else {
             return Ok(Entry::Unsupported(UnsupportedItem::Other));
@@ -357,12 +374,20 @@ fn decode(item: AEGP_CollectionItemV2) -> Result<Entry> {
         Some(index) => UnsupportedItem::Keyframe { index },
         None => UnsupportedItem::Property,
     });
+    if stream.type_ <= AEGP_StreamCollectionItemType_NONE as i8
+        || stream.type_ >= AEGP_StreamCollectionItemType_END as i8
+    {
+        return Err(AeError::local("unknown selection stream"));
+    }
     if stream.type_ != AEGP_StreamCollectionItemType_LAYER as i8 {
         return Ok(unsupported);
     }
     // SAFETY: only layer stream entries reach this branch.
     let raw = unsafe { stream.u.layer_stream };
     let layer = layer_handle(raw.layerH)?;
+    if !(0..AEGP_LayerStream_NUMTYPES).contains(&raw.layer_stream) {
+        return Err(AeError::local("unknown layer property"));
+    }
     let property = if raw.layer_stream == Property::Opacity.stream() {
         Property::Opacity
     } else if raw.layer_stream == Property::Rotation.stream() {
@@ -397,7 +422,11 @@ fn with_collection<T>(
     read()
 }
 
-fn selection<T>(ae: &Ae, comp: &Comp, map: impl FnMut(Entry) -> Result<T>) -> Result<Vec<T>> {
+fn selection<T>(
+    ae: &Ae,
+    handle: AEGP_CompH,
+    map: impl FnMut(Entry) -> Result<T>,
+) -> Result<Vec<T>> {
     let suite = ae.collection();
     let open = require(
         ae.comp().AEGP_GetNewCollectionFromCompSelection,
@@ -413,7 +442,6 @@ fn selection<T>(ae: &Ae, comp: &Comp, map: impl FnMut(Entry) -> Result<T>) -> Re
         "AEGP_GetCollectionItemByIndex",
     )?;
     let mut collection = std::ptr::null_mut();
-    let handle = comp.resolve(ae)?;
     // SAFETY: the resolved comp is live throughout this call. The collection
     // owns any stream refs and is released even if an item cannot be decoded.
     unsafe {
@@ -464,15 +492,19 @@ impl Comp {
     pub fn timeline_selection(&self, ctx: &AeContext) -> Result<Vec<TimelineItem>> {
         let comp = self.clone();
         ctx.call(move |ae| {
-            let hint = ProjectHint::capture(ae)?;
-            let mut items = selection(ae, &comp, |entry| {
+            let single_project = project_count(ae)? == 1;
+            let mut items = selection(ae, comp.resolve(ae)?, |entry| {
                 Ok(match entry {
                     Entry::Layer(raw) => TimelineItem::Layer(Layer::from_raw(ae, &comp, raw)?),
                     Entry::Stream(raw, property, index) => {
                         let layer = Layer::from_raw(ae, &comp, raw)?;
                         match index {
                             Some(index) => TimelineItem::Keyframe(TemporalKey::read(
-                                ae, layer, property, index, hint,
+                                ae,
+                                layer,
+                                property,
+                                index,
+                                single_project,
                             )?),
                             None => TimelineItem::Property { layer, property },
                         }
@@ -495,7 +527,7 @@ impl Layer {
         index: i32,
     ) -> Result<TemporalKey> {
         let layer = self.clone();
-        ctx.call(move |ae| TemporalKey::read(ae, layer, property, index, ProjectHint::capture(ae)?))
+        ctx.call(move |ae| TemporalKey::read(ae, layer, property, index, project_count(ae)? == 1))
     }
 }
 
@@ -505,7 +537,7 @@ impl TemporalKey {
         layer: Layer,
         property: Property,
         index: i32,
-        hint: Option<ProjectHint>,
+        single_project: bool,
     ) -> Result<Self> {
         if !matches!(property, Property::Opacity | Property::Rotation) {
             return Err(AeError::local("unsupported temporal property"));
@@ -517,7 +549,7 @@ impl TemporalKey {
             layer,
             property,
             state,
-            hint,
+            single_project,
             selected: None,
         })
     }
@@ -538,14 +570,12 @@ impl TemporalKey {
         let key = self.clone();
         let context = ctx.clone();
         ctx.call(move |ae| {
-            key.hint
-                .ok_or_else(|| AeError::local("cannot identify a single open project"))?
-                .confirm(ae, &key.layer.comp)?;
+            let comp = edit_comp(key.single_project, || key.layer.comp.resolve_active(ae))?;
             if key.layer.locked(&context)? {
                 return Err(AeError::local("layer is locked"));
             }
             if let Some(selected) = &key.selected {
-                selected.confirm(ae, &key.layer, key.property, key.state.index)?;
+                selected.confirm(ae, comp, &key.layer, key.property, key.state.index)?;
             }
             let state = with_stream(ae, &key.layer, key.property.stream(), |ae, stream| {
                 let before = read(ae, stream, key.state.index)?;

@@ -21,6 +21,26 @@ pub struct AeContext {
     pub(crate) handle: DispatchHandle,
 }
 
+pub(crate) fn project_count(ae: &Ae) -> Result<i32> {
+    let mut count = 0;
+    let f = ae
+        .proj()
+        .AEGP_GetNumProjects
+        .ok_or_else(|| AeError::local("AEGP_GetNumProjects missing"))?;
+    unsafe { check(ae, "AEGP_GetNumProjects", f(&mut count))? };
+    Ok(count)
+}
+
+pub(crate) fn recent_comp(ae: &Ae) -> Result<aepic_sys::AEGP_CompH> {
+    let mut h = std::ptr::null_mut();
+    let f = ae
+        .comp()
+        .AEGP_GetMostRecentlyUsedComp
+        .ok_or_else(|| AeError::local("AEGP_GetMostRecentlyUsedComp missing"))?;
+    unsafe { check(ae, "AEGP_GetMostRecentlyUsedComp", f(&mut h))? };
+    Ok(h)
+}
+
 impl AeContext {
     pub(crate) fn new(handle: DispatchHandle) -> Self {
         AeContext { handle }
@@ -40,12 +60,7 @@ impl AeContext {
     /// All open projects, in AE's project order.
     pub fn projects(&self) -> Result<Vec<Project>> {
         self.call(|ae| {
-            let mut count: i32 = 0;
-            let f = ae
-                .proj()
-                .AEGP_GetNumProjects
-                .ok_or_else(|| AeError::local("AEGP_GetNumProjects missing"))?;
-            unsafe { check(ae, "AEGP_GetNumProjects", f(&mut count))? };
+            let count = project_count(ae)?;
             let mut out = Vec::with_capacity(count.max(0) as usize);
             for i in 0..count {
                 let mut h = std::ptr::null_mut();
@@ -72,14 +87,10 @@ impl AeContext {
     }
 
     /// The most recently used composition, or an error when there is none.
+    /// Use [`Self::editing_target`] to also check AE's active item.
     pub fn active_comp(&self) -> Result<Comp> {
         self.call(|ae| {
-            let mut h = std::ptr::null_mut();
-            let f = ae
-                .comp()
-                .AEGP_GetMostRecentlyUsedComp
-                .ok_or_else(|| AeError::local("AEGP_GetMostRecentlyUsedComp missing"))?;
-            unsafe { check(ae, "AEGP_GetMostRecentlyUsedComp", f(&mut h))? };
+            let h = recent_comp(ae)?;
             if h.is_null() {
                 return Err(AeError::local("no active composition"));
             }
