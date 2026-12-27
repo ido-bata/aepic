@@ -38,23 +38,55 @@ only to reach the catalog), the `View::Components` match branch, the
 its `catalog.rects` loop and `catalog` JSON field, the catalog block
 in `tests/smoke.mjs`, and the `assets/` sample image.
 
-Widget map (see `src/catalog.rs` for working examples of each):
+## Extend the panel
 
-| Widget | CPUI call |
+Add a view in `src/ui.rs` or use `src/catalog.rs` as a working example.
+The generated `plugin!` theme hook resolves the panel theme before the
+first frame and refreshes it before building subsequent frames. Render
+with `ui.theme()` or the helpers in `aepic_panel::ui`; don't read AE
+appearance settings inside each control.
+
+```rust
+use aepic_panel::ui::{ghost_button, section_heading};
+use cpui::{IconName, Ui};
+
+fn render_tools(ui: &mut Ui<'_>, count: &mut u32) {
+    section_heading(ui, "Tools");
+    if ghost_button(ui, "Reset", Some(IconName::RotateCcw), *count == 0).clicked() {
+        *count = 0;
+    }
+}
+```
+
+Use a ghost button for ordinary actions; reserve a filled primary button
+for the main action. Keep icons paired with clear labels: `Plus` adds,
+`RotateCcw` resets, and `ChevronRight` moves forward. Use icons for actions
+or status, not decoration. Theme colors and control dimensions come from
+the host projection rather than the caller.
+
+| Widget | Example |
 | --- | --- |
-| headings / text | `ui.heading(..)`, `ui.text(..)` (+ `.text_sm().muted()`) |
-| buttons | `ui.button(..)` (+ `.primary()`, `.disabled(..)`, `.response()`) |
+| headings / text | `screen_heading`, `section_heading`, `ui.text(..).truncate()` |
+| buttons | `ghost_button`, `ui.button(..).primary()` |
 | checkbox / toggle / switch | `ui.checkbox(&mut b, ..)`, `ui.toggle(..)`, `ui.switch(..)` |
-| radio / select / tabs / segmented | `ui.radio(&mut v, val, ..)`, `ui.select(&mut i, &OPTS)`, `ui.tabs(..)`, `ui.segmented(&mut view)` |
+| radio / select / tabs | `ui.radio(&mut v, val, ..)`, `ui.select(&mut i, &OPTS)`, `tabs_underline` |
 | inputs | `ui.text_input(&mut s)`, `ui.number_input(&mut f, range)`, `ui.slider(&mut f, range)` |
+| selection rows / label chips | `list_row`, `label_chip` with `host_settings.snapshot()` |
 | list / table | `ui.list(n).show(..)`, `ui.table(&cols, n).show(..)` |
-| image / custom paint | `ui.image(bitmap)`, `ui.canvas(w, h).paint(..)` |
+| images | `image_preview` with `ImageFit::Contain`, `Stretch`, or `Cover` |
 | layout | `ui.row()`, `ui.column()`, `ui.grid(min_px)`, `ui.card()`, `ui.scroll()`, `ui.container(style)`, `ui.separator()` |
 
-`ui.grid(min_px)` auto-fits as many `<min_px>` columns as the panel
-width allows; `gap()` sets the spacing between cells, and
-`card().col_span(n)` lets one cell cover `n` columns (set `col_span`
-before `children`, which consumes the container).
+Use `w_fill()` for fields that can grow and `flex_wrap()` for groups of
+short controls. `ui.grid(min_px)` fits as many columns as the panel allows;
+set `.col_span(n)` before `.children(..)` to span multiple columns.
+Check narrow and wide widths before assuming content fits.
+
+CPUI 0.1.4 uses its platform font in transparent offscreen views; the
+AE font is recorded but not applied. There is no per-widget letter-spacing
+or public scrollbar color override. Use the shared row for a distinct
+selected-hover background instead of styling CPUI's built-in list
+selection. Label slot numbers identify labels; the reference chip colors
+do not represent per-user AE customizations.
 
 Bundled artwork lives in `assets/` as base64 text (see its `NOTES.md`
 for the swap procedure): `include_str!` makes a missing file a build
@@ -66,18 +98,6 @@ installed under MediaCore — no runtime file lookup.
 For the full CPUI API beyond the catalog, read the `cpui` crate source
 in your cargo registry — the catalog demonstrates the common subset,
 not all of it.
-
-## Extending the panel
-
-Add controls inside the render functions where they belong — they are
-ordinary CPUI calls and the click reads off the response. For example,
-a "Clear name" button next to the name input in `render_routes`:
-
-```rust
-if ui.button("Clear name").response().clicked() {
-    self.layer_name.clear();
-}
-```
 
 ## The three routes
 

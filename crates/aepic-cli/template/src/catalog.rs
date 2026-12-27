@@ -13,7 +13,13 @@
 
 use std::sync::OnceLock;
 
-use cpui::{Bitmap, Ui};
+use aepic_core::LabelId;
+use aepic_panel::host_settings::ThemeSnapshot;
+use aepic_panel::ui::{
+    ghost_button, image_preview, label_chip, list_row, screen_heading, section_heading,
+    tabs_underline, ImageFit,
+};
+use cpui::{Bitmap, IconName, Ui};
 
 /// Demo widget state for the catalog. Every field maps to one control;
 /// keep it small — real apps keep state in their own model types.
@@ -36,8 +42,8 @@ pub struct CatalogState {
     pub clicks: u32,
     /// Image fit mode: 0 = contain, 1 = stretch, 2 = cover.
     pub fit: usize,
-    /// Widget rects for the e2e boundary (feature `e2e` only).
-    #[cfg(feature = "e2e")]
+    /// Widget rects for offscreen tests and the e2e boundary.
+    #[cfg(any(test, feature = "e2e"))]
     pub rects: Vec<(String, cpui::Rect)>,
 }
 
@@ -57,7 +63,7 @@ impl Default for CatalogState {
             tab: 0,
             clicks: 0,
             fit: 0,
-            #[cfg(feature = "e2e")]
+            #[cfg(any(test, feature = "e2e"))]
             rects: Vec::new(),
         }
     }
@@ -131,29 +137,38 @@ fn sample_bitmap() -> Option<&'static Bitmap> {
 
 /// Renders the whole catalog inside a scroll area that fills whatever
 /// space the panel gives it.
-pub fn render(ui: &mut Ui<'_>, s: &mut CatalogState) {
-    #[cfg(feature = "e2e")]
+pub fn render(ui: &mut Ui<'_>, s: &mut CatalogState, snapshot: &ThemeSnapshot) {
+    #[cfg(any(test, feature = "e2e"))]
     s.rects.clear();
     ui.scroll()
         .w_fill()
         .h_fill()
-        .p(10)
-        .gap(14)
+        .p(f32::from(snapshot.metrics.panel_padding))
+        .gap(12)
         .children(|ui| {
+            screen_heading(ui, "Components");
             // Widgets first: the interactive demos stay near the top so
             // they are reachable without scrolling (and so the e2e click
             // targets are never clipped below the fold).
             widgets_section(ui, s);
+            labels_section(ui, snapshot);
             layout_section(ui);
             media_section(ui, s);
         });
 }
 
-/// Section heading + muted explainer, the catalog's only "component"
-/// convention — copy this pattern for app screens.
 fn section(ui: &mut Ui<'_>, title: &str, note: &str) {
-    ui.heading(title);
+    section_heading(ui, title);
     ui.text(note).text_sm().muted();
+}
+
+fn labels_section(ui: &mut Ui<'_>, snapshot: &ThemeSnapshot) {
+    section_heading(ui, "Label states");
+    list_row(ui, snapshot, true, |ui| {
+        ui.text("Selected row").w_fill().truncate();
+        label_chip(ui, snapshot, LabelId::ALL[1], true, false);
+        label_chip(ui, snapshot, LabelId::ALL[2], false, true);
+    });
 }
 
 /// Grid/row/column/spacing examples. `ui.grid(px)` auto-fits as many
@@ -197,8 +212,8 @@ fn media_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         "Change the fit mode below. To replace the image, edit \
          assets/sample.png.b64 and rebuild.",
     );
-    ui.row().gap(8).items_center().children(|ui| {
-        ui.select(&mut s.fit, &FIT_OPTIONS).w(120);
+    ui.row().w_fill().gap(8).items_center().children(|ui| {
+        ui.select(&mut s.fit, &FIT_OPTIONS).w_fill();
         ui.text("fit mode").text_sm().muted();
     });
 
@@ -207,46 +222,13 @@ fn media_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         return;
     };
     let (bw, bh) = bmp.size();
-    // 120x120 demo window; cover/contain math stays in logical pixels.
-    const BOX: f32 = 120.0;
-    let scale_contain = (BOX / bw as f32).min(BOX / bh as f32);
-    let scale_cover = (BOX / bw as f32).max(BOX / bh as f32);
-    let t = ui.theme();
-    let frame = cpui::Style::column()
-        .size(BOX, BOX)
-        .items_center()
-        .justify_center()
-        .border(1.0, t.border)
-        .rounded(6.0)
-        .overflow_hidden();
-    match s.fit {
-        1 => {
-            // Stretch: the bitmap is scaled to the whole box, aspect
-            // ratio is NOT preserved.
-            ui.container(frame).children(|ui| {
-                ui.image(bmp).size(BOX, BOX).alt("sample stretched");
-            });
-            ui.text("stretch — aspect ignored").text_sm().muted();
-        }
-        2 => {
-            // Cover: scale until the box is filled, then let
-            // overflow_hidden crop the centered overflow.
-            ui.container(frame).children(|ui| {
-                ui.image(bmp)
-                    .size(bw as f32 * scale_cover, bh as f32 * scale_cover)
-                    .alt("sample cover-cropped");
-            });
-            ui.text("cover — fills box, crops overflow").text_sm().muted();
-        }
-        _ => {
-            ui.container(frame).children(|ui| {
-                ui.image(bmp)
-                    .size(bw as f32 * scale_contain, bh as f32 * scale_contain)
-                    .alt("sample contained");
-            });
-            ui.text("contain — aspect preserved, letterboxed").text_sm().muted();
-        }
-    }
+    let (fit, note) = match s.fit {
+        1 => (ImageFit::Stretch, "Stretch: fills the box without preserving aspect"),
+        2 => (ImageFit::Cover, "Cover: preserves aspect and crops overflow"),
+        _ => (ImageFit::Contain, "Contain: preserves aspect and fits inside the box"),
+    };
+    image_preview(ui, bmp, fit, "Sample artwork");
+    ui.text(note).text_sm().muted();
     ui.text(format!("intrinsic {bw}x{bh}px — decoded once via OnceLock"))
         .text_sm()
         .muted();
@@ -262,27 +244,24 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         "Try the controls, then find their code in src/catalog.rs.",
     );
 
-    ui.heading("Buttons").text_sm();
+    section_heading(ui, "Buttons");
     ui.row().gap(8).flex_wrap().children(|ui| {
-        let resp = ui
-            .button(format!("Clicked {} times", s.clicks))
-            .primary()
-            .response();
-        #[cfg(feature = "e2e")]
+        let resp = ghost_button(ui, format!("Clicked {} times", s.clicks), None, false);
+        #[cfg(any(test, feature = "e2e"))]
         s.rects.push(("catalog_button".into(), resp.rect()));
         if resp.clicked() {
             s.clicks += 1;
         }
-        let reset = ui.button("Reset").disabled(s.clicks == 0).response();
-        #[cfg(feature = "e2e")]
+        let reset = ghost_button(ui, "Reset", Some(IconName::RotateCcw), s.clicks == 0);
+        #[cfg(any(test, feature = "e2e"))]
         s.rects.push(("catalog_reset".into(), reset.rect()));
         if reset.clicked() {
             s.clicks = 0;
         }
     });
 
-    ui.heading("Selection").text_sm();
-    ui.column().gap(6).children(|ui| {
+    section_heading(ui, "Selection");
+    ui.column().w_fill().gap(6).children(|ui| {
         let resp = ui.checkbox(&mut s.checked, "Checkbox demo").response();
         #[cfg(feature = "e2e")]
         s.rects.push(("catalog_checkbox".into(), resp.rect()));
@@ -290,18 +269,18 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         let _ = resp;
         ui.toggle(&mut s.toggle_on, "Toggle demo");
         ui.switch(&mut s.switch_on, "Switch demo");
-        ui.row().gap(12).children(|ui| {
+        ui.row().gap(12).flex_wrap().children(|ui| {
             ui.radio(&mut s.radio, 0u8, "Draft");
             ui.radio(&mut s.radio, 1u8, "Review");
         });
-        ui.row().gap(8).items_center().children(|ui| {
-            ui.select(&mut s.select, &SELECT_OPTIONS).w(140);
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            ui.select(&mut s.select, &SELECT_OPTIONS).w_fill();
             ui.text("select").text_sm().muted();
         });
     });
 
-    ui.heading("Input").text_sm();
-    ui.column().gap(6).children(|ui| {
+    section_heading(ui, "Input");
+    ui.column().w_fill().gap(6).children(|ui| {
         let resp = ui
             .text_input(&mut s.text)
             .placeholder("Text input")
@@ -314,15 +293,17 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
             ui.number_input(&mut s.count, 1.0..=99.0);
             ui.text("1–99").text_sm().muted();
         });
-        ui.row().gap(8).items_center().children(|ui| {
-            ui.slider(&mut s.level, 0.0..=100.0).w(160);
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            let _slider = ui.slider(&mut s.level, 0.0..=100.0).w_fill().response();
+            #[cfg(any(test, feature = "e2e"))]
+            s.rects.push(("catalog_slider".into(), _slider.rect()));
             ui.text(format!("{:.0}", s.level)).text_sm().muted();
         });
     });
 
-    ui.heading("Navigation & data").text_sm();
+    section_heading(ui, "Navigation & data");
     ui.column().gap(6).children(|ui| {
-        ui.tabs(&mut s.tab, &TAB_OPTIONS);
+        tabs_underline(ui, &mut s.tab, TAB_OPTIONS);
         match s.tab {
             1 => ui.text("Details tab content.").text_sm(),
             _ => ui.text("Overview tab content.").text_sm(),
@@ -341,11 +322,11 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         });
     });
 
-    ui.heading("States").text_sm();
+    section_heading(ui, "States");
     ui.column().gap(6).disabled(true).children(|ui| {
         let mut off = false;
         ui.checkbox(&mut off, "Disabled checkbox");
-        ui.button("Disabled button").primary();
+        ghost_button(ui, "Disabled button", None, true);
         ui.text("A disabled container dims everything inside it.")
             .text_sm()
             .muted();
@@ -360,6 +341,82 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aepic_panel::host_settings::HostSettings;
+    use cpui::{App, Context, Offscreen, Rect};
+
+    #[derive(Default)]
+    struct Gallery(CatalogState, HostSettings);
+
+    impl App for Gallery {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            render(ui, &mut self.0, self.1.snapshot());
+        }
+    }
+
+    impl Gallery {
+        fn rect(&self, id: &str) -> Rect {
+            self.0.rects.iter().find(|(name, _)| name == id).unwrap().1
+        }
+
+        fn click(&mut self, ctx: &mut Context, target: &mut Offscreen, id: &str) {
+            let rect = self.rect(id);
+            assert!(rect.w > 0.0 && rect.h > 0.0, "{id}: {rect:?}");
+            ctx.input.pointer = Some((rect.x + rect.w / 2.0, rect.y + rect.h / 2.0));
+            ctx.input.down = true;
+            ctx.input.pressed = true;
+            ctx.frame(target, self);
+            ctx.input.down = false;
+            ctx.input.released = true;
+            ctx.frame(target, self);
+        }
+    }
+
+    #[test]
+    fn slider_remains_visible_and_interactive_as_panel_resizes() {
+        let mut previous_width = 0.0;
+        for width in [230.0, 360.0, 640.0] {
+            let mut gallery = Gallery::default();
+            let mut ctx = Context::new(gallery.1.cpui_theme());
+            let mut target = Offscreen::new_transparent(width, 720.0, 1.0).unwrap();
+            for _ in 0..4 {
+                ctx.frame(&mut target, &mut gallery);
+            }
+            let slider = gallery.rect("catalog_slider");
+            assert!(
+                slider.w > previous_width && slider.x + slider.w <= width,
+                "{width} pt: {slider:?}"
+            );
+            previous_width = slider.w;
+
+            gallery.click(&mut ctx, &mut target, "catalog_slider");
+            assert!((45.0..=55.0).contains(&gallery.0.level));
+        }
+    }
+
+    #[test]
+    fn counter_resets_and_scroll_moves_its_hit_target() {
+        let mut gallery = Gallery::default();
+        let mut ctx = Context::new(gallery.1.cpui_theme());
+        let mut target = Offscreen::new_transparent(230.0, 320.0, 1.0).unwrap();
+        for _ in 0..4 {
+            ctx.frame(&mut target, &mut gallery);
+        }
+        gallery.click(&mut ctx, &mut target, "catalog_button");
+        assert_eq!(gallery.0.clicks, 1);
+        ctx.frame(&mut target, &mut gallery);
+        gallery.click(&mut ctx, &mut target, "catalog_reset");
+        assert_eq!(gallery.0.clicks, 0);
+
+        let before = gallery.rect("catalog_button").y;
+        ctx.input.pointer = Some((100.0, 40.0));
+        ctx.input.scroll = 96.0;
+        ctx.frame(&mut target, &mut gallery);
+        ctx.frame(&mut target, &mut gallery);
+        let after = gallery.rect("catalog_button").y;
+        assert!(after >= 0.0 && after < before, "{before} -> {after}");
+        gallery.click(&mut ctx, &mut target, "catalog_button");
+        assert_eq!(gallery.0.clicks, 1);
+    }
 
     #[test]
     fn base64_roundtrip() {
