@@ -350,7 +350,7 @@ impl HostSettings {
 
 ### 8.2 テーマ層：`CpuiHost` への統合
 
-`CpuiHost` は `HostSettings` や `&Ae` を直接持たない。opt-in 経路だけ、初期 Theme と `Fn(&mut A) -> Theme` の描画前コールバックを受け取る。
+`CpuiHost` は `HostSettings` や `&Ae` を直接持たない。opt-in 経路だけ、初期 Theme と `Fn(&mut A) -> Option<Theme>` の描画前コールバックを受け取る。
 
 ```rust
 impl<A: App> CpuiHost<A> {
