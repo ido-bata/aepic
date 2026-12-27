@@ -55,9 +55,11 @@ jobs:
         run: |
           export CARGO_HOME="$STARTER_PROOF/cargo-home"
           export CARGO_TARGET_DIR="$STARTER_PROOF/target"
-          cargo install --locked --root "$STARTER_PROOF/tools" aepic-cli
+          AEPIC_VERSION=$(bun -e 'console.log(Bun.TOML.parse(await Bun.file("Cargo.toml").text()).workspace.package.version)')
+          export AEPIC_VERSION
+          cargo install --locked --root "$STARTER_PROOF/tools" --version "=$AEPIC_VERSION" aepic-cli
           cli="$STARTER_PROOF/tools/bin/aepic"
-          export AEPIC_VERSION=$("$cli" --version | cut -d ' ' -f 2)
+          test "$("$cli" --version)" = "aepic $AEPIC_VERSION"
           "$cli" new "$STARTER_PROOF/standard"
           "$cli" new "$STARTER_PROOF/extended"
           extended="$STARTER_PROOF/extended"
@@ -84,9 +86,13 @@ jobs:
                   const rows = lock.package.filter((entry) => entry.name === name);
                   const [entry] = rows;
                   if (rows.length !== 1 || entry.version !== process.env.AEPIC_VERSION ||
-                      entry.source !== "registry+https://github.com/rust-lang/crates.io-index" ||
-                      !/^[0-9a-f]{64}$/.test(entry.checksum ?? "")) {
+                      entry.source !== "registry+https://github.com/rust-lang/crates.io-index") {
                     throw new Error(`Generated dependency ${name} did not resolve to the candidate`);
+                  }
+                  const archive = Bun.file(`${process.env.STARTER_PROOF}/registry/${name}-${entry.version}.crate`);
+                  const checksum = new Bun.CryptoHasher("sha256").update(await archive.arrayBuffer()).digest("hex");
+                  if (entry.checksum !== checksum) {
+                    throw new Error(`Generated dependency ${name} does not match the candidate archive`);
                   }
                 }
               '
@@ -104,5 +110,6 @@ jobs:
               cat "$STARTER_PROOF/$variant-build.log"
               grep -F 'a genuine After Effects SDK is required to build plugin bundles' "$STARTER_PROOF/$variant-build.log"
               test ! -e "$install_dir"
+              test ! -e dist
             )
           done
