@@ -22,7 +22,12 @@ concurrency:
 
 jobs:
   scaffold:
-    runs-on: macos-15
+    name: Starter distribution (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -56,17 +61,23 @@ jobs:
           "$cli" new "$STARTER_PROOF/standard"
           "$cli" new "$STARTER_PROOF/extended"
           extended="$STARTER_PROOF/extended"
+          awk '
+            { print }
+            /fn render_routes\(&mut self, ui:/ {
+              print "        render_tools(ui, &mut self.catalog.clicks);"
+              inserted = 1
+            }
+            END { if (!inserted) exit 1 }
+          ' "$extended/src/ui.rs" > "$extended/src/ui.rs.extended"
+          mv "$extended/src/ui.rs.extended" "$extended/src/ui.rs"
           grep -q '^fn render_tools(' "$extended/AGENTS.md"
-          sed -i '' '/fn render_routes(&mut self, ui:/a\
-            render_tools(ui, \&mut self.catalog.clicks);
-          ' "$extended/src/ui.rs"
           sed -n '/^fn render_tools(/,/^}/p' "$extended/AGENTS.md" >> "$extended/src/ui.rs"
 
           for variant in standard extended; do
             (
               cd "$STARTER_PROOF/$variant"
               bun install
-              "$cli" test
+              cargo generate-lockfile
               bun -e '
                 const lock = Bun.TOML.parse(await Bun.file("Cargo.lock").text());
                 for (const name of ["aepic-build", "aepic-core", "aepic-panel", "aepic-sys"]) {
@@ -80,6 +91,11 @@ jobs:
                 }
               '
               cargo check --release --locked
+              test -s src/generated/config.rs
+              test -s src/generated/scripts.bundle.js
+              if [[ "$RUNNER_OS" == macOS ]]; then
+                "$cli" test
+              fi
               install_dir="$STARTER_PROOF/$variant-install"
               if "$cli" build --release --install --plugins-dir "$install_dir" > "$STARTER_PROOF/$variant-build.log" 2>&1; then
                 echo "Plugin bundle unexpectedly built without the After Effects SDK" >&2

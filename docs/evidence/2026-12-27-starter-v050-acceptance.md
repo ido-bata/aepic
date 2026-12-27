@@ -16,6 +16,7 @@
 | 無修正生成・ガイド拡張 | `bffe10b` の CLI ソースから生成。配布用 manifest を編集せず、両方の `build.rs` のコード生成と Rust 単体試験各6件を確認 | 既存ローカル依存を使った直接コンパイル。隔離レジストリでの依存解決・標準 CLI による bundle 組立は未実施 |
 | v0.5.0 の配布依存 | `cargo package --workspace --no-verify --locked --offline` で5 crate を梱包。梱包済みソースからコンパイルした CLI の `new` を実行し、無修正の生成物に対する `cargo metadata --offline --filter-platform aarch64-apple-darwin` が隔離レジストリから4つの aepic 依存すべてを `0.5.0` で解決。`Cargo.lock` の checksum は各 `.crate` と一致 | パッケージ化と依存解決。隔離 `cargo install`、隔離環境での Rust コンパイル、bundle 組立は未実施 |
 | SDK の配布境界 | SDK を外した環境で `aepic-sys` のビルドスクリプトに `sdk-required` を指定し、診断を出してバインディング生成前に停止することを確認 | 局所検証。Starter distribution CI は隔離 CLI と生成物を検査し、SDK なしの bundle ビルドを拒否することを確認する。SDK ありの bundle 検証とは別 |
+| SDK ありの bundle | [`6b59823` の局所検証](https://github.com/ido-bata/aepic/pull/88#issuecomment-8117735245) で無修正・拡張版ともコード生成と単体試験各8件に合格。真正 SDK バインディングで arm64 bundle にリンクし、署名、PiPL、エントリーポイント、E2E 境界文字列の不在、一時ディレクトリにコピーした実行ファイルのバイト一致を確認 | キャッシュ済み依存で `rustc` と `aepic package` を実行。隔離レジストリでの標準 `aepic build` と実機ロードは未実施 |
 | 旧 `plugin!` | `examples/layerbatch` のテーマ指定なしの展開を macOS のローカル SDK 型で型検査 | マクロ互換の証拠。旧プラグインを起動していない |
 
 ## 画面外比較
@@ -55,5 +56,5 @@
 4. [#68](https://github.com/ido-bata/aepic/issues/68) で対象 AE と操作が認定・許可された範囲だけ、[V1–V8](https://github.com/ido-bata/aepic/blob/04b4be4c9668d988cabad99fa8fe9cd151d72772/docs/evidence/2026-12-27-issue-75/verification-plan.md) と標準パネルとの並置を実施する。操作はクリック、解除、Undo、未選択状態維持を Timeline と DOM の両方で照合する。
 
 現時点では独立レビュー待ちの変更があり、統合候補 SHA は未確定。
-隔離レジストリからの macOS bundle ビルドは、容量条件を満たす macOS 実行先がなく **NOT_RUN**。
+Starter distribution CI は Linux で隔離 CLI・コード生成・SDK なしの拒否を検証し、macOS では生成物の画面外試験も実行する。Linux での成功は macOS の UI 検証を代替しない。真正 SDK を使った隔離レジストリからの標準 bundle ビルドは、容量条件を満たす macOS 実行先がなく **NOT_RUN**。
 実機は操作別の認定記録がなく **BLOCKED**。未実施項目を通過扱いにしない。
