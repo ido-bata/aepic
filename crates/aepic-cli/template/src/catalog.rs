@@ -43,7 +43,7 @@ pub struct CatalogState {
     /// Image fit mode: 0 = contain, 1 = stretch, 2 = cover.
     pub fit: usize,
     /// Widget rects for the e2e boundary (feature `e2e` only).
-    #[cfg(feature = "e2e")]
+    #[cfg(any(test, feature = "e2e"))]
     pub rects: Vec<(String, cpui::Rect)>,
 }
 
@@ -63,7 +63,7 @@ impl Default for CatalogState {
             tab: 0,
             clicks: 0,
             fit: 0,
-            #[cfg(feature = "e2e")]
+            #[cfg(any(test, feature = "e2e"))]
             rects: Vec::new(),
         }
     }
@@ -138,7 +138,7 @@ fn sample_bitmap() -> Option<&'static Bitmap> {
 /// Renders the whole catalog inside a scroll area that fills whatever
 /// space the panel gives it.
 pub fn render(ui: &mut Ui<'_>, s: &mut CatalogState, snapshot: &ThemeSnapshot) {
-    #[cfg(feature = "e2e")]
+    #[cfg(any(test, feature = "e2e"))]
     s.rects.clear();
     ui.scroll()
         .w_fill()
@@ -212,7 +212,7 @@ fn media_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         "Change the fit mode below. To replace the image, edit \
          assets/sample.png.b64 and rebuild.",
     );
-    ui.row().gap(8).items_center().children(|ui| {
+    ui.row().w_fill().gap(8).items_center().children(|ui| {
         ui.select(&mut s.fit, &FIT_OPTIONS).w_fill();
         ui.text("fit mode").text_sm().muted();
     });
@@ -261,7 +261,7 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
     });
 
     section_heading(ui, "Selection");
-    ui.column().gap(6).children(|ui| {
+    ui.column().w_fill().gap(6).children(|ui| {
         let resp = ui.checkbox(&mut s.checked, "Checkbox demo").response();
         #[cfg(feature = "e2e")]
         s.rects.push(("catalog_checkbox".into(), resp.rect()));
@@ -273,14 +273,14 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
             ui.radio(&mut s.radio, 0u8, "Draft");
             ui.radio(&mut s.radio, 1u8, "Review");
         });
-        ui.row().gap(8).items_center().children(|ui| {
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
             ui.select(&mut s.select, &SELECT_OPTIONS).w_fill();
             ui.text("select").text_sm().muted();
         });
     });
 
     section_heading(ui, "Input");
-    ui.column().gap(6).children(|ui| {
+    ui.column().w_fill().gap(6).children(|ui| {
         let resp = ui
             .text_input(&mut s.text)
             .placeholder("Text input")
@@ -293,8 +293,10 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
             ui.number_input(&mut s.count, 1.0..=99.0);
             ui.text("1–99").text_sm().muted();
         });
-        ui.row().gap(8).items_center().children(|ui| {
-            ui.slider(&mut s.level, 0.0..=100.0).w_fill();
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            let _slider = ui.slider(&mut s.level, 0.0..=100.0).w_fill().response();
+            #[cfg(any(test, feature = "e2e"))]
+            s.rects.push(("catalog_slider".into(), _slider.rect()));
             ui.text(format!("{:.0}", s.level)).text_sm().muted();
         });
     });
@@ -339,6 +341,49 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slider_remains_visible_and_interactive_as_panel_resizes() {
+        use aepic_panel::host_settings::HostSettings;
+        use cpui::{App, Context, Offscreen};
+
+        #[derive(Default)]
+        struct Gallery(CatalogState, HostSettings);
+
+        impl App for Gallery {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                render(ui, &mut self.0, self.1.snapshot());
+            }
+        }
+
+        let mut previous_width = 0.0;
+        for width in [230.0, 360.0, 640.0] {
+            let mut gallery = Gallery::default();
+            let mut ctx = Context::new(gallery.1.cpui_theme());
+            let mut target = Offscreen::new_transparent(width, 720.0, 1.0).unwrap();
+            for _ in 0..4 {
+                ctx.frame(&mut target, &mut gallery);
+            }
+            let slider = gallery
+                .0
+                .rects
+                .iter()
+                .find(|(name, _)| name == "catalog_slider")
+                .unwrap()
+                .1;
+            assert!(
+                slider.w > previous_width && slider.x + slider.w <= width,
+                "{width} pt: {slider:?}"
+            );
+            previous_width = slider.w;
+
+            ctx.input.pointer = Some((slider.x + slider.w / 2.0, slider.y + slider.h / 2.0));
+            ctx.input.down = true;
+            ctx.input.pressed = true;
+            ctx.frame(&mut target, &mut gallery);
+            assert!((45.0..=55.0).contains(&gallery.0.level));
+        }
+    }
 
     #[test]
     fn base64_roundtrip() {
