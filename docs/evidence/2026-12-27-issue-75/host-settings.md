@@ -164,6 +164,8 @@
 
 Proof 要求の「全トークンの取得元・適用条件・型・単位・保証範囲・優先順位・代替値」を一表に集約する。優先順位は §2.1 の 1–5（ユーザー上書き > native > script→table > table > approx）。
 
+**番号の読み方**: ①=ユーザー上書き、②=native、③=script 経由の table 選択（テーマ名・コントラストで table の行/列を選ぶ）、④=table/derived（script 非依存の Spectrum 定数、または table 値からの合成）、⑤=approx 固定値。色トークンでは ③と④の境界は「script のテーマ名が選択に必須かどうか」で、テーマ依存の table 参照は ③、テーマ非依存の Spectrum 定数は ④ とする。
+
 #### 色トークン
 
 | design token | 解決ソース（優先順位順） | 型・単位 | 適用条件 | 保証範囲 | 代替値（最終 fallback） |
@@ -173,15 +175,15 @@ Proof 要求の「全トークンの取得元・適用条件・型・単位・�
 | `foreground` | ②`PF_AppGetColor(TEXT系)` ③table `BODY_TEXT_COLOR` | 同上 | 常時 | 同上 | テーマ別 `BODY_TEXT_COLOR` |
 | `muted_foreground` | ②`BUTTON_SECONDARY_TEXT_COLOR`/placeholder 系 ③table `TABLE_HEADER_TEXT_COLOR`/`TEXTFIELD_PLACEHOLDER` | 同上 | 常時 | **部分保証**: 対応 enum が無いテーマ差は table 依存 | テーマ別値 |
 | `surface`（浮き面） | ③table `CARD/POPOVER_BACKGROUND_COLOR`（native に直接対応なし） | hex | 常時 | table のみ（L1–L3） | dark `#262626` / darkest `#2e2e2e` |
-| `muted`（ホバー面） | ④derived: `ALIAS_HIGHLIGHT_HOVER`（白 7–8%）を背景に合成 ⑤approx | `Rgba`（alpha 合成） | 常時 | derived の合成は設計値。native 対応 enum なし | 白 8% 合成 |
+| `muted`（ホバー面） | ③derived: `ALIAS_HIGHLIGHT_HOVER`（白 7–8%）を背景に合成 ⑤approx | `Rgba`（alpha 合成） | 常時 | derived の合成は設計値。native 対応 enum なし | 白 8% 合成 |
 | `border` / `border_strong` | ②`TEXTFIELD_BORDER_COLOR`/`TABS_RULE_COLOR` ③table | hex | 常時 | border_strong は TEXTFIELD_BORDER が近似 | テーマ別値 |
 | `accent` | ②`BUTTON_CTA_BACKGROUND_COLOR` 相当 or `LINK_TEXT_COLOR` ③table `BUTTON_CTA_BACKGROUND_COLOR`/`TABS_FOCUS_RING_COLOR` | hex | 常時 | native に「アクセント」単一 enum は無く役割対応で選択 | `#1573e6`（dark/darkest 共通） |
-| `accent_hover`/`accent_active`/`ring`/`selection` | ④derived: accent から `with_accent` 相当の導出 + table `ALIAS_HIGHLIGHT_*` の alpha | `Rgba` | 常時 | **derived**: alpha 値は Spectrum 定義（L1） | accent `#1573e6` + alpha 0.15–0.30 |
-| `selected_hover` | ④derived: `ALIAS_HIGHLIGHT_SELECTED_HOVER`（青 25–30%） | `Rgba` | 選択行の hover 時 | table のみ | accent @0.30 |
+| `accent_hover`/`accent_active`/`ring`/`selection` | ③derived: accent から `with_accent` 相当の導出 + table `ALIAS_HIGHLIGHT_*` の alpha | `Rgba` | 常時 | **derived**: alpha 値は Spectrum 定義（L1） | accent `#1573e6` + alpha 0.15–0.30 |
+| `selected_hover` | ③derived: `ALIAS_HIGHLIGHT_SELECTED_HOVER`（青 25–30%） | `Rgba` | 選択行の hover 時 | table のみ | accent @0.30 |
 | `secondary`/`secondary_foreground` | ②`BUTTON_PRIMARY_TEXT_COLOR`/`BUTTON_SECONDARY_TEXT_COLOR` ③table | hex | 常時 | ghost ボタン文字・地 | テーマ別値 |
 | `danger`/`warning`/`success`/`info` | ③table `STATUSLIGHT_*_DOT_COLOR`（native 対応 enum なし） | hex | semantic 表示時 | table のみ | dark/darkest 値（design-spec §1.1） |
-| `tooltip`/`tooltip_foreground` | ③table `TOOLTIP_*` ②CPUI `theme.tooltip` | hex | tooltip 表示時 | table + CPUI 既定 | `#737373`/`#ffffff` |
-| `label_chip[i]`（i=0..16） | ②`PF_AppGetColor(LABEL_i)` ③AE 既定 16 色 table ④approx | hex | ラベル表示時 | **native がユーザー値を返すか L4 未**。返さない場合 table | AE 既定 16 色（ae-reference.md） |
+| `tooltip`/`tooltip_foreground` | ④table `TOOLTIP_*`（テーマ非依存）②CPUI `theme.tooltip` | hex | tooltip 表示時 | table + CPUI 既定 | `#737373`/`#ffffff` |
+| `label_chip[i]`（i=0..16） | ②`PF_AppGetColor(LABEL_i)` ④AE 既定 16 色 table（テーマ非依存）⑤approx | hex | ラベル表示時 | **native がユーザー値を返すか L4 未**。返さない場合 table | AE 既定 16 色（ae-reference.md） |
 | `scrollbar` | ⑤CPUI 既定（色公開の有無は未確認） | — | スクロール時 | **保証なし**（CPUI 依存） | CPUI 既定 |
 
 #### タイポグラフィ・寸法トークン
@@ -195,7 +197,7 @@ Proof 要求の「全トークンの取得元・適用条件・型・単位・�
 | `row_height` | ⑤approx（暫定 24px） | px | リスト行 | **暫定**。実機計測待ち | 24px |
 | `radius_*` | ⑤approx（Spectrum `BORDER_RADIUS`） | px | 全コンポーネント | table のみ | 2/4/4 |
 | `spacing`/`padding` | ⑤approx（4/8/12 リズム） | px | 全コンポーネント | 設計値 | 4/8/12 |
-| `ui_scale`（AE 側） | ①`PF_GetFontStyleSheet` size からの推定を試行 ②なし → **none** | 倍率 | 全体 | **未保証**。AE UI スケール専用 API はヘッダに無し | backing scale（`CpuiHost.scale`）のみ対応 |
+| `ui_scale`（AE 側） | ②`PF_GetFontStyleSheet` size からの推定を試行 → なしは **none** | 倍率 | 全体 | **未保証**。AE UI スケール専用 API はヘッダに無し | backing scale（`CpuiHost.scale`）のみ対応 |
 
 #### 解決の適用条件（いつ・どの経路を使うか）
 
