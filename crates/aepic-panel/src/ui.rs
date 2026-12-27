@@ -3,7 +3,7 @@
 use std::fmt::Display;
 
 use aepic_core::LabelId;
-use cpui::{Color, Font, Rect, Response, Ui};
+use cpui::{Bitmap, Color, Font, IconName, Rect, Response, Style, Ui};
 
 use crate::host_settings::{color, ThemeSnapshot};
 
@@ -13,6 +13,89 @@ pub fn screen_heading(ui: &mut Ui<'_>, title: impl Display) {
 
 pub fn section_heading(ui: &mut Ui<'_>, title: impl Display) {
     ui.text(title.to_string()).text_sm().muted();
+}
+
+/// A normal, secondary action with an optional leading icon.
+pub fn ghost_button(
+    ui: &mut Ui<'_>,
+    label: impl Display,
+    icon: Option<IconName>,
+    disabled: bool,
+) -> Response {
+    let button = ui.button(label).ghost().disabled(disabled);
+    match icon {
+        Some(icon) => button.icon(icon).response(),
+        None => button.response(),
+    }
+}
+
+/// Screen navigation. Individual tab responses are returned in item order.
+pub fn tabs_underline<T: Copy + PartialEq, const N: usize>(
+    ui: &mut Ui<'_>,
+    value: &mut T,
+    tabs: [(T, &str); N],
+) -> [Response; N] {
+    let theme = ui.theme();
+    let previous = *value;
+    ui.row().w_fill().flex_wrap().gap(4).children(|ui| {
+        std::array::from_fn(|index| {
+            let (tab, title) = tabs[index];
+            ui.column().children(|ui| {
+                let response = ghost_button(ui, title, None, false);
+                let underline = if tab == previous {
+                    theme.accent
+                } else {
+                    theme.border
+                };
+                ui.row().w_fill().h(2).bg(underline);
+                if response.clicked() {
+                    *value = tab;
+                }
+                response
+            })
+        })
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageFit {
+    #[default]
+    Contain,
+    Stretch,
+    Cover,
+}
+
+/// A square preview. Contain letterboxes; Cover clips excess pixels.
+pub fn image_preview(ui: &mut Ui<'_>, bitmap: &Bitmap, fit: ImageFit, alt: &str) {
+    const SIDE: f32 = 120.0;
+    let theme = ui.theme();
+    let (width, height) = bitmap.size();
+    let (width, height) = (width as f32, height as f32);
+    let (width, height) = match fit {
+        ImageFit::Stretch => (SIDE, SIDE),
+        ImageFit::Contain | ImageFit::Cover => {
+            let scale_x = SIDE / width;
+            let scale_y = SIDE / height;
+            let scale = if fit == ImageFit::Contain {
+                scale_x.min(scale_y)
+            } else {
+                scale_x.max(scale_y)
+            };
+            (width * scale, height * scale)
+        }
+    };
+    ui.container(
+        Style::column()
+            .size(SIDE, SIDE)
+            .items_center()
+            .justify_center()
+            .border(1, theme.border)
+            .rounded(theme.radius)
+            .overflow_hidden(),
+    )
+    .children(|ui| {
+        ui.image(bitmap).size(width, height).alt(alt);
+    });
 }
 
 /// Compact, single-line row. A selected row remains selected on hover.
@@ -173,6 +256,42 @@ mod tests {
         ctx.input.push_key(Key::Tab);
         ctx.frame(&mut target, &mut app);
         assert!(app.second.unwrap().focused());
+    }
+
+    #[test]
+    fn underline_tabs_switch_page_and_stay_in_bounds_at_panel_widths() {
+        #[derive(Default)]
+        struct Tabs {
+            page: u8,
+            rects: [Rect; 2],
+        }
+        impl App for Tabs {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                self.rects = tabs_underline(ui, &mut self.page, [(0, "Labels"), (1, "Components")])
+                    .map(|response| response.rect());
+            }
+        }
+
+        for width in [230.0, 360.0, 640.0] {
+            let mut app = Tabs::default();
+            let mut ctx = Context::new(HostSettings::default().cpui_theme());
+            let mut target = Offscreen::new_transparent(width, 64.0, 1.0).unwrap();
+            for _ in 0..3 {
+                ctx.frame(&mut target, &mut app);
+            }
+            for rect in app.rects {
+                assert!(rect.w > 0.0 && rect.h > 0.0 && rect.x + rect.w <= width);
+            }
+            let rect = app.rects[1];
+            ctx.input.pointer = Some((rect.x + rect.w / 2.0, rect.y + rect.h / 2.0));
+            ctx.input.down = true;
+            ctx.input.pressed = true;
+            ctx.frame(&mut target, &mut app);
+            ctx.input.down = false;
+            ctx.input.released = true;
+            ctx.frame(&mut target, &mut app);
+            assert_eq!(app.page, 1, "tab click at {width} pt");
+        }
     }
 
     #[test]

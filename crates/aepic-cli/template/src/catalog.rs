@@ -13,7 +13,13 @@
 
 use std::sync::OnceLock;
 
-use cpui::{Bitmap, Ui};
+use aepic_core::LabelId;
+use aepic_panel::host_settings::ThemeSnapshot;
+use aepic_panel::ui::{
+    ghost_button, image_preview, label_chip, list_row, screen_heading, section_heading,
+    tabs_underline, ImageFit,
+};
+use cpui::{Bitmap, IconName, Ui};
 
 /// Demo widget state for the catalog. Every field maps to one control;
 /// keep it small — real apps keep state in their own model types.
@@ -131,29 +137,38 @@ fn sample_bitmap() -> Option<&'static Bitmap> {
 
 /// Renders the whole catalog inside a scroll area that fills whatever
 /// space the panel gives it.
-pub fn render(ui: &mut Ui<'_>, s: &mut CatalogState) {
+pub fn render(ui: &mut Ui<'_>, s: &mut CatalogState, snapshot: &ThemeSnapshot) {
     #[cfg(feature = "e2e")]
     s.rects.clear();
     ui.scroll()
         .w_fill()
         .h_fill()
-        .p(10)
-        .gap(14)
+        .p(f32::from(snapshot.metrics.panel_padding))
+        .gap(12)
         .children(|ui| {
+            screen_heading(ui, "Components");
             // Widgets first: the interactive demos stay near the top so
             // they are reachable without scrolling (and so the e2e click
             // targets are never clipped below the fold).
             widgets_section(ui, s);
+            labels_section(ui, snapshot);
             layout_section(ui);
             media_section(ui, s);
         });
 }
 
-/// Section heading + muted explainer, the catalog's only "component"
-/// convention — copy this pattern for app screens.
 fn section(ui: &mut Ui<'_>, title: &str, note: &str) {
-    ui.heading(title);
+    section_heading(ui, title);
     ui.text(note).text_sm().muted();
+}
+
+fn labels_section(ui: &mut Ui<'_>, snapshot: &ThemeSnapshot) {
+    section_heading(ui, "Label states");
+    list_row(ui, snapshot, true, |ui| {
+        ui.text("Selected row").w_fill().truncate();
+        label_chip(ui, snapshot, LabelId::ALL[1], true, false);
+        label_chip(ui, snapshot, LabelId::ALL[2], false, true);
+    });
 }
 
 /// Grid/row/column/spacing examples. `ui.grid(px)` auto-fits as many
@@ -198,7 +213,7 @@ fn media_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
          assets/sample.png.b64 and rebuild.",
     );
     ui.row().gap(8).items_center().children(|ui| {
-        ui.select(&mut s.fit, &FIT_OPTIONS).w(120);
+        ui.select(&mut s.fit, &FIT_OPTIONS).w_fill();
         ui.text("fit mode").text_sm().muted();
     });
 
@@ -207,46 +222,13 @@ fn media_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         return;
     };
     let (bw, bh) = bmp.size();
-    // 120x120 demo window; cover/contain math stays in logical pixels.
-    const BOX: f32 = 120.0;
-    let scale_contain = (BOX / bw as f32).min(BOX / bh as f32);
-    let scale_cover = (BOX / bw as f32).max(BOX / bh as f32);
-    let t = ui.theme();
-    let frame = cpui::Style::column()
-        .size(BOX, BOX)
-        .items_center()
-        .justify_center()
-        .border(1.0, t.border)
-        .rounded(6.0)
-        .overflow_hidden();
-    match s.fit {
-        1 => {
-            // Stretch: the bitmap is scaled to the whole box, aspect
-            // ratio is NOT preserved.
-            ui.container(frame).children(|ui| {
-                ui.image(bmp).size(BOX, BOX).alt("sample stretched");
-            });
-            ui.text("stretch — aspect ignored").text_sm().muted();
-        }
-        2 => {
-            // Cover: scale until the box is filled, then let
-            // overflow_hidden crop the centered overflow.
-            ui.container(frame).children(|ui| {
-                ui.image(bmp)
-                    .size(bw as f32 * scale_cover, bh as f32 * scale_cover)
-                    .alt("sample cover-cropped");
-            });
-            ui.text("cover — fills box, crops overflow").text_sm().muted();
-        }
-        _ => {
-            ui.container(frame).children(|ui| {
-                ui.image(bmp)
-                    .size(bw as f32 * scale_contain, bh as f32 * scale_contain)
-                    .alt("sample contained");
-            });
-            ui.text("contain — aspect preserved, letterboxed").text_sm().muted();
-        }
-    }
+    let (fit, note) = match s.fit {
+        1 => (ImageFit::Stretch, "Stretch: fills the box without preserving aspect"),
+        2 => (ImageFit::Cover, "Cover: preserves aspect and crops overflow"),
+        _ => (ImageFit::Contain, "Contain: preserves aspect and fits inside the box"),
+    };
+    image_preview(ui, bmp, fit, "Sample artwork");
+    ui.text(note).text_sm().muted();
     ui.text(format!("intrinsic {bw}x{bh}px — decoded once via OnceLock"))
         .text_sm()
         .muted();
@@ -262,18 +244,15 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         "Try the controls, then find their code in src/catalog.rs.",
     );
 
-    ui.heading("Buttons").text_sm();
+    section_heading(ui, "Buttons");
     ui.row().gap(8).flex_wrap().children(|ui| {
-        let resp = ui
-            .button(format!("Clicked {} times", s.clicks))
-            .primary()
-            .response();
+        let resp = ghost_button(ui, format!("Clicked {} times", s.clicks), None, false);
         #[cfg(feature = "e2e")]
         s.rects.push(("catalog_button".into(), resp.rect()));
         if resp.clicked() {
             s.clicks += 1;
         }
-        let reset = ui.button("Reset").disabled(s.clicks == 0).response();
+        let reset = ghost_button(ui, "Reset", Some(IconName::RotateCcw), s.clicks == 0);
         #[cfg(feature = "e2e")]
         s.rects.push(("catalog_reset".into(), reset.rect()));
         if reset.clicked() {
@@ -281,7 +260,7 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         }
     });
 
-    ui.heading("Selection").text_sm();
+    section_heading(ui, "Selection");
     ui.column().gap(6).children(|ui| {
         let resp = ui.checkbox(&mut s.checked, "Checkbox demo").response();
         #[cfg(feature = "e2e")]
@@ -290,17 +269,17 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         let _ = resp;
         ui.toggle(&mut s.toggle_on, "Toggle demo");
         ui.switch(&mut s.switch_on, "Switch demo");
-        ui.row().gap(12).children(|ui| {
+        ui.row().gap(12).flex_wrap().children(|ui| {
             ui.radio(&mut s.radio, 0u8, "Draft");
             ui.radio(&mut s.radio, 1u8, "Review");
         });
         ui.row().gap(8).items_center().children(|ui| {
-            ui.select(&mut s.select, &SELECT_OPTIONS).w(140);
+            ui.select(&mut s.select, &SELECT_OPTIONS).w_fill();
             ui.text("select").text_sm().muted();
         });
     });
 
-    ui.heading("Input").text_sm();
+    section_heading(ui, "Input");
     ui.column().gap(6).children(|ui| {
         let resp = ui
             .text_input(&mut s.text)
@@ -315,14 +294,14 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
             ui.text("1–99").text_sm().muted();
         });
         ui.row().gap(8).items_center().children(|ui| {
-            ui.slider(&mut s.level, 0.0..=100.0).w(160);
+            ui.slider(&mut s.level, 0.0..=100.0).w_fill();
             ui.text(format!("{:.0}", s.level)).text_sm().muted();
         });
     });
 
-    ui.heading("Navigation & data").text_sm();
+    section_heading(ui, "Navigation & data");
     ui.column().gap(6).children(|ui| {
-        ui.tabs(&mut s.tab, &TAB_OPTIONS);
+        tabs_underline(ui, &mut s.tab, TAB_OPTIONS);
         match s.tab {
             1 => ui.text("Details tab content.").text_sm(),
             _ => ui.text("Overview tab content.").text_sm(),
@@ -341,11 +320,11 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         });
     });
 
-    ui.heading("States").text_sm();
+    section_heading(ui, "States");
     ui.column().gap(6).disabled(true).children(|ui| {
         let mut off = false;
         ui.checkbox(&mut off, "Disabled checkbox");
-        ui.button("Disabled button").primary();
+        ghost_button(ui, "Disabled button", None, true);
         ui.text("A disabled container dims everything inside it.")
             .text_sm()
             .muted();

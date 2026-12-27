@@ -18,9 +18,9 @@ use std::time::{Duration, Instant};
 use aepic_core::plugin::PluginState;
 use aepic_core::LabelId;
 use aepic_panel::host_settings::HostSettings;
-use aepic_panel::ui::{label_chip, list_row, screen_heading, section_heading};
+use aepic_panel::ui::{ghost_button, label_chip, list_row, screen_heading, section_heading, tabs_underline};
 use aepic_sys::AEGP_GlobalRefcon;
-use cpui::{App, Theme, Ui};
+use cpui::{App, IconName, Theme, Ui};
 #[cfg(feature = "e2e")]
 use cpui::Rect;
 
@@ -293,29 +293,22 @@ impl PanelApp {
             .muted();
     }
 
-    /// Top-level screen switcher. The segmented control is itself a
-    /// catalog widget, so the chrome doubles as a live example.
+    /// Top-level screen switcher shared with the Components example.
     fn render_nav(&mut self, ui: &mut Ui<'_>) {
-        ui.segmented(&mut self.view).w_fill().children(|group| {
-            let labels = group.item(View::Labels, "Labels").response();
-            let components = group.item(View::Components, "Components").response();
-            #[cfg(feature = "e2e")]
-            {
-                self.widget_rects
-                    .push(("nav_labels".to_string(), labels.rect()));
-                self.widget_rects
-                    .push(("nav_components".to_string(), components.rect()));
-            }
-            #[cfg(not(feature = "e2e"))]
-            let _ = (labels, components);
-        });
+        let _tabs = tabs_underline(ui, &mut self.view, [
+            (View::Labels, "Labels"), (View::Components, "Components"),
+        ]);
+        #[cfg(feature = "e2e")]
+        for (key, tab) in ["nav_labels", "nav_components"].into_iter().zip(_tabs) {
+            self.widget_rects.push((key.to_owned(), tab.rect()));
+        }
     }
 
     /// Layer tools section: the A/B/C integration examples every
     /// generated project starts with.
     fn render_routes(&mut self, ui: &mut Ui<'_>) {
         ui.separator();
-        ui.heading("Layer tools");
+        section_heading(ui, "Layer tools");
         ui.column().gap(4).children(|ui| {
             let name_input = ui
                 .text_input(&mut self.layer_name)
@@ -326,6 +319,7 @@ impl PanelApp {
             let has_comp = self.ae.comp_name.is_some();
             let create_button = ui
                 .button("Create Null Layer")
+                .icon(IconName::Plus)
                 .primary()
                 .disabled(!has_comp)
                 .response();
@@ -335,7 +329,7 @@ impl PanelApp {
                     .unwrap_or_else(|e| format!("Failed: {e}"));
                 self.refresh();
             }
-            let script_button = ui.button("Show AE version").response();
+            let script_button = ghost_button(ui, "Show AE version", None, false);
             if script_button.clicked() {
                 self.status = scripts_status(self.state());
             }
@@ -385,7 +379,7 @@ impl App for PanelApp {
                     self.render_routes(ui);
                 });
             }
-            View::Components => catalog::render(ui, &mut self.catalog),
+            View::Components => catalog::render(ui, &mut self.catalog, self.host_settings.snapshot()),
         }
 
         #[cfg(feature = "e2e")]
