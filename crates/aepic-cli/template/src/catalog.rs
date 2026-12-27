@@ -42,7 +42,7 @@ pub struct CatalogState {
     pub clicks: u32,
     /// Image fit mode: 0 = contain, 1 = stretch, 2 = cover.
     pub fit: usize,
-    /// Widget rects for the e2e boundary (feature `e2e` only).
+    /// Widget rects for offscreen tests and the e2e boundary.
     #[cfg(any(test, feature = "e2e"))]
     pub rects: Vec<(String, cpui::Rect)>,
 }
@@ -247,13 +247,13 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
     section_heading(ui, "Buttons");
     ui.row().gap(8).flex_wrap().children(|ui| {
         let resp = ghost_button(ui, format!("Clicked {} times", s.clicks), None, false);
-        #[cfg(feature = "e2e")]
+        #[cfg(any(test, feature = "e2e"))]
         s.rects.push(("catalog_button".into(), resp.rect()));
         if resp.clicked() {
             s.clicks += 1;
         }
         let reset = ghost_button(ui, "Reset", Some(IconName::RotateCcw), s.clicks == 0);
-        #[cfg(feature = "e2e")]
+        #[cfg(any(test, feature = "e2e"))]
         s.rects.push(("catalog_reset".into(), reset.rect()));
         if reset.clicked() {
             s.clicks = 0;
@@ -341,21 +341,38 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aepic_panel::host_settings::HostSettings;
+    use cpui::{App, Context, Offscreen, Rect};
+
+    #[derive(Default)]
+    struct Gallery(CatalogState, HostSettings);
+
+    impl App for Gallery {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            render(ui, &mut self.0, self.1.snapshot());
+        }
+    }
+
+    impl Gallery {
+        fn rect(&self, id: &str) -> Rect {
+            self.0.rects.iter().find(|(name, _)| name == id).unwrap().1
+        }
+
+        fn click(&mut self, ctx: &mut Context, target: &mut Offscreen, id: &str) {
+            let rect = self.rect(id);
+            assert!(rect.w > 0.0 && rect.h > 0.0, "{id}: {rect:?}");
+            ctx.input.pointer = Some((rect.x + rect.w / 2.0, rect.y + rect.h / 2.0));
+            ctx.input.down = true;
+            ctx.input.pressed = true;
+            ctx.frame(target, self);
+            ctx.input.down = false;
+            ctx.input.released = true;
+            ctx.frame(target, self);
+        }
+    }
 
     #[test]
     fn slider_remains_visible_and_interactive_as_panel_resizes() {
-        use aepic_panel::host_settings::HostSettings;
-        use cpui::{App, Context, Offscreen};
-
-        #[derive(Default)]
-        struct Gallery(CatalogState, HostSettings);
-
-        impl App for Gallery {
-            fn ui(&mut self, ui: &mut Ui<'_>) {
-                render(ui, &mut self.0, self.1.snapshot());
-            }
-        }
-
         let mut previous_width = 0.0;
         for width in [230.0, 360.0, 640.0] {
             let mut gallery = Gallery::default();
@@ -364,25 +381,41 @@ mod tests {
             for _ in 0..4 {
                 ctx.frame(&mut target, &mut gallery);
             }
-            let slider = gallery
-                .0
-                .rects
-                .iter()
-                .find(|(name, _)| name == "catalog_slider")
-                .unwrap()
-                .1;
+            let slider = gallery.rect("catalog_slider");
             assert!(
                 slider.w > previous_width && slider.x + slider.w <= width,
                 "{width} pt: {slider:?}"
             );
             previous_width = slider.w;
 
-            ctx.input.pointer = Some((slider.x + slider.w / 2.0, slider.y + slider.h / 2.0));
-            ctx.input.down = true;
-            ctx.input.pressed = true;
-            ctx.frame(&mut target, &mut gallery);
+            gallery.click(&mut ctx, &mut target, "catalog_slider");
             assert!((45.0..=55.0).contains(&gallery.0.level));
         }
+    }
+
+    #[test]
+    fn counter_resets_and_scroll_moves_its_hit_target() {
+        let mut gallery = Gallery::default();
+        let mut ctx = Context::new(gallery.1.cpui_theme());
+        let mut target = Offscreen::new_transparent(230.0, 320.0, 1.0).unwrap();
+        for _ in 0..4 {
+            ctx.frame(&mut target, &mut gallery);
+        }
+        gallery.click(&mut ctx, &mut target, "catalog_button");
+        assert_eq!(gallery.0.clicks, 1);
+        ctx.frame(&mut target, &mut gallery);
+        gallery.click(&mut ctx, &mut target, "catalog_reset");
+        assert_eq!(gallery.0.clicks, 0);
+
+        let before = gallery.rect("catalog_button").y;
+        ctx.input.pointer = Some((100.0, 40.0));
+        ctx.input.scroll = 96.0;
+        ctx.frame(&mut target, &mut gallery);
+        ctx.frame(&mut target, &mut gallery);
+        let after = gallery.rect("catalog_button").y;
+        assert!(after >= 0.0 && after < before, "{before} -> {after}");
+        gallery.click(&mut ctx, &mut target, "catalog_button");
+        assert_eq!(gallery.0.clicks, 1);
     }
 
     #[test]
