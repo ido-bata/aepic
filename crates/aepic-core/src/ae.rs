@@ -6,6 +6,9 @@
 //! is expected to go through the idle-hook dispatcher added in a later
 //! spike.
 
+use std::cell::Cell;
+use std::ptr::NonNull;
+
 use aepic_sys::*;
 
 use crate::error::{check_aerr, Result};
@@ -26,6 +29,14 @@ mod suite {
     pub const STREAM: (&str, i32) = ("AEGP Stream Suite", 12);
     pub const KEYFRAME: (&str, i32) = ("AEGP Keyframe Suite", 5);
     pub const COLLECTION: (&str, i32) = ("AEGP Collection Suite", 2);
+    pub const APPEARANCE: (&str, i32) = ("PF AE App Suite", 6);
+}
+
+#[derive(Clone, Copy)]
+enum AppearanceSuite {
+    Unavailable,
+    Acquiring,
+    Acquired(NonNull<PFAppSuite4>),
 }
 
 /// Borrowed view of the AEGP suites aepic uses.
@@ -58,6 +69,26 @@ pub struct Ae {
     stream: *const AEGP_StreamSuite7,
     keyframe: *const AEGP_KeyframeSuite5,
     collection: *const AEGP_CollectionSuite2,
+    appearance: Cell<AppearanceSuite>,
+}
+
+unsafe fn acquire_suite(
+    spbasic: &SPBasicSuite,
+    name: &str,
+    version: i32,
+) -> Result<NonNull<std::ffi::c_void>> {
+    let name_z = crate::error::utf8_z(name)?;
+    let mut table = std::ptr::null();
+    let acquire = spbasic
+        .AcquireSuite
+        .ok_or_else(|| crate::error::AeError::local("SPBasicSuite.AcquireSuite missing"))?;
+    check_aerr(
+        &format!("AcquireSuite({name} v{version})"),
+        acquire(name_z.as_ptr(), version, &mut table),
+    )?;
+    NonNull::new(table.cast_mut()).ok_or_else(|| {
+        crate::error::AeError::local(format!("AcquireSuite({name} v{version}) returned null"))
+    })
 }
 
 impl Ae {
@@ -87,29 +118,12 @@ impl Ae {
             suite::COLLECTION,
         ];
 
-        let acquire_one = |name: &str, version: i32| -> Result<*const std::ffi::c_void> {
-            let name_z = std::ffi::CString::new(name)
-                .map_err(|_| crate::error::AeError::local("suite name contains NUL"))?;
-            let mut suite: *const std::ffi::c_void = std::ptr::null();
-            let acquire_suite = spbasic
-                .AcquireSuite
-                .ok_or_else(|| crate::error::AeError::local("SPBasicSuite.AcquireSuite missing"))?;
-            let err = acquire_suite(name_z.as_ptr(), version, &mut suite);
-            check_aerr(&format!("AcquireSuite({name} v{version})"), err)?;
-            if suite.is_null() {
-                return Err(crate::error::AeError::local(format!(
-                    "AcquireSuite({name} v{version}) returned null"
-                )));
-            }
-            Ok(suite)
-        };
-
         // Acquire in SPECS order; on failure release whatever was taken so
         // a rejected plugin init does not leak suite references.
         let mut tables = Vec::with_capacity(SPECS.len());
         for (name, version) in SPECS {
-            match acquire_one(name, version) {
-                Ok(p) => tables.push(p),
+            match acquire_suite(spbasic, name, version) {
+                Ok(p) => tables.push(p.as_ptr()),
                 Err(e) => {
                     if let Some(release) = spbasic.ReleaseSuite {
                         for (n, v) in SPECS.iter().take(tables.len()) {
@@ -138,6 +152,7 @@ impl Ae {
             stream: tables[9] as *const AEGP_StreamSuite7,
             keyframe: tables[10] as *const AEGP_KeyframeSuite5,
             collection: tables[11] as *const AEGP_CollectionSuite2,
+            appearance: Cell::new(AppearanceSuite::Unavailable),
         })
     }
 
@@ -203,6 +218,26 @@ impl Ae {
     /// `AEGP_CollectionSuite2` table.
     pub(crate) fn collection(&self) -> &AEGP_CollectionSuite2 {
         unsafe { &*self.collection }
+    }
+
+    /// Attempt this optional acquisition only when a native sample is due.
+    pub(crate) fn appearance(&self) -> Option<&PFAppSuite4> {
+        let table = match self.appearance.get() {
+            AppearanceSuite::Acquired(table) => table,
+            AppearanceSuite::Acquiring => return None,
+            AppearanceSuite::Unavailable => {
+                self.appearance.set(AppearanceSuite::Acquiring);
+                let (name, version) = suite::APPEARANCE;
+                let acquired = unsafe { acquire_suite(&*self.spbasic, name, version) };
+                self.appearance.set(match acquired {
+                    Ok(table) => AppearanceSuite::Acquired(table.cast()),
+                    Err(_) => AppearanceSuite::Unavailable,
+                });
+                acquired.ok()?.cast()
+            }
+        };
+        // Ae alone holds the acquisition; the table cannot outlive this borrow.
+        Some(unsafe { table.as_ref() })
     }
 
     /// Wake AE's idle routines. Safe to call from any thread (the SDK
@@ -339,7 +374,13 @@ impl Drop for Ae {
         // Best-effort suite release; runs during AE shutdown where Acquire/
         // Release may already be unreliable, so errors are ignored.
         unsafe {
-            if let Some(acquire) = (*self.spbasic).ReleaseSuite {
+            if let Some(release) = (*self.spbasic).ReleaseSuite {
+                if matches!(self.appearance.get(), AppearanceSuite::Acquired(_)) {
+                    let (name, version) = suite::APPEARANCE;
+                    if let Ok(name_z) = std::ffi::CString::new(name) {
+                        release(name_z.as_ptr(), version);
+                    }
+                }
                 for (name, version) in [
                     suite::REGISTER,
                     suite::COMMAND,
@@ -355,7 +396,7 @@ impl Drop for Ae {
                     suite::COLLECTION,
                 ] {
                     if let Ok(name_z) = std::ffi::CString::new(name) {
-                        acquire(name_z.as_ptr(), version);
+                        release(name_z.as_ptr(), version);
                     }
                 }
             }
@@ -407,5 +448,64 @@ impl Drop for UndoGroup<'_> {
         if let Err(e) = self.finish() {
             eprintln!("aepic: failed to end undo group: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+    use std::ffi::{c_char, c_void, CStr};
+
+    thread_local! {
+        static ATTEMPTS: Cell<usize> = const { Cell::new(0) };
+        static RELEASES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    unsafe extern "C" fn acquire(
+        name: *const c_char,
+        version: i32,
+        out: *mut *const c_void,
+    ) -> i32 {
+        static TABLE: PFAppSuite4 = unsafe { std::mem::zeroed() };
+        if CStr::from_ptr(name).to_bytes() == suite::APPEARANCE.0.as_bytes() {
+            let attempts = ATTEMPTS.with(|count| count.replace(count.get() + 1));
+            if attempts == 0 || version != suite::APPEARANCE.1 {
+                return -1;
+            }
+        }
+        // The test never dereferences the stand-in for a required suite.
+        *out = std::ptr::from_ref(&TABLE).cast();
+        0
+    }
+
+    unsafe extern "C" fn release(name: *const c_char, version: i32) -> i32 {
+        if CStr::from_ptr(name).to_bytes() == suite::APPEARANCE.0.as_bytes() {
+            if version != suite::APPEARANCE.1 {
+                return -1;
+            }
+            RELEASES.with(|count| count.set(count.get() + 1));
+        }
+        0
+    }
+
+    #[test]
+    fn optional_suite_is_retried_cached_and_released_only_on_success() {
+        let basic = SPBasicSuite {
+            AcquireSuite: Some(acquire),
+            ReleaseSuite: Some(release),
+            ..unsafe { std::mem::zeroed() }
+        };
+        let ae = unsafe { Ae::new(&basic, 0) }.unwrap();
+        assert_eq!(ATTEMPTS.with(Cell::get), 0);
+        assert!(ae.appearance().is_none());
+        drop(ae);
+        assert_eq!(RELEASES.with(Cell::get), 0);
+
+        let ae = unsafe { Ae::new(&basic, 0) }.unwrap();
+        let first = ae.appearance().unwrap();
+        assert!(std::ptr::eq(first, ae.appearance().unwrap()));
+        assert_eq!(ATTEMPTS.with(Cell::get), 2);
+        drop(ae);
+        assert_eq!(RELEASES.with(Cell::get), 1);
     }
 }

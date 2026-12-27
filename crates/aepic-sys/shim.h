@@ -38,6 +38,41 @@ typedef uint32_t A_u_long;
 typedef double A_FpLong;
 typedef int16_t A_short;
 typedef uint16_t A_u_short;
+
+/* SDK-less stand-ins for the appearance methods used by aepic-core. */
+enum {
+    PF_App_Color_TEXT = 2,
+    PF_App_Color_LABEL_0 = 57,
+    PF_App_Color_LABEL_1,
+    PF_App_Color_LABEL_2,
+    PF_App_Color_LABEL_3,
+    PF_App_Color_LABEL_4,
+    PF_App_Color_LABEL_5,
+    PF_App_Color_LABEL_6,
+    PF_App_Color_LABEL_7,
+    PF_App_Color_LABEL_8,
+    PF_App_Color_LABEL_9,
+    PF_App_Color_LABEL_10,
+    PF_App_Color_LABEL_11,
+    PF_App_Color_LABEL_12,
+    PF_App_Color_LABEL_13,
+    PF_App_Color_LABEL_14,
+    PF_App_Color_LABEL_15,
+    PF_App_Color_LABEL_16,
+    PF_App_Color_PANEL_BACKGROUND = 1000
+};
+enum { PF_FontStyle_APP = 6 };
+typedef A_short PF_App_ColorType;
+typedef A_LegacyEnumType PF_FontStyleSheet;
+typedef struct PF_App_Color { A_u_short red, green, blue; } PF_App_Color;
+typedef struct PF_FontName { A_char font_nameAC[256]; } PF_FontName;
+typedef struct PFAppSuite4 {
+    A_Err (*PF_AppGetBgColor)(PF_App_Color *);
+    A_Err (*PF_AppGetColor)(PF_App_ColorType, PF_App_Color *);
+    A_Err (*PF_GetPersonalInfo)(void);
+    A_Err (*PF_GetFontStyleSheet)(PF_FontStyleSheet, PF_FontName *, A_short *, A_short *, A_short *);
+} PFAppSuite4;
+
 enum
 {
     AEGP_ItemType_NONE = 0,
