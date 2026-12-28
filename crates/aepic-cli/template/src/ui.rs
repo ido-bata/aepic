@@ -540,6 +540,39 @@ mod harness {
                 })
             })
         });
+        boundary::register_invoker("comp_context", |_| {
+            // Correlated cross-API view for e2e failure triage: the
+            // ExtendScript DOM's project/active item next to the AEGP
+            // project count and MRU comp the panel actually uses, in
+            // one response so the two surfaces cannot skew between
+            // calls. Never fails — diagnostics must survive partial AE
+            // state.
+            let es_project = with_script_ctx(|ctx| scripts::project_name(ctx))
+                .ok()
+                .flatten();
+            let es_item = with_script_ctx(|ctx| scripts::active_item_info(ctx))
+                .ok()
+                .flatten()
+                .map(|v| serde_json::to_value(&v).unwrap_or(Value::Null));
+            let aegp = with_plugin_state(|state| {
+                let ctx = state.context().clone();
+                let projects = ctx.projects().map(|p| p.len()).unwrap_or(0);
+                let comp = ctx
+                    .active_comp()
+                    .ok()
+                    .and_then(|c| c.name(&ctx).ok());
+                Ok::<_, String>(json!({
+                    "projects": projects,
+                    "active_comp": comp,
+                }))
+            })
+            .unwrap_or_else(|_| json!({ "error": "plugin state unavailable" }));
+            Ok(json!({
+                "es_project": es_project,
+                "es_active_item": es_item,
+                "aegp": aegp,
+            }))
+        });
         boundary::register_invoker("layers_by_name", |args| {
             let names: Vec<String> = args
                 .get("names")

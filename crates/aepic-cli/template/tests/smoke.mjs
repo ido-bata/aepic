@@ -94,6 +94,22 @@ function payload(res) {
   return res.startsWith('ok ') ? res.slice(3) : null;
 }
 
+// Cross-API correlation snapshot for failure triage: the
+// ExtendScript DOM's project/active item vs the AEGP comp the panel
+// tracks, plus the panel fields a failure is about. Raw `cmd`/`state`
+// calls — diagnostics must not inflate the failure count.
+async function dumpContext(label) {
+  const res = await cmd('invoke comp_context');
+  const s = await state();
+  console.log(
+    `      context(${label}): ${res} | ` +
+      `state comp=${s?.comp} layer_name=${JSON.stringify(s?.layer_name)} ` +
+      `view=${s?.view} catalog_clicks=${s?.catalog?.clicks} ` +
+      `button=${JSON.stringify(s?.rects?.catalog_button)} ` +
+      `reset=${JSON.stringify(s?.rects?.catalog_reset)}`
+  );
+}
+
 async function state() {
   const res = await cmd('state');
   if (!expectOk(res, 'state')) return null;
@@ -217,15 +233,47 @@ if (snap?.comp !== 'E2E Comp' || !(snap.rects?.name_input?.w > 0)) {
     }
   }
   const layerName = 'e2e-null';
+  // Ack ≠ applied: after every `key` command, poll `state` until
+  // layer_name shows the expected prefix. The first divergence is
+  // reported with its index — a dropped char, a focus loss, or a
+  // stale snapshot stay distinguishable instead of collapsing into
+  // one opaque FAIL.
   let typed = true;
-  for (const ch of layerName) {
+  for (let i = 0; i < layerName.length; i++) {
+    const ch = layerName[i];
     const res = await cmd(`key ${ch}`);
-    if (res === null || !res.startsWith('ok')) typed = false;
+    if (res === null || !res.startsWith('ok')) {
+      console.log(`FAIL  key '${ch}' (index ${i}): ${res}`);
+      failures++;
+      typed = false;
+      break;
+    }
+    const expected = layerName.slice(0, i + 1);
+    const deadline = Date.now() + POLL_TIMEOUT_MS;
+    let applied = false;
+    while (Date.now() < deadline) {
+      const s = await state();
+      if (s?.layer_name === expected) {
+        applied = true;
+        break;
+      }
+      await sleep(150);
+    }
+    if (!applied) {
+      const last = await state();
+      console.log(
+        `FAIL  key '${ch}' (index ${i}): layer_name never became "${expected}" ` +
+          `(last: ${JSON.stringify(last?.layer_name)})`
+      );
+      failures++;
+      typed = false;
+      break;
+    }
   }
   const after = await state();
   if (typed && after?.layer_name === layerName) {
     console.log(`PASS  typed layer name via key path -> "${after.layer_name}"`);
-  } else {
+  } else if (typed) {
     console.log(`FAIL  layer_name after typing: ${JSON.stringify(after?.layer_name)} (expected "${layerName}")`);
     failures++;
   }
@@ -251,6 +299,7 @@ if (snap?.rects?.create_button?.w > 0 && layersBefore !== null && layersBefore.l
     } else {
       console.log(`FAIL  layer names after create: ${JSON.stringify(names)}`);
       failures++;
+      await dumpContext('layer_names');
     }
   }
 } else {
@@ -287,6 +336,7 @@ if (snap?.rects?.create_button?.w > 0 && layersBefore !== null && layersBefore.l
   } else {
     console.log(`FAIL  comp_info payload: ${JSON.stringify(info)}`);
     failures++;
+    await dumpContext('comp_info');
   }
   const byName = await invoke('layers_by_name', { names: ['e2e-null', 'E2E Invoker'] });
   // Results come back in comp stack order (top layer first): 'E2E
@@ -542,6 +592,7 @@ try {
         if (!ok) {
           console.log('FAIL  expected exactly one catalog click');
           failures++;
+          await dumpContext('catalog_click');
         } else if (await clickRect('catalog_reset') && (await state())?.catalog?.clicks === 0) {
           console.log('PASS  catalog counter increments and resets');
         } else {

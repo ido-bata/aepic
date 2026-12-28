@@ -184,8 +184,8 @@ unproven hosts are rejected. Results append to `<trigger>.result` as
 - `invoke <name> [json]` — named invokers registered in `ui.rs`.
   This project's set: `ping`, `session_begin`, `session_end`,
   `ae_counts`, `comp_layer_count`, `comp_layer_names`, `comp_info`,
-  `layers_by_name`, `layer_labels`, `new_project`, `new_comp`,
-  `create_null`, `apply_label`, `select_layers`. The list is
+  `comp_context`, `layers_by_name`, `layer_labels`, `new_project`,
+  `new_comp`, `create_null`, `apply_label`, `select_layers`. The list is
   per-project — add/remove invokers as the app's test surface changes.
 
 `click`/`key` inject at the PanelBackend/CPUI dispatch level — they
