@@ -94,13 +94,37 @@ function payload(res) {
   return res.startsWith('ok ') ? res.slice(3) : null;
 }
 
+// Diagnostic variant of `cmd`: replies have no request ID, so a
+// timed-out command leaves a late reply that would be misattributed
+// to the next command — the run still cannot continue and exits.
+// An `err` reply, however, is reported without counting as a
+// failure: dumpContext must not inflate the failure count.
+async function diagCmd(line) {
+  writeFileSync(trigger, line + '\n');
+  const res = await waitLine(CMD_TIMEOUT_MS);
+  if (res === null) {
+    console.log(`FAIL  ${line}  (timeout)`);
+    process.exit(1);
+  }
+  return res;
+}
+
+async function diagState() {
+  const res = await diagCmd('state');
+  try {
+    return JSON.parse(payload(res) ?? 'null');
+  } catch {
+    return null;
+  }
+}
+
 // Cross-API correlation snapshot for failure triage: the
-// ExtendScript DOM's project/active item vs the AEGP comp the panel
-// tracks, plus the panel fields a failure is about. Raw `cmd`/`state`
-// calls — diagnostics must not inflate the failure count.
+// ExtendScript DOM's project/active item vs the AEGP project/comp
+// signals the panel tracks, plus the panel fields a failure is
+// about.
 async function dumpContext(label) {
-  const res = await cmd('invoke comp_context');
-  const s = await state();
+  const res = await diagCmd('invoke comp_context');
+  const s = await diagState();
   console.log(
     `      context(${label}): ${res} | ` +
       `state comp=${s?.comp} layer_name=${JSON.stringify(s?.layer_name)} ` +
@@ -252,7 +276,9 @@ if (snap?.comp !== 'E2E Comp' || !(snap.rects?.name_input?.w > 0)) {
     const deadline = Date.now() + POLL_TIMEOUT_MS;
     let applied = false;
     while (Date.now() < deadline) {
-      const s = await state();
+      // diagState: a transient `err` while AE is mid-switch must not
+      // count as a failure — the divergence check below reports it.
+      const s = await diagState();
       if (s?.layer_name === expected) {
         applied = true;
         break;

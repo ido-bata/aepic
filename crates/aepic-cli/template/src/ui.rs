@@ -543,30 +543,56 @@ mod harness {
         boundary::register_invoker("comp_context", |_| {
             // Correlated cross-API view for e2e failure triage: the
             // ExtendScript DOM's project/active item next to the AEGP
-            // project count and MRU comp the panel actually uses, in
-            // one response so the two surfaces cannot skew between
-            // calls. Never fails — diagnostics must survive partial AE
-            // state.
-            let es_project = with_script_ctx(|ctx| scripts::project_name(ctx))
-                .ok()
-                .flatten();
-            let es_item = with_script_ctx(|ctx| scripts::active_item_info(ctx))
-                .ok()
-                .flatten()
-                .map(|v| serde_json::to_value(&v).unwrap_or(Value::Null));
+            // project names, MRU comp, and editing-target
+            // classification the panel actually uses, in one response
+            // so the two surfaces cannot skew between calls. Never
+            // fails — diagnostics must survive partial AE state, so
+            // read errors are reported as {"error": ...} instead of
+            // collapsing to null (a mid-switch null and a failed read
+            // must stay distinguishable).
+            let es_project = match with_script_ctx(|ctx| scripts::project_name(ctx)) {
+                Ok(v) => v.map(Value::from).unwrap_or(Value::Null),
+                Err(e) => json!({ "error": e }),
+            };
+            let es_item = match with_script_ctx(|ctx| scripts::active_item_info(ctx)) {
+                Ok(Some(v)) => serde_json::to_value(&v)
+                    .unwrap_or_else(|e| json!({ "error": format!("encode active_item_info: {e}") })),
+                Ok(None) => Value::Null,
+                Err(e) => json!({ "error": e }),
+            };
             let aegp = with_plugin_state(|state| {
                 let ctx = state.context().clone();
-                let projects = ctx.projects().map(|p| p.len()).unwrap_or(0);
-                let comp = ctx
+                let project_names = ctx
+                    .projects()
+                    .map(|ps| {
+                        ps.iter()
+                            .filter_map(|p| p.name(&ctx).ok())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let active_comp = ctx
                     .active_comp()
                     .ok()
                     .and_then(|c| c.name(&ctx).ok());
+                let editing_target = ctx.editing_target().ok().map(|t| match t {
+                    aepic_core::EditingTarget::Active(sel) => json!({
+                        "kind": "active",
+                        "comp": sel.comp().name(&ctx).ok(),
+                    }),
+                    aepic_core::EditingTarget::Recent(c) => json!({
+                        "kind": "recent",
+                        "comp": c.name(&ctx).ok(),
+                    }),
+                    aepic_core::EditingTarget::None => json!({ "kind": "none" }),
+                    aepic_core::EditingTarget::Unknown => json!({ "kind": "unknown" }),
+                });
                 Ok::<_, String>(json!({
-                    "projects": projects,
-                    "active_comp": comp,
+                    "project_names": project_names,
+                    "active_comp": active_comp,
+                    "editing_target": editing_target,
                 }))
             })
-            .unwrap_or_else(|_| json!({ "error": "plugin state unavailable" }));
+            .unwrap_or_else(|e| json!({ "error": e }));
             Ok(json!({
                 "es_project": es_project,
                 "es_active_item": es_item,
