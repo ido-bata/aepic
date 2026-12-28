@@ -589,12 +589,9 @@ impl AepicPanelView {
                 }
             }
             "scroll" => {
-                let (Some(x), Some(y), Some(dx), Some(dy)) = (
-                    parts.next(),
-                    parts.next(),
-                    parts.next(),
-                    parts.next(),
-                ) else {
+                let (Some(x), Some(y), Some(dx), Some(dy)) =
+                    (parts.next(), parts.next(), parts.next(), parts.next())
+                else {
                     return "err scroll needs <x> <y> <dx> <dy>".into();
                 };
                 match (
