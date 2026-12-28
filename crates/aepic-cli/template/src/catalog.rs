@@ -421,16 +421,17 @@ mod tests {
             self.settle(ctx, target, 2);
             // The option list floats 4px off the select: below it when it
             // fits, above otherwise. Panel = 1px border + 4px padding,
-            // rows are theme.row_height (24) tall, three options.
+            // rows are max(theme.row_height, glyph height) — 24px here.
+            let row_h = self.1.cpui_theme().row_height;
             let window_h = target.snapshot().height as f32;
-            let menu_h = 2.0 + 8.0 + 3.0 * 24.0;
+            let menu_h = 2.0 + 8.0 + 3.0 * row_h;
             let below = row.bottom() + 4.0 + menu_h <= window_h - 4.0;
             let top = if below {
                 row.bottom() + 4.0
             } else {
                 row.y - 4.0 - menu_h
             };
-            let y = top + 1.0 + 4.0 + index as f32 * 24.0 + 12.0;
+            let y = top + 1.0 + 4.0 + index as f32 * row_h + row_h / 2.0;
             self.click_at(ctx, target, row.x + 24.0, y);
             self.settle(ctx, target, 2);
             assert_eq!(self.0.fit, index, "fit select chose option {index}");

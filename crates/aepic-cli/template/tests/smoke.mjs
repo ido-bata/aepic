@@ -406,6 +406,18 @@ async function checkLabelCounts() {
     await invoke('select_layers', { names: [] });
   };
   try {
+    // Editable single selection: exactly one request reaches AE and
+    // nothing is skipped. Control is restored to label 6 afterwards.
+    await invoke('select_layers', { names: ['Control'] });
+    const editable = await invoke('apply_label', { label: 8 });
+    if (editable?.applied !== 1 || editable?.skipped_locked !== 0) {
+      console.log(`FAIL  editable counts: ${JSON.stringify(editable)}`);
+      failures++;
+    } else {
+      console.log('PASS  editable selection: applied=1 skipped_locked=0');
+    }
+    await invoke('apply_label', { label: 6 });
+
     // Mixed selection: Second locked, e2e-null editable. Exactly one
     // label request must reach AE; Second's label must not move.
     await invoke('set_layer_locked', { name: 'Second', locked: true });

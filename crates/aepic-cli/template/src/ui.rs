@@ -508,32 +508,21 @@ mod harness {
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or("E2E Null");
-            let refcon = REFCON.lock().ok().and_then(|s| *s);
-            let Some(refcon) = refcon else {
-                return Err("plugin state not initialized".into());
-            };
-            // SAFETY: same contract as `PanelApp::state`.
-            let state =
-                unsafe { PluginState::from_global_refcon(refcon as AEGP_GlobalRefcon) };
-            actions::create_null_layer(state, name)
-                .map(|_| json!({ "created": name }))
-                .map_err(|e| e.to_string())
+            with_plugin_state(|state| {
+                actions::create_null_layer(state, name)
+                    .map(|_| json!({ "created": name }))
+            })
         });
         boundary::register_invoker("apply_label", |args| {
             let raw = args.get("label").and_then(Value::as_i64).unwrap_or(-1);
             let Some(label) = i8::try_from(raw).ok().and_then(LabelId::new) else {
                 return Err(format!("invalid label slot {raw}"));
             };
-            let refcon = REFCON.lock().ok().and_then(|s| *s);
-            let Some(refcon) = refcon else {
-                return Err("plugin state not initialized".into());
-            };
-            // SAFETY: same contract as `PanelApp::state`.
-            let state =
-                unsafe { PluginState::from_global_refcon(refcon as AEGP_GlobalRefcon) };
-            actions::apply_label_to_selection(state, label)
-                .map(|r| json!({ "applied": r.applied, "skipped_locked": r.skipped_locked }))
-                .map_err(|e| e.to_string())
+            with_plugin_state(|state| {
+                actions::apply_label_to_selection(state, label)
+                    .map(|r| json!({ "applied": r.applied, "skipped_locked": r.skipped_locked }))
+                    .map_err(|e| e.to_string())
+            })
         });
         boundary::register_invoker("select_layers", |args| {
             // Select layers of the active comp by name through the safe
@@ -548,14 +537,7 @@ mod harness {
                         .collect()
                 })
                 .unwrap_or_default();
-            let refcon = REFCON.lock().ok().and_then(|s| *s);
-            let Some(refcon) = refcon else {
-                return Err("plugin state not initialized".into());
-            };
-            // SAFETY: same contract as `PanelApp::state`.
-            let state =
-                unsafe { PluginState::from_global_refcon(refcon as AEGP_GlobalRefcon) };
-            select_layers_by_name(state, &names)
+            with_plugin_state(|state| select_layers_by_name(state, &names))
         });
         boundary::register_invoker("set_layer_locked", |args| {
             // Test surface: lock or unlock one layer by name so e2e can
@@ -566,26 +548,35 @@ mod harness {
                 .and_then(Value::as_str)
                 .ok_or_else(|| "set_layer_locked needs a name".to_string())?;
             let locked = args.get("locked").and_then(Value::as_bool).unwrap_or(true);
-            let refcon = REFCON.lock().ok().and_then(|s| *s);
-            let Some(refcon) = refcon else {
-                return Err("plugin state not initialized".into());
-            };
-            // SAFETY: same contract as `PanelApp::state`.
-            let state =
-                unsafe { PluginState::from_global_refcon(refcon as AEGP_GlobalRefcon) };
-            let ctx = state.context().clone();
-            let comp = ctx.active_comp().map_err(|e| e.to_string())?;
-            let layer = ctx
-                .layers(comp)
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .find(|l| l.name(&ctx).map(|n| n == name).unwrap_or(false))
-                .ok_or_else(|| format!("no layer named {name:?}"))?;
-            layer
-                .set_flag(&ctx, aepic_sys::AEGP_LayerFlag_LOCKED as i32, locked)
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "name": name, "locked": locked }))
+            with_plugin_state(|state| {
+                let ctx = state.context().clone();
+                let comp = ctx.active_comp().map_err(|e| e.to_string())?;
+                let layer = ctx
+                    .layers(comp)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .find(|l| l.name(&ctx).map(|n| n == name).unwrap_or(false))
+                    .ok_or_else(|| format!("no layer named {name:?}"))?;
+                layer
+                    .set_flag(&ctx, aepic_sys::AEGP_LayerFlag_LOCKED as i32, locked)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({ "name": name, "locked": locked }))
+            })
         });
+    }
+
+    /// Runs `f` with the plugin state reconstructed from the stored
+    /// refcon. Same safety contract as `PanelApp::state`.
+    fn with_plugin_state<T>(
+        f: impl FnOnce(&PluginState) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let refcon = REFCON.lock().ok().and_then(|s| *s);
+        let Some(refcon) = refcon else {
+            return Err("plugin state not initialized".into());
+        };
+        // SAFETY: same contract as `PanelApp::state`.
+        let state = unsafe { PluginState::from_global_refcon(refcon as AEGP_GlobalRefcon) };
+        f(state)
     }
 
     /// Replace the active comp's layer selection with the layers named
