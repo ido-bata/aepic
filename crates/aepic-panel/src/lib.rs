@@ -22,6 +22,7 @@ pub mod harness;
 pub mod host_settings;
 pub mod panel_view;
 mod plugin_macro;
+pub(crate) mod presentation;
 pub mod ui;
 
 // Re-exported so `plugin!` expansions never require the consuming crate

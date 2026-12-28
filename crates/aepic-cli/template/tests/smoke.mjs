@@ -389,6 +389,68 @@ try {
   failures++;
 }
 
+// --- label request counts across editable / mixed / locked selections -----
+//
+// The apply path must touch only editable selected layers: the report's
+// applied/skipped_locked counts are the request count, and layer_labels
+// is the independent readback proving locked and unselected layers kept
+// their labels.
+async function checkLabelCounts() {
+  const mixedNames = ['Second', 'e2e-null'];
+  const restore = async () => {
+    for (const [name, label] of [['Second', 4], ['e2e-null', 2]]) {
+      await invoke('set_layer_locked', { name, locked: false });
+      await invoke('select_layers', { names: [name] });
+      await invoke('apply_label', { label });
+    }
+    await invoke('select_layers', { names: [] });
+  };
+  try {
+    // Mixed selection: Second locked, e2e-null editable. Exactly one
+    // label request must reach AE; Second's label must not move.
+    await invoke('set_layer_locked', { name: 'Second', locked: true });
+    await invoke('select_layers', { names: mixedNames });
+    const mixed = await invoke('apply_label', { label: 9 });
+    if (mixed?.applied !== 1 || mixed?.skipped_locked !== 1) {
+      console.log(`FAIL  mixed counts: ${JSON.stringify(mixed)}`);
+      failures++;
+    } else {
+      console.log('PASS  mixed selection: applied=1 skipped_locked=1');
+    }
+    if ((await invoke('layer_labels'))?.labels !== 'Control=6;Second=4;e2e-null=9') {
+      console.log('FAIL  mixed selection changed a locked or wrong layer');
+      failures++;
+    } else {
+      console.log('PASS  mixed selection: locked layer kept its label');
+    }
+
+    // All locked: zero label requests reach AE.
+    await invoke('set_layer_locked', { name: 'e2e-null', locked: true });
+    const locked = await invoke('apply_label', { label: 10 });
+    if (locked?.applied !== 0 || locked?.skipped_locked !== 2) {
+      console.log(`FAIL  all-locked counts: ${JSON.stringify(locked)}`);
+      failures++;
+    } else {
+      console.log('PASS  all-locked selection: applied=0 skipped_locked=2');
+    }
+    if ((await invoke('layer_labels'))?.labels !== 'Control=6;Second=4;e2e-null=9') {
+      console.log('FAIL  all-locked selection changed a label');
+      failures++;
+    } else {
+      console.log('PASS  all-locked selection: no label changed');
+    }
+  } finally {
+    await restore();
+  }
+}
+
+try {
+  await checkLabelCounts();
+} catch (error) {
+  console.log(`FAIL  label counts: ${error.message}`);
+  failures++;
+}
+
 // --- components catalog ----------------------------------------------------
 //
 // The catalog is a second top-level view behind the segmented nav. We

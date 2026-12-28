@@ -212,10 +212,18 @@ fn media_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         "Change the fit mode below. To replace the image, edit \
          assets/sample.png.b64 and rebuild.",
     );
-    ui.row().w_fill().gap(8).items_center().children(|ui| {
-        ui.select(&mut s.fit, &FIT_OPTIONS).w_fill();
-        ui.text("fit mode").text_sm().muted();
-    });
+    #[allow(unused_variables)]
+    let (_, row) = ui
+        .row()
+        .w_fill()
+        .gap(8)
+        .items_center()
+        .children_with_response(|ui| {
+            ui.select(&mut s.fit, &FIT_OPTIONS).w_fill();
+            ui.text("fit mode").text_sm().muted();
+        });
+    #[cfg(any(test, feature = "e2e"))]
+    s.rects.push(("catalog_fit_select".into(), row.rect()));
 
     let Some(bmp) = sample_bitmap() else {
         ui.text("sample.png failed to decode").text_sm().muted();
@@ -227,7 +235,14 @@ fn media_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         2 => (ImageFit::Cover, "Cover: preserves aspect and crops overflow"),
         _ => (ImageFit::Contain, "Contain: preserves aspect and fits inside the box"),
     };
-    image_preview(ui, bmp, fit, "Sample artwork");
+    #[allow(unused_variables)]
+    let (_, preview) = ui
+        .container(cpui::Style::default())
+        .children_with_response(|ui| {
+            image_preview(ui, bmp, fit, "Sample artwork");
+        });
+    #[cfg(any(test, feature = "e2e"))]
+    s.rects.push(("catalog_fit_preview".into(), preview.rect()));
     ui.text(note).text_sm().muted();
     ui.text(format!("intrinsic {bw}x{bh}px — decoded once via OnceLock"))
         .text_sm()
@@ -361,13 +376,75 @@ mod tests {
         fn click(&mut self, ctx: &mut Context, target: &mut Offscreen, id: &str) {
             let rect = self.rect(id);
             assert!(rect.w > 0.0 && rect.h > 0.0, "{id}: {rect:?}");
-            ctx.input.pointer = Some((rect.x + rect.w / 2.0, rect.y + rect.h / 2.0));
+            self.click_at(ctx, target, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        }
+
+        fn click_at(&mut self, ctx: &mut Context, target: &mut Offscreen, x: f32, y: f32) {
+            ctx.input.pointer = Some((x, y));
             ctx.input.down = true;
             ctx.input.pressed = true;
             ctx.frame(target, self);
             ctx.input.down = false;
             ctx.input.released = true;
             ctx.frame(target, self);
+        }
+
+        fn settle(&mut self, ctx: &mut Context, target: &mut Offscreen, frames: usize) {
+            for _ in 0..frames {
+                ctx.frame(target, self);
+            }
+        }
+
+        /// Scrolls the catalog body to its end so the media section is
+        /// on screen, then returns the fit select's rect.
+        fn reveal_media(&mut self, ctx: &mut Context, target: &mut Offscreen) -> Rect {
+            self.settle(ctx, target, 4);
+            ctx.input.pointer = Some((30.0, 30.0));
+            for _ in 0..8 {
+                ctx.input.scroll = 480.0;
+                ctx.frame(target, self);
+            }
+            ctx.input.scroll = 0.0;
+            self.settle(ctx, target, 4);
+            let row = self.rect("catalog_fit_select");
+            assert!(
+                row.y >= 0.0 && row.y + row.h <= target.snapshot().height as f32,
+                "fit select not visible after scroll: {row:?}"
+            );
+            row
+        }
+
+        /// Opens the fit select's popup and clicks option `index`,
+        /// operating the real selection UI rather than writing `fit`.
+        fn choose_fit(&mut self, ctx: &mut Context, target: &mut Offscreen, index: usize, row: Rect) {
+            self.click_at(ctx, target, row.x + 16.0, row.y + row.h / 2.0);
+            self.settle(ctx, target, 2);
+            // The option list floats 4px off the select: below it when it
+            // fits, above otherwise. Panel = 1px border + 4px padding,
+            // rows are theme.row_height (24) tall, three options.
+            let window_h = target.snapshot().height as f32;
+            let menu_h = 2.0 + 8.0 + 3.0 * 24.0;
+            let below = row.bottom() + 4.0 + menu_h <= window_h - 4.0;
+            let top = if below {
+                row.bottom() + 4.0
+            } else {
+                row.y - 4.0 - menu_h
+            };
+            let y = top + 1.0 + 4.0 + index as f32 * 24.0 + 12.0;
+            self.click_at(ctx, target, row.x + 24.0, y);
+            self.settle(ctx, target, 2);
+            assert_eq!(self.0.fit, index, "fit select chose option {index}");
+        }
+
+        fn preview_pixels(&self, target: &Offscreen) -> Vec<u32> {
+            let rect = self.rect("catalog_fit_preview");
+            let width = target.snapshot().width as usize;
+            let pixels = &target.snapshot().pixels;
+            let (x0, y0) = (rect.x as usize, rect.y as usize);
+            let (w, h) = (rect.w as usize, rect.h as usize);
+            (y0..y0 + h)
+                .flat_map(|y| (x0..x0 + w).map(move |x| pixels[y * width + x]))
+                .collect()
         }
     }
 
@@ -416,6 +493,27 @@ mod tests {
         assert!(after >= 0.0 && after < before, "{before} -> {after}");
         gallery.click(&mut ctx, &mut target, "catalog_button");
         assert_eq!(gallery.0.clicks, 1);
+    }
+
+    #[test]
+    fn fit_modes_switch_through_the_select_ui_at_narrow_widths() {
+        for width in [230.0, 360.0] {
+            let mut gallery = Gallery::default();
+            let mut ctx = Context::new(gallery.1.cpui_theme());
+            let mut target = Offscreen::new_transparent(width, 560.0, 1.0).unwrap();
+            // Scroll to the media section first: the fit select must be
+            // operable after scrolling, not only at the top.
+            let row = gallery.reveal_media(&mut ctx, &mut target);
+            let mut previews = vec![gallery.preview_pixels(&target)];
+            for index in [1usize, 2] {
+                gallery.choose_fit(&mut ctx, &mut target, index, row);
+                previews.push(gallery.preview_pixels(&target));
+            }
+            assert_eq!(gallery.0.fit, 2);
+            assert_ne!(previews[0], previews[1], "{width}pt: contain vs stretch");
+            assert_ne!(previews[0], previews[2], "{width}pt: contain vs cover");
+            assert_ne!(previews[1], previews[2], "{width}pt: stretch vs cover");
+        }
     }
 
     #[test]
