@@ -3,9 +3,10 @@
 //! project-specific operations here.
 
 use aepic_core::plugin::PluginState;
-use aepic_core::{AeContext, LabelId, Result};
+use aepic_core::selection::LayerSelection;
+use aepic_core::{AeContext, AeError, LabelId, Layer, Result};
 
-/// Outcome of [`apply_label_to_selection`].
+/// Outcome of [`apply_label_to_observed`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LabelApplyReport {
     /// Layers whose label was set.
@@ -24,30 +25,40 @@ pub fn create_null_layer(state: &PluginState, name: &str) -> Result<()> {
     })
 }
 
-/// Applies `label` to every unlocked layer selected in the active comp,
-/// as a single undoable step (one Edit > Undo reverts the batch).
+/// Applies `label` to the layers captured in `selection`, but only
+/// while AE's editing target still matches `selection` exactly. A
+/// selection change between the panel's last poll and the click
+/// rejects the edit (`Ok(None)`) instead of touching unrelated
+/// layers. The check and the writes share one undo group, so a
+/// successful batch still reverts with a single Undo.
 ///
 /// Locked layers are skipped rather than failing the batch; the report
-/// tells the caller how many were skipped. Fails when no comp is active
-/// or nothing is selected.
-pub fn apply_label_to_selection(
+/// tells the caller how many were skipped. Fails when the observed
+/// selection is empty.
+pub fn apply_label_to_observed(
     state: &PluginState,
+    selection: &LayerSelection,
     label: LabelId,
-) -> Result<LabelApplyReport> {
+) -> Result<Option<LabelApplyReport>> {
     let ctx = state.context().clone();
+    let shown = selection.clone();
     ctx.with_undo_group("Set Layer Label", move |ctx| {
-        apply_label(ctx, label)
+        shown.with_current(ctx, move |main, current| {
+            apply_label_to_layers(main, current.layers(), label)
+        })
     })
 }
 
-fn apply_label(ctx: &AeContext, label: LabelId) -> Result<LabelApplyReport> {
-    let comp = ctx.active_comp()?;
-    let layers = comp.selected_layers(ctx)?;
+fn apply_label_to_layers(
+    ctx: &AeContext,
+    layers: &[Layer],
+    label: LabelId,
+) -> Result<LabelApplyReport> {
     if layers.is_empty() {
-        return Err(aepic_core::AeError::local("no layers selected"));
+        return Err(AeError::local("no layers selected"));
     }
     let mut report = LabelApplyReport::default();
-    for layer in &layers {
+    for layer in layers {
         // Locked layers cannot be relabeled; skip them so one locked
         // layer does not block the rest of the selection.
         if layer.locked(ctx)? {
