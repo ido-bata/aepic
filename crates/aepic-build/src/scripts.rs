@@ -60,16 +60,29 @@ fn tool(project_dir: &Path, name: &str) -> String {
     name.to_string()
 }
 
+/// Failure message for an external tool: exit status plus every
+/// non-empty output stream. Tools disagree on which stream carries
+/// diagnostics (`tsc` uses stdout, `esbuild` stderr), so both are
+/// included rather than guessing per tool.
+fn format_failure(what: &str, out: &std::process::Output) -> String {
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let mut message = format!("{what} failed ({})", out.status);
+    for diagnostic in [stdout.trim_end(), stderr.trim_end()] {
+        if !diagnostic.is_empty() {
+            message.push('\n');
+            message.push_str(diagnostic);
+        }
+    }
+    message
+}
+
 fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
     let out = cmd
         .output()
         .map_err(|e| format!("{what}: failed to spawn: {e}"))?;
     if !out.status.success() {
-        return Err(format!(
-            "{what} failed ({}):\n{}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr)
-        ));
+        return Err(format_failure(what, &out));
     }
     Ok(())
 }
@@ -145,10 +158,9 @@ fn transpile(esbuild: &str, project_dir: &Path, file: &Path) -> Result<String, S
         .map_err(|e| e.to_string())?;
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if !out.status.success() {
-        return Err(format!(
-            "esbuild transpile {} failed:\n{}",
-            file.display(),
-            String::from_utf8_lossy(&out.stderr)
+        return Err(format_failure(
+            &format!("esbuild transpile {}", file.display()),
+            &out,
         ));
     }
     String::from_utf8(out.stdout).map_err(|e| e.to_string())
@@ -485,10 +497,7 @@ fn analyze(project_dir: &Path, files: &[PathBuf]) -> Result<Vec<Signature>, Stri
         .output()
         .map_err(|e| format!("signature analyzer failed to spawn: {e}"))?;
     if !out.status.success() {
-        return Err(format!(
-            "signature analyzer failed:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
+        return Err(format_failure("signature analyzer", &out));
     }
     let text = String::from_utf8(out.stdout).map_err(|e| e.to_string())?;
     let raw: Vec<RawSignature> =
@@ -1076,6 +1085,17 @@ mod lint_tests {
         let ok = strip_module_syntax("var exporter = 1;\nvar import_x = 2;\n", Path::new("t.js"))
             .unwrap();
         assert!(ok.contains("exporter"));
+    }
+
+    #[test]
+    fn run_reports_stdout_and_stderr() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg("echo tsc-out-line; echo tsc-err-line >&2; exit 2");
+        let err = run(&mut cmd, "tsc --noEmit").unwrap_err();
+        assert!(err.contains("tsc --noEmit failed"), "{err}");
+        assert!(err.contains("tsc-out-line"), "{err}");
+        assert!(err.contains("tsc-err-line"), "{err}");
     }
 
     #[test]
