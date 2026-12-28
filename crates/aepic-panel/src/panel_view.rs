@@ -322,12 +322,15 @@ define_class!(
             self.render_frame();
         }
 
-        /// E2E trigger poll (`e2e` feature only); a no-op selector in
-        /// release builds so the run loop target stays valid either way.
+        /// E2E ready-marker poll (`e2e` feature only); a no-op selector
+        /// in release builds so the run loop target stays valid either
+        /// way. Only marks readiness — commands execute exclusively in
+        /// the AEGP idle hook via `harness::poll`, the sole context
+        /// where AEGP project access is legal.
         #[unsafe(method(pollTrigger:))]
         fn poll_trigger(&self, _timer: &objc2_foundation::NSTimer) {
             #[cfg(feature = "e2e")]
-            crate::harness::poll();
+            crate::harness::poll_ready();
         }
 
     }
@@ -585,6 +588,34 @@ impl AepicPanelView {
                     _ => "err click coords must be numbers".into(),
                 }
             }
+            "scroll" => {
+                let (Some(x), Some(y), Some(dx), Some(dy)) = (
+                    parts.next(),
+                    parts.next(),
+                    parts.next(),
+                    parts.next(),
+                ) else {
+                    return "err scroll needs <x> <y> <dx> <dy>".into();
+                };
+                match (
+                    x.parse::<f32>(),
+                    y.parse::<f32>(),
+                    dx.parse::<f32>(),
+                    dy.parse::<f32>(),
+                ) {
+                    (Ok(x), Ok(y), Ok(dx), Ok(dy)) => {
+                        if !self.with_input_backend(|b| {
+                            b.pointer(Some((x, y)));
+                            b.scroll(dx, dy, true);
+                        }) {
+                            return "err scroll not dispatched".into();
+                        }
+                        self.render_frame();
+                        "ok".into()
+                    }
+                    _ => "err scroll args must be numbers".into(),
+                }
+            }
             "key" | "key_os" => {
                 let Some(spec) = parts.next() else {
                     return format!("err {verb} needs a key name");
@@ -790,10 +821,10 @@ pub fn install_panel(container: &NSView, mtm: MainThreadMarker, backend: Box<dyn
     // in the hierarchy; push the real geometry and draw the first frame.
     view.sync_geometry();
 
-    // E2E builds poll the trigger file on the main run loop; the selector
-    // is a no-op without the `e2e` feature. The AEGP idle hook (registered
-    // by the plugin entry point) is the primary driver — this timer is a
-    // fallback for hosts where idle hooks are unavailable.
+    // E2E builds keep a run-loop timer only to publish the ready marker;
+    // the selector is a no-op without the `e2e` feature. The AEGP idle
+    // hook (registered by the plugin entry point) executes protocol
+    // commands — the only context where AEGP project access is legal.
     #[cfg(feature = "e2e")]
     unsafe {
         objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
@@ -803,8 +834,7 @@ pub fn install_panel(container: &NSView, mtm: MainThreadMarker, backend: Box<dyn
             None,
             true,
         );
-        // The executor keeps the view alive for the plugin's lifetime;
-        // both poll paths serialize inside `harness::poll`.
+        // The executor keeps the view alive for the plugin's lifetime.
         let executor_view = view.clone();
         crate::harness::set_executor(Box::new(move |line| executor_view.e2e_execute(line)));
     }

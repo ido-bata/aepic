@@ -6,6 +6,7 @@
 //!
 //! ```text
 //! click <x> <y>          # primary-button click at logical panel coords
+//! scroll <x> <y> <dx> <dy>  # pixel-precise scroll with pointer at x,y
 //! key <name> [mods] [text]  # e.g. `key z cmd`, `key enter`
 //! key_os <name> [mods]   # OS-level CGEvent; reaches menu equivalents
 //! state                  # plugin state JSON (aepic_core::e2e provider)
@@ -194,8 +195,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Serializes protocol polls so the panel timer and the AEGP idle hook
-/// cannot interleave on the same trigger file.
+/// Serializes protocol drains; only [`poll`] takes it, but the guard
+/// keeps a future second AEGP-context caller from interleaving.
 static POLL_LOCK: Mutex<()> = Mutex::new(());
 
 /// Installs the command executor (the panel view) used by [`poll`].
@@ -203,10 +204,20 @@ pub fn set_executor(exec: Box<dyn Fn(&str) -> String>) {
     EXECUTOR.with(|slot| *slot.borrow_mut() = Some(exec));
 }
 
-/// One protocol poll cycle: mark ready, drain the trigger file, execute
-/// each command through the registered executor, append the results.
-/// Commands are left in place while no executor is installed so an early
-/// poll cannot swallow them.
+/// Timer-side poll: publishes the ready marker only. Command execution
+/// is reserved for [`poll`], which runs inside the AEGP idle-hook
+/// callback — the one context where AEGP project/item access is legal.
+/// Draining commands from an `NSTimer` instead fails intermittently with
+/// "no project is open" whenever the timer wins the race against the
+/// idle hook.
+pub fn poll_ready() {
+    mark_ready();
+}
+
+/// One protocol poll cycle on the AEGP idle hook: mark ready, drain the
+/// trigger file, execute each command through the registered executor,
+/// append the results. Commands are left in place while no executor is
+/// installed so an early poll cannot swallow them.
 pub fn poll() {
     let _guard = POLL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     mark_ready();
@@ -220,8 +231,8 @@ pub fn poll() {
     EXECUTOR.with(|slot| {
         if let Some(exec) = slot.borrow().as_ref() {
             for command in &commands {
-                // `poll` is reached from `extern "C"` callbacks (idle
-                // hook, NSTimer); a plugin panic must not unwind into AE.
+                // `poll` is reached from an `extern "C"` callback; a
+                // plugin panic must not unwind into AE.
                 let result =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exec(command)))
                         .unwrap_or_else(|_| "err panic in e2e command executor".to_string());

@@ -13,14 +13,15 @@
 //! is published to the test boundary (`aepic_core::harness`) so
 //! `aepic test --e2e` can assert on it without any UI automation.
 
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use aepic_core::plugin::PluginState;
-use aepic_core::LabelId;
+use aepic_core::{AeContext, LabelId};
 use aepic_panel::host_settings::HostSettings;
 use aepic_panel::ui::{ghost_button, label_chip, list_row, screen_heading, section_heading, tabs_underline};
 use aepic_sys::AEGP_GlobalRefcon;
-use cpui::{App, IconName, Theme, Ui};
+use cpui::{App, IconName, Theme, Ui, Waker};
 #[cfg(feature = "e2e")]
 use cpui::Rect;
 
@@ -30,9 +31,14 @@ use crate::generated::config::PLUGIN_MATCH_NAME;
 use crate::generated::scripts;
 use crate::logic;
 
-/// How often the panel re-reads AE selection state. Fast enough that
-/// timeline clicks feel live, slow enough that idle polling is cheap.
+/// How often the poller thread re-reads AE selection state. Fast enough
+/// that timeline clicks feel live, slow enough that idle polling is cheap.
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
+
+/// AEGP project/item/comp reads only return live data inside AEGP's own
+/// callbacks (the idle hook the dispatcher drains, panel hooks). Calls
+/// made inline from CPUI's `ui()` — an NSView timer/event context — see
+/// an empty project list, so all AE reads run on [`AePoller`] instead.
 
 /// Top-level panel screens: the label tool (the app) and the components
 /// catalog (the widget gallery).
@@ -54,14 +60,16 @@ impl View {
 }
 
 /// One selected layer as shown in the panel.
+#[derive(Clone, PartialEq)]
 struct LayerRow {
     name: String,
     label: Option<LabelId>,
     locked: bool,
 }
 
-/// What the panel currently knows about AE. Refreshed by [`PanelApp::refresh`].
-#[derive(Default)]
+/// What the panel currently knows about AE. Refreshed by [`AePoller`]
+/// on a worker thread; `ui()` only reads the latest snapshot.
+#[derive(Clone, Default, PartialEq)]
 struct AeSnapshot {
     /// Active comp name; `None` when no comp is active.
     comp_name: Option<String>,
@@ -69,6 +77,114 @@ struct AeSnapshot {
     layers: Vec<LayerRow>,
     /// Selection-level error (e.g. collection failure), shown muted.
     error: Option<String>,
+}
+
+/// State shared between the panel and its AE poller thread.
+#[derive(Default)]
+struct PollerInner {
+    snapshot: Mutex<AeSnapshot>,
+    waker: Mutex<Option<Waker>>,
+    kick: Mutex<()>,
+    kick_cv: Condvar,
+}
+
+/// Polls AE selection state on a worker thread. Every `AeContext` call
+/// from a foreign thread is queued onto AE's main thread and drained by
+/// the AEGP idle hook — the only context where project/item/comp reads
+/// return live data. Results are published for `ui()` and a wake is
+/// requested when the snapshot changes.
+struct AePoller {
+    inner: Arc<PollerInner>,
+}
+
+impl AePoller {
+    fn start(ctx: AeContext) -> Self {
+        let poller = AePoller {
+            inner: Arc::new(PollerInner::default()),
+        };
+        let inner = poller.inner.clone();
+        std::thread::spawn(move || poller_run(ctx, inner));
+        poller
+    }
+
+    /// Latest snapshot; cheap clone of a small struct.
+    fn snapshot(&self) -> AeSnapshot {
+        self.inner
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Record the CPUI waker so the poller can request a frame.
+    fn set_waker(&self, waker: Waker) {
+        *self.inner.waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(waker);
+    }
+
+    /// Ask the poller to re-read AE state immediately (e.g. after this
+    /// panel just mutated AE) instead of waiting out the interval.
+    fn kick(&self) {
+        let guard = self.inner.kick.lock().unwrap_or_else(|e| e.into_inner());
+        self.inner.kick_cv.notify_one();
+        drop(guard);
+    }
+}
+
+fn poller_run(ctx: AeContext, inner: Arc<PollerInner>) {
+    loop {
+        let snapshot = read_ae_snapshot(&ctx);
+        let changed = {
+            let mut slot = inner.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            if *slot == snapshot {
+                false
+            } else {
+                *slot = snapshot;
+                true
+            }
+        };
+        if changed {
+            let waker = inner.waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        }
+        let guard = inner.kick.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = inner
+            .kick_cv
+            .wait_timeout(guard, POLL_INTERVAL)
+            .unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+/// Reads the active comp and its selected layers through `ctx`. Runs on
+/// the poller thread, so every call dispatches through the idle hook.
+fn read_ae_snapshot(ctx: &AeContext) -> AeSnapshot {
+    let comp = match ctx.active_comp() {
+        Ok(comp) => comp,
+        Err(_) => return AeSnapshot::default(),
+    };
+    let comp_name = comp.name(ctx).ok();
+    let mut snapshot = AeSnapshot {
+        comp_name,
+        layers: Vec::new(),
+        error: None,
+    };
+    match comp.selected_layers(ctx) {
+        Ok(selected) => {
+            for layer in selected {
+                snapshot.layers.push(LayerRow {
+                    name: layer.name(ctx).unwrap_or_else(|_| "?".to_string()),
+                    label: layer.label(ctx).ok(),
+                    // Fail closed: an unreadable lock state is treated
+                    // as locked so the label picker cannot offer edits
+                    // AE may reject.
+                    locked: layer.locked(ctx).unwrap_or(true),
+                });
+            }
+        }
+        Err(e) => snapshot.error = Some(format!("selection: {e}")),
+    }
+    snapshot
 }
 
 /// The panel's CPUI application state.
@@ -80,14 +196,15 @@ pub struct PanelApp {
     layer_name: String,
     /// Last action outcome, shown under the controls.
     status: String,
-    /// Last AE snapshot; see [`AeSnapshot`].
+    /// AE snapshot cache for the current frame; refreshed from
+    /// [`Self::poller`] at the top of every `ui()` pass.
     ae: AeSnapshot,
     /// Active screen; see [`View`].
     view: View,
     /// Catalog widget state; see [`catalog`].
     catalog: CatalogState,
-    /// Throttle for [`PanelApp::refresh`].
-    last_poll: Instant,
+    /// Worker thread that reads AE state through the dispatcher queue.
+    poller: AePoller,
     /// Named widget rects from the last rendered frame, for the e2e
     /// boundary (`e2e` feature only). Keys match the `rects` map the
     /// `state` protocol command returns (`label_7`, `nav_components`,
@@ -104,6 +221,7 @@ impl PanelApp {
         host_settings.resolve(state.ae());
         #[cfg(feature = "e2e")]
         harness::init(refcon);
+        let poller = AePoller::start(state.context().clone());
         PanelApp {
             refcon,
             host_settings,
@@ -112,7 +230,7 @@ impl PanelApp {
             ae: AeSnapshot::default(),
             view: View::Labels,
             catalog: CatalogState::default(),
-            last_poll: Instant::now() - POLL_INTERVAL,
+            poller,
             #[cfg(feature = "e2e")]
             widget_rects: Vec::new(),
         }
@@ -136,49 +254,6 @@ impl PanelApp {
         unsafe { PluginState::from_global_refcon(self.refcon) }
     }
 
-    /// Re-read comp/selection state from AE. Every call is a synchronous
-    /// main-thread AEGP dispatch, so it is throttled by the caller.
-    fn refresh(&mut self) {
-        let ctx = self.state().context().clone();
-        let comp = match ctx.active_comp() {
-            Ok(comp) => comp,
-            Err(_) => {
-                self.ae = AeSnapshot::default();
-                return;
-            }
-        };
-        let comp_name = comp.name(&ctx).ok();
-        let mut snapshot = AeSnapshot {
-            comp_name,
-            layers: Vec::new(),
-            error: None,
-        };
-        match comp.selected_layers(&ctx) {
-            Ok(selected) => {
-                for layer in selected {
-                    snapshot.layers.push(LayerRow {
-                        name: layer.name(&ctx).unwrap_or_else(|_| "?".to_string()),
-                        label: layer.label(&ctx).ok(),
-                        // Fail closed: an unreadable lock state is
-                        // treated as locked so the label picker cannot
-                        // offer edits AE may reject.
-                        locked: layer.locked(&ctx).unwrap_or(true),
-                    });
-                }
-            }
-            Err(e) => snapshot.error = Some(format!("selection: {e}")),
-        }
-        self.ae = snapshot;
-    }
-
-    /// Poll AE state at most once per [`POLL_INTERVAL`].
-    fn maybe_refresh(&mut self) {
-        if self.last_poll.elapsed() >= POLL_INTERVAL {
-            self.last_poll = Instant::now();
-            self.refresh();
-        }
-    }
-
     /// Apply `label` to the current selection and report the outcome.
     fn apply_label(&mut self, label: LabelId) {
         self.status = match actions::apply_label_to_selection(self.state(), label) {
@@ -191,7 +266,7 @@ impl PanelApp {
             }
             Err(e) => format!("Failed: {e}"),
         };
-        self.refresh();
+        self.poller.kick();
     }
 
     /// Layer-label section: comp/selection summary, per-layer rows and
@@ -327,7 +402,7 @@ impl PanelApp {
                 self.status = actions::create_null_layer(self.state(), &self.layer_name)
                     .map(|_| format!("Created '{}'", logic::layer_name_or_default(&self.layer_name)))
                     .unwrap_or_else(|e| format!("Failed: {e}"));
-                self.refresh();
+                self.poller.kick();
             }
             let script_button = ghost_button(ui, "Show AE version", None, false);
             if script_button.clicked() {
@@ -359,10 +434,11 @@ impl PanelApp {
 
 impl App for PanelApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        self.maybe_refresh();
-        // Keep polling while the panel is open so AE-side selection
-        // changes show up without user input in the panel.
-        ui.request_repaint_after(POLL_INTERVAL);
+        // Hand the poller a way to request frames, then pick up whatever
+        // AE state it last read. `ui()` itself must not touch AEGP —
+        // project/item/comp reads only work inside AEGP callbacks.
+        self.poller.set_waker(ui.waker());
+        self.ae = self.poller.snapshot();
 
         #[cfg(feature = "e2e")]
         self.widget_rects.clear();
@@ -511,6 +587,7 @@ mod harness {
             with_plugin_state(|state| {
                 actions::create_null_layer(state, name)
                     .map(|_| json!({ "created": name }))
+                    .map_err(|e| e.to_string())
             })
         });
         boundary::register_invoker("apply_label", |args| {
