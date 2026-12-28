@@ -376,6 +376,63 @@ mod tests {
     }
 
     #[test]
+    fn recovery_with_one_failed_path_stays_degraded_until_both_sources_return() {
+        let t = Instant::now();
+        let mut settings = HostSettings::default();
+        // First resolution: every source fails, the fallback snapshot is
+        // kept and the state is Degraded.
+        settings.resolve_if_due(
+            t,
+            Some(true),
+            NativeAppearance::default,
+            ScriptAppearance::default,
+        );
+        assert_eq!(settings.state(), HostSettingsState::Degraded);
+        let fallback = settings.snapshot().clone();
+
+        let native_ok = || NativeAppearance {
+            panel_background: Some(rgb(0x242424)),
+            app_background: Some(rgb(0x202020)),
+            foreground: Some(rgb(0xffffff)),
+            font: Some(HostFont {
+                name: b"Test".to_vec(),
+                number: 0,
+                size: 12,
+                style: 0,
+            }),
+            ..NativeAppearance::default()
+        };
+        // At the native deadline only the native path runs; the script
+        // read still fails, so native colors apply but the state must
+        // remain Degraded — a partial recovery is not Resolved.
+        settings.resolve_if_due(t + Duration::from_secs(2), Some(true), native_ok, || {
+            panic!("script not due")
+        });
+        assert_eq!(settings.snapshot().colors.background, rgb(0x242424));
+        assert_eq!(settings.snapshot().colors.app_background, rgb(0x202020));
+        assert_eq!(settings.snapshot().script.theme, None);
+        assert_eq!(settings.state(), HostSettingsState::Degraded);
+        assert_ne!(*settings.snapshot(), fallback);
+
+        // Between deadlines nothing runs at all.
+        settings.resolve_if_due(
+            t + Duration::from_secs(3),
+            Some(true),
+            || panic!("native not due"),
+            || panic!("script not due"),
+        );
+        // At the script deadline both paths are due again (the native
+        // interval divides it); the script read finally succeeds and the
+        // state reaches Resolved.
+        settings.resolve_if_due(t + Duration::from_secs(30), Some(true), native_ok, || {
+            script_theme(HostThemeName::Dark)
+        });
+        assert_eq!(settings.snapshot().script.theme, Some(HostThemeName::Dark));
+        assert_eq!(settings.snapshot().colors.background, rgb(0x242424));
+        assert_eq!(settings.state(), HostSettingsState::Resolved);
+    }
+
+    #[test]
     fn failed_or_unreadable_colors_fall_back_and_diagnostic_changes_do_not_draw() {
         let initial =
             ThemeSnapshot::resolve(NativeAppearance::default(), ScriptAppearance::default());

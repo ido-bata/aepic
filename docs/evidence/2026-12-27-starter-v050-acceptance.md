@@ -70,3 +70,36 @@
 現時点では独立レビュー待ちの変更があり、統合候補 SHA は未確定。
 Starter distribution CI は Linux で隔離 CLI・コード生成・SDK なしの拒否を検証し、macOS では生成物の画面外試験も実行する。Linux での成功は macOS の UI 検証を代替しない。真正 SDK を使った隔離レジストリからの標準 bundle ビルドは、容量条件を満たす macOS 実行先がなく **NOT_RUN**。
 実機は操作別の認定記録がなく **BLOCKED**。未実施項目を通過扱いにしない。
+
+## #91 実機非依存の回帰試験（branch `91`）
+
+対象 SHA は `7065b2b`（branch `91` の #91 実装コミット）。`cargo test --workspace` 113 件・生成物の `cargo test` 9 件がすべて合格。以下は「反証条件」表の残り項目に対応する画面外試験で、実機・AppKit の実提示は対象外。
+
+### C3/C8/C18 — 解決から描画までの連鎖
+
+- 再現入力: `HostSettings::resolve_if_due` に初回全失敗 → native 期限のみ成功（script は失敗継続）→ script 期限で両経路成功、を時刻注入。
+- 期待差: 部分復帰では native 色だけが snapshot に入り状態は `Degraded` のまま、両経路成功で初めて `Resolved`。期限間は callback が一度も走らない。
+- 実測: `aepic-core` `recovery_with_one_failed_path_stays_degraded_until_both_sources_return` が合格。snapshot の色・script.theme・状態を各段階で照合。
+- 描画側: `aepic-panel` `resolved_colors_and_theme_name_reach_pixels` で、解決済み snapshot の native 色と script テーマ名が `project_theme` → Offscreen 画素まで到達することを確認（script Light/Dark 反転で画素が変わる）。書体名・ラベル標本・`reduced_contrast`・`allowed_themes` は診断専用で、空・不正値を含め画素と rect が不変（`empty_or_invalid_font_names_stay_diagnostic_and_never_reach_pixels`、`native_and_script_diagnostics_do_not_change_rendered_pixels`）。
+
+### C9/C19 — 画素不変と再配置
+
+- `diagnostic_readings_leave_chip_pixels_and_rects_unchanged`: native 診断値だけを変えた snapshot で、チップ3個の画素バッファと rect が完全一致。
+- `label_table_change_recolors_only_the_matching_chip`: labels 参照表の1色だけを変えると、rect は全チップ不変・画素差は該当チップのみ。
+- `used_metrics_reach_the_theme_and_relayout` / `row_height_metric_relayouts_rows_between_frames`: 実使用メトリクス（行高・基準書体サイズ）の変更は theme 経由で行高と Y 位置の再配置として画素に現れる。CPUI が同一サイズ内の自動再配置を行わない範囲は、行高メトリクスの明示的差分でのみ検証した。
+
+### C19 — 提示失敗の再試行と入力ゲート
+
+- `aepic-panel/src/presentation.rs` を新設し、frame 結果 → pixels/background 決定 → commit 成否 → retry/入力ゲートを AppKit 非依存の state machine として分離。`panel_view.rs` の実際の提示判定（`with_input_backend` → `accepts_input`、`apply_outcome` → `select`/`settle`、`try_present`）がこの決定層を通る。
+- 故障注入7件: 変換失敗後は旧 rect のクリックを遮断（`accepts_input == false`）し、新画像と現背景が揃って commit された時だけ入力復帰。背景が再度変わると stash 済み画素は破棄、resize は stash を捨てるが owed 状態は維持、legacy（背景なし）backend では retry も入力遮断もしない、失敗時は最新画素を再 stash。retry は backend の `retry_image` 再要求のみで action の重複発行経路はない。
+- **未確認範囲**: `CALayer.contents` / `backgroundColor` への実 commit、実ウィンドウでのクリック遮断、実 resize は AppKit 実機依存のため未検証。決定層の不変条件のみを保証する。
+
+### C20 + Components — 要求回数と fit 選択 UI
+
+- 生成物（`aepic new`）に `set_layer_locked` invoker を追加し、`tests/smoke.mjs` に `checkLabelCounts` を追加。混在選択（editable 1 + locked 1）で `applied=1 / skipped_locked=1`、全ロックで `applied=0 / skipped_locked=2` を確認し、`layer_labels` の独立 readback でロック層・非選択層のラベル不変を照合する。未選択・不正スロットの拒否は既存試験が担う。UI 側は選択に editable 行が無い間チップを無効化する既存ゲートを維持。
+- `catalog.rs` の fit 切替を選択 UI 経由に変更（popup の実クリック）。`fit_modes_switch_through_the_select_ui_at_narrow_widths` が 230pt / 360pt で、スクロールして Media セクションを表示した後に Contain → Stretch → Cover を順に選択し、`catalog_fit_select` / `catalog_fit_preview` の rect と preview 画素が3モードで相互に異なることを確認。fit の直書きには依存しない。
+
+### 残件
+
+- smoke.mjs の新規 `checkLabelCounts` を含む e2e 実行は実 AE セッションが必要で、画面復旧後の #93 残件で実施する。
+- AppKit 実提示・実機のテーマ追従・標準パネル比較・実 Undo は #75 / #93 に残る。

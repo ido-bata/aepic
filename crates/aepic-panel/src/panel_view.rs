@@ -39,8 +39,7 @@ use objc2_foundation::{NSObjectNSThreadPerformAdditions, NSObjectProtocol};
 use objc2_quartz_core::CATransaction;
 
 use crate::cpui_host::{CpuiHost, FrameImage, FrameOutcome, KeyInput};
-
-type Background = (f64, f64, f64);
+use crate::presentation::{Background, FramePlan, Presentation};
 
 /// Platform-side contract the view drives; implemented by [`CpuiHost`].
 pub trait PanelBackend: 'static {
@@ -118,9 +117,8 @@ struct PanelViewIvars {
     wake_deadline: Cell<Option<Instant>>,
     /// Last geometry pushed to the backend: (width, height, scale).
     geometry: Cell<(f32, f32, f32)>,
-    presented_background: Cell<Option<(f64, f64, f64)>>,
-    awaiting_image: Cell<bool>,
-    pending_image: RefCell<Option<(FrameImage, Background)>>,
+    /// Frame-presentation decision state; see [`Presentation`].
+    presentation: RefCell<Presentation>,
 }
 
 define_class!(
@@ -344,9 +342,7 @@ impl AepicPanelView {
             text_focus: Cell::new(false),
             wake_deadline: Cell::new(None),
             geometry: Cell::new((0.0, 0.0, 1.0)),
-            presented_background: Cell::new(None),
-            awaiting_image: Cell::new(false),
-            pending_image: RefCell::new(None),
+            presentation: RefCell::new(Presentation::default()),
         });
         // SAFETY: NSView's `init` signature is correct.
         unsafe { msg_send![super(this), init] }
@@ -358,7 +354,7 @@ impl AepicPanelView {
     }
 
     fn with_input_backend(&self, f: impl FnOnce(&mut dyn PanelBackend)) -> bool {
-        !self.ivars().awaiting_image.get() && self.with_backend(f).is_some()
+        self.ivars().presentation.borrow().accepts_input() && self.with_backend(f).is_some()
     }
 
     fn backend_ime_active(&self) -> bool {
@@ -393,7 +389,10 @@ impl AepicPanelView {
             .is_some()
         {
             self.ivars().geometry.set(geometry);
-            self.ivars().pending_image.take();
+            self.ivars()
+                .presentation
+                .borrow_mut()
+                .note_geometry_change();
             self.render_frame();
         }
     }
@@ -430,36 +429,27 @@ impl AepicPanelView {
         }
     }
 
-    fn apply_outcome(&self, outcome: FrameOutcome, background: Option<(f64, f64, f64)>) -> bool {
+    fn apply_outcome(&self, outcome: FrameOutcome, background: Option<Background>) -> bool {
         // Copy and cut emit text once, even when this frame needs a presentation retry.
         if let Some(text) = outcome.clipboard {
             write_clipboard(&text);
         }
-        let pending = self.ivars().pending_image.take();
-        let image = if let Some(background) = background {
-            outcome.image.or_else(|| {
-                pending
-                    .filter(|(_, previous_background)| *previous_background == background)
-                    .map(|(image, _)| image)
-            })
-        } else {
-            self.ivars().awaiting_image.set(false);
-            outcome.image
-        };
-        if !self.present_frame(image.as_ref(), background) {
-            if let Some(background) = background {
-                // Keep the pixels with their background for a platform-only retry.
-                if let Some(image) = image {
-                    self.ivars().awaiting_image.set(true);
-                    self.ivars()
-                        .pending_image
-                        .replace(Some((image, background)));
-                }
-                self.with_backend(|b| b.retry_image());
-                self.update_first_responder(outcome.ime_active);
-                self.schedule_wake(Instant::now() + Duration::from_millis(100));
-                return false;
-            }
+        let plan = self
+            .ivars()
+            .presentation
+            .borrow_mut()
+            .select(outcome.image, background);
+        let committed = self.try_present(&plan);
+        if self
+            .ivars()
+            .presentation
+            .borrow_mut()
+            .settle(plan, committed)
+        {
+            self.with_backend(|b| b.retry_image());
+            self.update_first_responder(outcome.ime_active);
+            self.schedule_wake(Instant::now() + Duration::from_millis(100));
+            return false;
         }
         self.apply_cursor(outcome.cursor);
         self.update_first_responder(outcome.ime_active);
@@ -473,23 +463,37 @@ impl AepicPanelView {
         true
     }
 
-    /// Commit pixels and their composition background together, without animation.
-    fn present_frame(
-        &self,
-        image: Option<&FrameImage>,
-        background: Option<(f64, f64, f64)>,
-    ) -> bool {
-        let changed =
-            background.filter(|&rgb| self.ivars().presented_background.get() != Some(rgb));
-        let cg_image = match image {
+    /// Commits the pre-frame fallback background through the same
+    /// presentation path as regular frames. The view is not in the window
+    /// hierarchy yet, so a missing layer simply leaves the state owed;
+    /// the first real frame settles it.
+    fn prime_background(&self, background: Option<Background>) {
+        let plan = self
+            .ivars()
+            .presentation
+            .borrow_mut()
+            .select(None, background);
+        let committed = self.try_present(&plan);
+        self.ivars()
+            .presentation
+            .borrow_mut()
+            .settle(plan, committed);
+    }
+
+    /// Commit the planned pixels and their composition background
+    /// together, without animation. Returns `false` when the platform
+    /// could not perform the commit; [`Presentation::settle`] decides
+    /// what that means for the retry and input gates.
+    fn try_present(&self, plan: &FramePlan) -> bool {
+        let cg_image = match &plan.image {
             Some(image) => match cg_image_from_frame(image) {
                 Some(image) => Some(image),
                 None => return false,
             },
-            None if self.ivars().awaiting_image.get() => return false,
+            None if plan.require_image => return false,
             None => None,
         };
-        if cg_image.is_none() && changed.is_none() {
+        if cg_image.is_none() && plan.changed_background.is_none() {
             return true;
         }
         let Some(layer) = self.layer() else {
@@ -503,12 +507,10 @@ impl AepicPanelView {
             // `setContents` retains it.
             let object = unsafe { &*(CFRetained::as_ptr(&cg_image).as_ptr() as *const AnyObject) };
             unsafe { layer.setContents(Some(object)) };
-            self.ivars().awaiting_image.set(false);
         }
-        if let Some((red, green, blue)) = changed {
+        if let Some((red, green, blue)) = plan.changed_background {
             let color = NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, 1.0);
             layer.setBackgroundColor(Some(&color.CGColor()));
-            self.ivars().presented_background.set(changed);
         }
         CATransaction::commit();
         true
@@ -781,10 +783,7 @@ pub fn install_panel(container: &NSView, mtm: MainThreadMarker, backend: Box<dyn
     // background covers the gap before the first frame lands.
     nsview.setWantsLayer(true);
     let initial_background = view.with_backend(|b| b.theme_background()).flatten();
-    view.present_frame(
-        None,
-        initial_background.or(Some((24.0 / 255.0, 24.0 / 255.0, 27.0 / 255.0))),
-    );
+    view.prime_background(initial_background.or(Some((24.0 / 255.0, 24.0 / 255.0, 27.0 / 255.0))));
 
     container.addSubview(nsview);
     // The window (and its backing scale) is known only after the view is

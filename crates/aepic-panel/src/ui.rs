@@ -66,7 +66,8 @@ pub enum ImageFit {
 }
 
 /// A square preview. Contain letterboxes; Cover clips excess pixels.
-pub fn image_preview(ui: &mut Ui<'_>, bitmap: &Bitmap, fit: ImageFit, alt: &str) {
+/// Returns the preview box's response so callers and tests can read its rect.
+pub fn image_preview(ui: &mut Ui<'_>, bitmap: &Bitmap, fit: ImageFit, alt: &str) -> Response {
     const SIDE: f32 = 120.0;
     let theme = ui.theme();
     let (width, height) = bitmap.size();
@@ -91,22 +92,24 @@ pub fn image_preview(ui: &mut Ui<'_>, bitmap: &Bitmap, fit: ImageFit, alt: &str)
             .rounded(theme.radius)
             .overflow_hidden(),
     )
-    .children(|ui| {
+    .children_with_response(|ui| {
         // Layout alignment does not center an oversized child in the clip.
         ui.image(bitmap)
             .size(width, height)
             .offset((SIDE - width) / 2.0, (SIDE - height) / 2.0)
             .alt(alt);
-    });
+    })
+    .1
 }
 
 /// Compact, single-line row. A selected row remains selected on hover.
+/// Returns the row's response so callers and tests can read its rect.
 pub fn list_row<'a>(
     ui: &mut Ui<'a>,
     snapshot: &ThemeSnapshot,
     selected: bool,
     contents: impl FnOnce(&mut Ui<'a>),
-) {
+) -> Response {
     let colors = snapshot.colors;
     let (base, hover) = if selected {
         (colors.selection, colors.selected_hover)
@@ -121,7 +124,8 @@ pub fn list_row<'a>(
         .items_center()
         .bg(color(base))
         .hover(|style| style.bg(color(hover)))
-        .children(contents);
+        .children_with_response(contents)
+        .1
 }
 
 /// A reference-color label slot. The number identifies the slot, including
@@ -211,7 +215,8 @@ fn contrasting_ink(fill: Color) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host_settings::HostSettings;
+    use crate::host_settings::{project_theme, HostSettings, ThemeSnapshot};
+    use aepic_core::host_settings::HostFont;
     use cpui::{App, Context, Key, Offscreen};
 
     struct Chips {
@@ -380,6 +385,125 @@ mod tests {
         let cropped_edge = pixel(&cover, 60, 15);
         assert!(green(cropped_edge) > red(cropped_edge));
         assert_eq!(pixel(&cover, 60, 130) >> 24, 0);
+    }
+
+    /// Three label chips at fixed ids, recording each chip's rect.
+    struct ChipStrip {
+        snapshot: ThemeSnapshot,
+        rects: [Rect; 3],
+    }
+
+    impl App for ChipStrip {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let snapshot = &self.snapshot;
+            let ids = [LabelId::NO_LABEL, LabelId::ALL[1], LabelId::ALL[2]];
+            ui.row().gap(6).children(|ui| {
+                for (i, id) in ids.iter().enumerate() {
+                    let response = label_chip(ui, snapshot, *id, false, false);
+                    self.rects[i] = response.rect();
+                }
+            });
+        }
+    }
+
+    fn render_chip_strip(snapshot: &ThemeSnapshot) -> (Vec<u32>, [Rect; 3]) {
+        let mut app = ChipStrip {
+            snapshot: snapshot.clone(),
+            rects: [Rect::default(); 3],
+        };
+        let mut ctx = Context::new(project_theme(snapshot));
+        let mut target = Offscreen::new_transparent(110.0, 34.0, 1.0).unwrap();
+        for _ in 0..4 {
+            ctx.frame(&mut target, &mut app);
+        }
+        (target.snapshot().pixels.clone(), app.rects)
+    }
+
+    /// Pixels inside `rect` of a `width`-stride buffer.
+    fn region(pixels: &[u32], width: usize, rect: Rect) -> Vec<u32> {
+        let (x0, y0) = (rect.x as usize, rect.y as usize);
+        let (w, h) = (rect.w as usize, rect.h as usize);
+        (y0..y0 + h)
+            .flat_map(|y| (x0..x0 + w).map(move |x| pixels[y * width + x]))
+            .collect()
+    }
+
+    #[test]
+    fn diagnostic_readings_leave_chip_pixels_and_rects_unchanged() {
+        let base = HostSettings::default().snapshot().clone();
+        let mut next = base.clone();
+        next.native.label_samples = Some([Some([9, 9, 9]); 17]);
+        next.native.font = Some(HostFont {
+            name: vec![0xff],
+            number: -3,
+            size: i16::MAX,
+            style: i16::MIN,
+        });
+        next.script.reduced_contrast = Some(true);
+        next.script.allowed_themes = Some(vec![aepic_core::host_settings::HostThemeName::Light]);
+        assert_eq!(project_theme(&next), project_theme(&base));
+        let (pixels_a, rects_a) = render_chip_strip(&base);
+        let (pixels_b, rects_b) = render_chip_strip(&next);
+        assert_eq!(rects_a, rects_b);
+        assert_eq!(pixels_a, pixels_b);
+    }
+
+    #[test]
+    fn label_table_change_recolors_only_the_matching_chip() {
+        let base = HostSettings::default().snapshot().clone();
+        let mut next = base.clone();
+        next.labels[1] = [u16::MAX; 3];
+        let (pixels_a, rects_a) = render_chip_strip(&base);
+        let (pixels_b, rects_b) = render_chip_strip(&next);
+        assert_eq!(rects_a, rects_b, "chip rects are layout, not palette");
+        let width = 110usize;
+        for i in 0..3 {
+            let differs =
+                region(&pixels_a, width, rects_a[i]) != region(&pixels_b, width, rects_b[i]);
+            assert_eq!(differs, i == 1, "chip {i} pixel diff");
+        }
+    }
+
+    /// Two selected rows whose rects expose the metric-driven height.
+    struct RowPair {
+        snapshot: ThemeSnapshot,
+        rects: [Rect; 2],
+    }
+
+    impl App for RowPair {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let snapshot = &self.snapshot;
+            ui.column().children(|ui| {
+                for i in 0..2 {
+                    let response = list_row(ui, snapshot, true, |ui| {
+                        ui.text(format!("row {i}")).text_sm();
+                    });
+                    self.rects[i] = response.rect();
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn row_height_metric_relayouts_rows_between_frames() {
+        let base = HostSettings::default().snapshot().clone();
+        let mut taller = base.clone();
+        taller.metrics.row_height = 40;
+        for (snapshot, expected) in [(&base, 24.0f32), (&taller, 40.0)] {
+            let mut app = RowPair {
+                snapshot: snapshot.clone(),
+                rects: [Rect::default(); 2],
+            };
+            let mut ctx = Context::new(project_theme(snapshot));
+            let mut target = Offscreen::new_transparent(200.0, 120.0, 1.0).unwrap();
+            for _ in 0..4 {
+                ctx.frame(&mut target, &mut app);
+            }
+            let (first, second) = (app.rects[0], app.rects[1]);
+            assert_eq!(first.h, expected);
+            assert_eq!(second.h, expected);
+            assert_eq!(second.y - first.y, expected);
+        }
     }
 
     #[test]
