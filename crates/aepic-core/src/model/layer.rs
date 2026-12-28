@@ -71,19 +71,36 @@ impl LabelId {
     }
 }
 
+/// AE's stable layer number, scoped to the lifetime of its project.
+/// Compare [`Layer`] values when the project or composition may change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LayerId(AEGP_LayerIDVal);
+
+impl LayerId {
+    /// The numeric identifier reported by AE, independent of name and index.
+    pub const fn raw(self) -> i32 {
+        self.0
+    }
+}
+
 /// A layer in a composition. Index ordering is the SDK's: 0-based with
 /// index 0 = the topmost layer (`AEGP_GetCompLayerByIndex` semantics).
 ///
 /// `Send + Sync`: the handle is an identity token (comp + stable layer
 /// ID), not an `AEGP_LayerH` pointer; raw handles exist only inside a
 /// dispatched call on the AE main thread.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Layer {
     pub(crate) comp: Comp,
     pub(crate) layer_id: AEGP_LayerIDVal,
 }
 
 impl Layer {
+    /// Return the captured identity without resolving or touching AE.
+    pub fn id(&self) -> LayerId {
+        LayerId(self.layer_id)
+    }
+
     /// Wrap a live `AEGP_LayerH`, capturing its stable layer ID.
     pub(crate) fn from_raw(ae: &Ae, comp: &Comp, layer_h: AEGP_LayerH) -> Result<Layer> {
         let mut id: AEGP_LayerIDVal = 0;
