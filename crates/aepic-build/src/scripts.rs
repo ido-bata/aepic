@@ -65,11 +65,16 @@ fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
         .output()
         .map_err(|e| format!("{what}: failed to spawn: {e}"))?;
     if !out.status.success() {
-        return Err(format!(
-            "{what} failed ({}):\n{}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr)
-        ));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let mut message = format!("{what} failed ({})", out.status);
+        for diagnostic in [stdout.trim_end(), stderr.trim_end()] {
+            if !diagnostic.is_empty() {
+                message.push('\n');
+                message.push_str(diagnostic);
+            }
+        }
+        return Err(message);
     }
     Ok(())
 }
@@ -1076,6 +1081,17 @@ mod lint_tests {
         let ok = strip_module_syntax("var exporter = 1;\nvar import_x = 2;\n", Path::new("t.js"))
             .unwrap();
         assert!(ok.contains("exporter"));
+    }
+
+    #[test]
+    fn run_reports_stdout_and_stderr() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg("echo tsc-out-line; echo tsc-err-line >&2; exit 2");
+        let err = run(&mut cmd, "tsc --noEmit").unwrap_err();
+        assert!(err.contains("tsc --noEmit failed"), "{err}");
+        assert!(err.contains("tsc-out-line"), "{err}");
+        assert!(err.contains("tsc-err-line"), "{err}");
     }
 
     #[test]
