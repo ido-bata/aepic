@@ -1,5 +1,6 @@
 mod build;
 mod doctor;
+mod idle_probe;
 mod package;
 mod process_generation;
 mod project;
