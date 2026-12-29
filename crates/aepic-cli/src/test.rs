@@ -859,38 +859,37 @@ fn wait_pid_exit(pid: u32, timeout: Duration) -> bool {
     !pid_alive(pid)
 }
 
-/// Requests `terminate`/`forceTerminate` on `pid` through
-/// NSRunningApplication. Addressed by pid — never by bundle id —
-/// because every installed AE version shares
-/// `com.adobe.AfterEffects.application`, so a bundle-id quit could hit
-/// a different version's instance.
-fn ns_terminate(pid: u32, force: bool) {
-    let method = if force { "forceTerminate" } else { "terminate" };
-    let js = format!(
-        "ObjC.import('Cocoa');\
-         var a = $.NSRunningApplication.runningApplicationWithProcessIdentifier({pid});\
-         a ? a.{method}() : false"
-    );
-    let _ = Command::new("osascript")
-        .args(["-l", "JavaScript", "-e", &js])
+/// Sends `SIGTERM` (graceful) or `SIGKILL` (force) to `pid`. Signals
+/// are addressed by pid — never by bundle id or app name — because
+/// every installed AE version shares
+/// `com.adobe.AfterEffects.application`, so a name/bundle-id quit
+/// could hit a different version's instance. The previous
+/// NSRunningApplication JXA path is unusable on current macOS:
+/// `terminate`/`forceTerminate` resolve to a boolean property instead
+/// of callable methods, and `performSelector` crashes osascript.
+fn signal_ae(pid: u32, sig: &str) {
+    let _ = Command::new("kill")
+        .args([format!("-{sig}"), pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status();
 }
 
-/// Quits the AE instance this run launched. `terminate` is the
-/// graceful path; a modal on a failed run (e.g. a save prompt) can
-/// keep the disposable instance alive, so `forceTerminate` reclaims it
-/// after the grace period — safe here because the instance holds only
-/// the e2e fixture. Returns whether the pid is gone; never blocks
-/// forever.
+/// Quits the AE instance this run launched. `SIGTERM` is the graceful
+/// path (verified to exit AE cleanly); a modal on a failed run (e.g.
+/// a save prompt) can keep the disposable instance alive, so `SIGKILL`
+/// reclaims it after the grace period — safe here because the instance
+/// holds only the e2e fixture. Returns whether the pid is gone; never
+/// blocks forever.
 fn quit_ae(pid: u32) -> bool {
     if !pid_alive(pid) {
         return true;
     }
-    ns_terminate(pid, false);
+    signal_ae(pid, "TERM");
     if wait_pid_exit(pid, QUIT_GRACE) {
         return true;
     }
-    ns_terminate(pid, true);
+    signal_ae(pid, "KILL");
     wait_pid_exit(pid, QUIT_FORCE_WAIT)
 }
 
