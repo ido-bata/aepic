@@ -8,6 +8,7 @@
 //! click <x> <y>          # primary-button click at logical panel coords
 //! scroll <x> <y> <dx> <dy>  # pixel-precise scroll with pointer at x,y
 //! key <name> [mods] [text]  # e.g. `key z cmd`, `key enter`
+//! key_text <name> [mods] [text]  # focused text input only; never forwards
 //! key_os <name> [mods]   # OS-level CGEvent; reaches menu equivalents
 //! state                  # plugin state JSON (aepic_core::e2e provider)
 //! invoke <name> [json]   # named plugin invoker with JSON args

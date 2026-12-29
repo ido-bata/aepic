@@ -2,7 +2,7 @@
 // protocol and checks *falsifiable* results on real After Effects.
 //
 // Assertion routes (per the release-readiness contract):
-//   A — UI input state changes: real `click`/`key` injection at the
+//   A — UI input state changes: real `click`/`key_text` injection at the
 //       PanelBackend level changes CPUI state observable via `state`.
 //   B — AEGP operation + independent AE-side observation: plugin-side
 //       operations are confirmed through the ExtendScript DOM
@@ -18,7 +18,8 @@
 // Injection-point honesty: `click`/`key` inject at the PanelBackend /
 // CPUI dispatch level (in-process) — they exercise CPUI hit-testing,
 // action handlers, AEGP calls and responder-chain forwarding, but stop
-// below menu key equivalents. `key_os` posts a CGEvent into AE's own
+// below menu key equivalents. `key_text` never forwards and requires
+// text focus. `key_os` posts a CGEvent into AE's own
 // event stream (`NSApp.sendEvent`), the level where Cmd+Z resolves to
 // AE's Undo command — use it for shortcut assertions.
 //
@@ -289,7 +290,7 @@ async function prepareNameInput(rect) {
   const { x, y } = center(rect);
   console.log(`      name_input: view=labels rect=${JSON.stringify(rect)} center=(${x}, ${y})`);
   if (!expectOk(await cmd(`click ${x} ${y}`), 'name input click')) return false;
-  for (const line of ['key a cmd', 'key backspace']) {
+  for (const line of ['key_text a cmd', 'key_text backspace']) {
     if (!requireNameInputFocus(await state(), `before ${line}`)) return false;
     if (!expectOk(await cmd(line), line)) return false;
   }
@@ -343,16 +344,16 @@ if (fixtureReady && failures === 0 && !nameInputReady(snap)) {
   console.log(`PASS  state publishes widget rects -> ${JSON.stringify(snap.rects)}`);
 
   let typed = await prepareNameInput(snap.rects.name_input);
-  // Ack ≠ applied: after every `key` command, poll `state` until
+  // Ack ≠ applied: after every `key_text` command, poll `state` until
   // layer_name shows the expected prefix. The first divergence is
   // reported with its index — a dropped char, a focus loss, or a
   // stale snapshot stay distinguishable instead of collapsing into
   // one opaque FAIL.
   for (let i = 0; typed && i < layerName.length; i++) {
     const ch = layerName[i];
-    const res = await cmd(`key ${ch}`);
+    const res = await cmd(`key_text ${ch}`);
     if (!isOk(res)) {
-      console.log(`FAIL  key '${ch}' (index ${i}): ${res}`);
+      console.log(`FAIL  key_text '${ch}' (index ${i}): ${res}`);
       failures++;
       typed = false;
       break;
@@ -363,7 +364,7 @@ if (fixtureReady && failures === 0 && !nameInputReady(snap)) {
     let last = null;
     while (performance.now() < deadline) {
       last = await state();
-      if (!requireNameInputFocus(last, `after key '${ch}' (index ${i})`)) {
+      if (!requireNameInputFocus(last, `after key_text '${ch}' (index ${i})`)) {
         typed = false;
         break;
       }
@@ -376,7 +377,7 @@ if (fixtureReady && failures === 0 && !nameInputReady(snap)) {
     if (!typed) break;
     if (!applied) {
       console.log(
-        `FAIL  key '${ch}' (index ${i}): layer_name never became "${expected}" ` +
+        `FAIL  key_text '${ch}' (index ${i}): layer_name never became "${expected}" ` +
           `(last: ${JSON.stringify(last?.layer_name)})`
       );
       failures++;
@@ -389,7 +390,7 @@ if (fixtureReady && failures === 0 && !nameInputReady(snap)) {
     if (requireNameInputFocus(after, 'after typing')) {
       aeInputOk = after.layer_name === layerName;
       if (aeInputOk) {
-        console.log(`PASS  typed layer name via key path -> "${after.layer_name}"`);
+        console.log(`PASS  typed layer name via key_text -> "${after.layer_name}"`);
       } else {
         console.log(`FAIL  layer_name after typing: ${JSON.stringify(after.layer_name)} (expected "${layerName}")`);
         failures++;
@@ -479,8 +480,18 @@ async function runLayerCases() {
   // AE's event stream where Cmd+Z resolves to the real Undo command.
   // Verified by independent DOM observation of the layer count.
   {
-    if (!expectOk(await cmd('key tab'), 'key tab')) {
-      await dumpContext('undo_tab');
+    let s = await state();
+    if (activeLabelView(s) && s.name_input_focused === true) {
+      if (!expectOk(await cmd('key_text tab'), 'key_text tab')) {
+        await dumpContext('undo_tab');
+        return;
+      }
+      s = await state();
+    }
+    if (!activeLabelView(s) || s.name_input_focused !== false) {
+      console.log(`FAIL  cannot verify text focus left before Undo (focused=${s?.name_input_focused})`);
+      failures++;
+      await dumpContext('undo_focus');
       return;
     }
     if (!expectOk(await cmd('key_os z cmd'), 'key_os z cmd')) {
@@ -548,7 +559,7 @@ async function runLayerCases() {
     if ((await invoke('select_layers', { names }))?.selected !== 2) throw new Error('wrong selection');
 
     function matchesSelection(s, expected) {
-      return activeLabelView(s) && s.selection === 'ready' &&
+      return activeLabelView(s) && s.name_input_focused === false && s.selection === 'ready' &&
         Array.isArray(s.layers) && s.layers.length === names.length &&
         names.every((name, i) => s.layers.some(l =>
           l?.name === name && l.label === expected[i] && l.locked === false
@@ -560,6 +571,7 @@ async function runLayerCases() {
       while (performance.now() < deadline) {
         const s = await state();
         if (!activeLabelView(s)) throw new Error('active label target no longer verified');
+        if (s.name_input_focused !== false) throw new Error('name input focus is not clear');
         if (matchesSelection(s, expected)) return;
         await sleep(300);
       }

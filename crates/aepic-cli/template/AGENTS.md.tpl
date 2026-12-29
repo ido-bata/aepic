@@ -178,6 +178,9 @@ expected ID, build, and launched host. Results append to
 
 - `click <x> <y>` — primary-button click at logical panel coords
 - `key <name> [mods] [text]` — e.g. `key z cmd`, `key a hello`
+- `key_text <name> [mods] [text]` — focused panel text input only.
+  Starter requires focus on the Labels name field; the panel refuses
+  the command when text focus is absent and never forwards it to AE.
 - `key_os <name> [mods]` — OS-level CGEvent into AE's event stream;
   reaches menu key equivalents (`key` stops at the responder chain)
 - `state` — the JSON snapshot published by `ui.rs`'s harness module
@@ -195,11 +198,14 @@ expected ID, build, and launched host. Results append to
 `click`/`key` inject at the PanelBackend/CPUI dispatch level — they
 exercise CPUI hit-testing, actions, AEGP calls and responder-chain
 forwarding, but not menu key equivalents or OS-level event delivery
-(`key_os` covers that level). `session_begin` accepts only an empty,
-unsaved project. The Starter records the project and the comp it
-creates, then checks their in-process identities before editing or
-closing. Saving the project during the test blocks further edits and
-closure. Editing is refused when footage, a folder,
+(`key_os` covers that level). The Starter panel requires name-field
+focus to be cleared before any OS-level Z chord, including Undo. The
+smoke test also checks that focus has cleared before sending Undo.
+`session_begin` accepts only an empty, unsaved project. The Starter
+records the project and the comp it creates, then checks their
+in-process identities before editing or closing. Saving the project
+during the test blocks further edits and closure. Editing is refused
+when footage, a folder,
 or another non-comp item is active. The recent comp is accepted only
 when both AEGP and ExtendScript report no active item.
 `session_end` attempts to close the verified unsaved project without

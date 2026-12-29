@@ -36,7 +36,7 @@ impl Command {
                 Some(_) => Self::Edit,
                 None => Self::Unknown,
             },
-            Some("click" | "key" | "key_os" | "scroll") => Self::Edit,
+            Some("click" | "key" | "key_text" | "key_os" | "scroll") => Self::Edit,
             _ => Self::Unknown,
         }
     }
@@ -116,6 +116,30 @@ impl<P: Eq, C: Eq> Fixture<P, C> {
             ),
             Self::Idle | Self::Refused => (None, None),
         }
+    }
+}
+
+pub(crate) fn required_text_focus(line: &str) -> Option<bool> {
+    let mut words = line.split_whitespace();
+    match words.next() {
+        Some("key_text") => Some(true),
+        // Guard the physical Z key regardless of modifier aliases or trailing text.
+        Some("key_os") if words.next()?.eq_ignore_ascii_case("z") => Some(false),
+        _ => None,
+    }
+}
+
+pub(crate) fn check_text_target(
+    view: Option<&str>,
+    focused: Option<bool>,
+    expected_focus: bool,
+) -> Result<(), String> {
+    if view == Some("labels") && focused == Some(expected_focus) {
+        Ok(())
+    } else {
+        Err(format!(
+            "E2E text input focus must be {expected_focus} in the Labels view"
+        ))
     }
 }
 
@@ -253,6 +277,49 @@ mod tests {
             .authorize(Command::parse("invoke create_null"), || panic!(
                 "must not query"
             ))
+            .is_err());
+    }
+
+    #[test]
+    fn os_z_requires_cleared_focus_regardless_of_spelling() {
+        for line in [
+            "key_os Z COMMAND",
+            "key_os z cmd+cmd",
+            "key_os z cmd ignored",
+            "key_os  Z  cmd",
+            "key_os z cmd",
+            "key_os z",
+        ] {
+            assert_eq!(required_text_focus(line), Some(false), "{line:?}");
+        }
+        assert_eq!(required_text_focus("key_text a cmd"), Some(true));
+        assert_eq!(required_text_focus("key z cmd"), None);
+        assert_eq!(required_text_focus("key_os x cmd"), None);
+    }
+
+    #[test]
+    fn key_text_requires_labels_focus_and_fixture_identity() {
+        for expected in [true, false] {
+            assert!(check_text_target(Some("labels"), Some(expected), expected).is_ok());
+            for (view, focused) in [
+                (Some("components"), Some(expected)),
+                (Some("labels"), Some(!expected)),
+                (Some("labels"), None),
+                (None, Some(expected)),
+                (None, None),
+            ] {
+                assert!(check_text_target(view, focused, expected).is_err());
+            }
+        }
+        let command = Command::parse("key_text a cmd");
+        assert!(command == Command::Edit);
+        let fixture = ready();
+        assert!(fixture.authorize(command, || Ok(observation(1, 1))).is_ok());
+        assert!(fixture
+            .authorize(command, || Ok(observation(2, 1)))
+            .is_err());
+        assert!(fixture
+            .authorize(command, || Ok(observation(1, 2)))
             .is_err());
     }
 
