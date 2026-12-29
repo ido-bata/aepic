@@ -16,6 +16,8 @@ use std::sync::Mutex;
 
 use serde_json::Value;
 
+pub mod host_binding;
+
 /// Produces the JSON document `ui.state` returns to the harness.
 pub type StateProvider = fn() -> Value;
 
