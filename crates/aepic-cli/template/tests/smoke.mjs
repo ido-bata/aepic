@@ -132,7 +132,8 @@ async function dumpContext(label) {
   console.log(
     `      context(${label}): ${res} | ` +
       `state comp=${s?.comp} layer_name=${JSON.stringify(s?.layer_name)} ` +
-      `view=${s?.view} catalog_clicks=${s?.catalog?.clicks} ` +
+      `view=${s?.view} name_input_focused=${s?.name_input_focused} ` +
+      `catalog_checked=${s?.catalog?.checked} catalog_clicks=${s?.catalog?.clicks} ` +
       `button=${JSON.stringify(s?.rects?.catalog_button)} ` +
       `reset=${JSON.stringify(s?.rects?.catalog_reset)}`
   );
@@ -242,17 +243,29 @@ function nameInputReady(s) {
   return s?.comp === 'E2E Comp' && s.view === 'labels' && validRect(s.rects?.name_input);
 }
 
+function focusedNameInput(s) {
+  return nameInputReady(s) && s.name_input_focused === true;
+}
+
+function requireNameInputFocus(s, step) {
+  if (focusedNameInput(s)) return true;
+  console.log(`FAIL  ${step}: name input focus not verified (comp=${s?.comp}, view=${s?.view}, focused=${s?.name_input_focused})`);
+  failures++;
+  return false;
+}
+
 async function prepareNameInput(rect) {
   const { x, y } = center(rect);
-  for (const line of [`click ${x} ${y}`, 'key a cmd', 'key backspace']) {
+  if (!expectOk(await cmd(`click ${x} ${y}`), 'name input click')) return false;
+  for (const line of ['key a cmd', 'key backspace']) {
+    if (!requireNameInputFocus(await diagState(), `before ${line}`)) return false;
     if (!expectOk(await cmd(line), line)) return false;
   }
   const deadline = Date.now() + POLL_TIMEOUT_MS;
   while (Date.now() < deadline) {
     const current = await diagState();
-    if (current?.comp === 'E2E Comp' && current.view === 'labels' && current.layer_name === '') {
-      return true;
-    }
+    if (!requireNameInputFocus(current, 'after name clear')) return false;
+    if (current.layer_name === '') return true;
     await sleep(150);
   }
   console.log('FAIL  could not verify cleared layer name');
@@ -260,11 +273,8 @@ async function prepareNameInput(rect) {
   return false;
 }
 
-// `aeInputOk` gates every AE-mutating case that depends on the typed
-// name input. When key verification fails, the destination of the
-// earlier keystrokes is unproven — dependent writes are suppressed
-// (zero writes) and only read-only diagnostics plus AE-independent
-// cases run afterwards.
+// Unproven input suppresses the remaining test actions; only
+// diagnostics, post-input health, and session cleanup still run.
 let aeInputOk = false;
 
 // Wait for published widget rects (empty on the first rendered frame).
@@ -301,18 +311,21 @@ if (fixtureReady && !nameInputReady(snap)) {
     const expected = layerName.slice(0, i + 1);
     const deadline = Date.now() + POLL_TIMEOUT_MS;
     let applied = false;
+    let last = null;
     while (Date.now() < deadline) {
-      // diagState: a transient `err` while AE is mid-switch must not
-      // count as a failure — the divergence check below reports it.
-      const s = await diagState();
-      if (s?.layer_name === expected) {
+      last = await diagState();
+      if (!requireNameInputFocus(last, `after key '${ch}' (index ${i})`)) {
+        typed = false;
+        break;
+      }
+      if (last.layer_name === expected) {
         applied = true;
         break;
       }
       await sleep(150);
     }
+    if (!typed) break;
     if (!applied) {
-      const last = await state();
       console.log(
         `FAIL  key '${ch}' (index ${i}): layer_name never became "${expected}" ` +
           `(last: ${JSON.stringify(last?.layer_name)})`
@@ -322,13 +335,17 @@ if (fixtureReady && !nameInputReady(snap)) {
       break;
     }
   }
-  const after = await state();
-  aeInputOk = typed && after?.layer_name === layerName;
-  if (aeInputOk) {
-    console.log(`PASS  typed layer name via key path -> "${after.layer_name}"`);
-  } else if (typed) {
-    console.log(`FAIL  layer_name after typing: ${JSON.stringify(after?.layer_name)} (expected "${layerName}")`);
-    failures++;
+  if (typed) {
+    const after = await diagState();
+    if (requireNameInputFocus(after, 'after typing')) {
+      aeInputOk = after.layer_name === layerName;
+      if (aeInputOk) {
+        console.log(`PASS  typed layer name via key path -> "${after.layer_name}"`);
+      } else {
+        console.log(`FAIL  layer_name after typing: ${JSON.stringify(after.layer_name)} (expected "${layerName}")`);
+        failures++;
+      }
+    }
   }
 }
 
@@ -568,8 +585,7 @@ async function runLayerCases() {
 const layersBefore = aeInputOk ? await invoke('comp_layer_count') : null;
 if (aeInputOk) snap = await state();
 if (aeInputOk && (
-  snap?.view !== 'labels' ||
-  snap.comp !== 'E2E Comp' ||
+  !focusedNameInput(snap) ||
   snap.layer_name !== layerName ||
   !validRect(snap.rects?.create_button) ||
   layersBefore?.layers !== 0
@@ -592,116 +608,102 @@ if (!aeInputOk) {
 // click a checkbox and a button and read the widget state back from the
 // `state` snapshot. No AE objects are touched by this section.
 
-if (fixtureReady) {
-  const waitView = async (name) => {
+if (aeInputOk) {
+  async function catalogFailure(key, detail) {
+    console.log(`FAIL  ${key}: ${detail}`);
+    failures++;
+    await dumpContext(key);
+  }
+
+  async function waitView(name, rectKey) {
     const deadline = Date.now() + POLL_TIMEOUT_MS;
     while (Date.now() < deadline) {
-      const s = await state();
-      if (s?.view === name) return s;
-      await sleep(300);
+      const s = await diagState();
+      if (s?.view === name && (!rectKey || validRect(s.rects?.[rectKey]))) return true;
+      await sleep(150);
     }
-    return null;
-  };
-  const clickRect = async (key) => {
+    await catalogFailure(name, rectKey ? `view or ${rectKey} rect not verified` : 'view not verified');
+    return false;
+  }
+
+  async function clickNav(key, from) {
     const deadline = Date.now() + POLL_TIMEOUT_MS;
     while (Date.now() < deadline) {
-      const s = await state();
+      const s = await diagState();
+      if (s?.view !== from) {
+        await catalogFailure(key, `expected ${from} view, got ${s?.view}`);
+        return false;
+      }
       const r = s?.rects?.[key];
       if (validRect(r)) {
         const c = center(r);
-        return expectOk(await cmd(`click ${c.x} ${c.y}`), key);
+        if (expectOk(await cmd(`click ${c.x} ${c.y}`), key)) return true;
+        await dumpContext(key);
+        return false;
       }
-      await sleep(300);
+      await sleep(150);
     }
+    await catalogFailure(key, 'valid navigation rect never appeared');
     return false;
-  };
-
-  const snap = await state();
-  if (snap?.view !== 'labels') {
-    console.log(`FAIL  expected labels view, got ${snap?.view}`);
-    failures++;
-  } else {
-    console.log('PASS  default view is labels');
   }
 
-  if (await clickRect('nav_components')) {
-    const s = await waitView('components');
-    if (s !== null) {
-      console.log('PASS  nav switches to components catalog');
-      // Fresh catalog rects must be published for this view.
-      if ((await state())?.rects?.catalog_checkbox?.w > 0) {
-        console.log('PASS  catalog widget rects published');
-      } else {
-        console.log('FAIL  catalog_checkbox rect missing');
-        failures++;
-      }
-
-      // Click the demo checkbox; widget state flips in the snapshot.
-      if (await clickRect('catalog_checkbox')) {
-        const deadline = Date.now() + POLL_TIMEOUT_MS;
-        let ok = false;
-        while (Date.now() < deadline) {
-          const s2 = await state();
-          if (s2?.catalog?.checked === true) { ok = true; break; }
-          await sleep(300);
-        }
-        if (ok) console.log('PASS  catalog checkbox toggles via UI click');
-        else { console.log('FAIL  checkbox state never flipped'); failures++; }
-      } else {
-        console.log('FAIL  catalog_checkbox rect never appeared');
-        failures++;
-      }
-
-      // Click the counter button; clicks increments.
-      if (await clickRect('catalog_button')) {
-        const deadline = Date.now() + POLL_TIMEOUT_MS;
-        let ok = false;
-        while (Date.now() < deadline) {
-          const s2 = await state();
-          if (s2?.catalog?.clicks === 1) { ok = true; break; }
-          await sleep(300);
-        }
-        if (!ok) {
-          console.log('FAIL  expected exactly one catalog click');
-          failures++;
-          await dumpContext('catalog_click');
-        } else if (await clickRect('catalog_reset') && (await state())?.catalog?.clicks === 0) {
-          console.log('PASS  catalog counter increments and resets');
-        } else {
-          console.log('FAIL  catalog reset did not clear the counter');
-          failures++;
-        }
-      } else {
-        console.log('FAIL  catalog_button rect never appeared');
-        failures++;
-      }
-
-      // Back to the label tool; label rects must be fresh again.
-      if (await clickRect('nav_labels')) {
-        const s = await waitView('labels');
-        if (s !== null && s.rects?.label_7?.w > 0) {
-          console.log('PASS  nav returns to labels view');
-        } else {
-          console.log('FAIL  labels view did not restore label rects');
-          failures++;
-        }
-      } else {
-        console.log('FAIL  nav_labels rect never appeared');
-        failures++;
-      }
-    } else {
-      console.log('FAIL  view never became components');
-      failures++;
+  async function changeWidget(key, field, expectedAfter) {
+    const s = await diagState();
+    const rect = s?.rects?.[key];
+    const before = s?.catalog?.[field];
+    const validValue = field === 'checked'
+      ? (value) => typeof value === 'boolean'
+      : (value) => Number.isSafeInteger(value) && value >= 0;
+    if (s?.view !== 'components' || !validRect(rect) || !validValue(before)) {
+      await catalogFailure(key, `invalid baseline: view=${s?.view} rect=${JSON.stringify(rect)} ${field}=${JSON.stringify(before)}`);
+      return;
     }
-  } else {
-    console.log('FAIL  nav_components rect never appeared');
-    failures++;
+    const expected = expectedAfter(before);
+    if (!validValue(expected)) {
+      await catalogFailure(key, `cannot transition from ${field}=${JSON.stringify(before)}`);
+      return;
+    }
+    const { x, y } = center(rect);
+    console.log(`      ${key}: rect=${JSON.stringify(rect)} center=(${x}, ${y}) ${field} before=${before} expected=${expected}`);
+    if (!expectOk(await cmd(`click ${x} ${y}`), key)) {
+      await dumpContext(key);
+      return;
+    }
+    const deadline = Date.now() + POLL_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const after = await diagState();
+      const observed = after?.catalog?.[field];
+      if (after?.view !== 'components' || (observed !== before && observed !== expected)) {
+        await catalogFailure(key, `unexpected state: view=${after?.view} ${field} before=${before} after=${JSON.stringify(observed)} expected=${expected}`);
+        return;
+      }
+      if (observed === expected) {
+        console.log(`PASS  ${key}: observed ${field} ${before} -> ${observed}`);
+        return observed;
+      }
+      await sleep(150);
+    }
+    await catalogFailure(key, `${field} stayed at ${before}; expected ${expected}`);
   }
+
+  async function runCatalogCases() {
+    if (!await clickNav('nav_components', 'labels') || !await waitView('components')) return;
+    console.log('PASS  nav switches to components catalog');
+    if (await changeWidget('catalog_checkbox', 'checked', (v) => !v) === undefined) return;
+    const incremented = await changeWidget('catalog_button', 'clicks', (v) => v + 1);
+    if (incremented === undefined) return;
+    if (await changeWidget('catalog_reset', 'clicks', (v) => v === incremented ? 0 : undefined) === undefined) return;
+    if (await clickNav('nav_labels', 'components') && await waitView('labels', 'label_7')) {
+      console.log('PASS  nav returns to labels view');
+    }
+  }
+
+  await runCatalogCases();
 }
 
 // --- negative path ----------------------------------------------------------
 
-{
+if (aeInputOk) {
   const errRes = await cmd('invoke definitely_not_registered');
   if (errRes?.startsWith('err ')) console.log('PASS  error path'); else { failures++; }
 }

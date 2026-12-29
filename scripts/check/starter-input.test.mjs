@@ -15,7 +15,10 @@ async function run(fault) {
   if (fault === "missing button coordinate") delete widgets.create_button.x;
   if (fault === "missing input coordinate") delete widgets.name_input.y;
   let time = 0, count = 0, name = "", fullReads = 0, clicks = 0;
-  let checked = false, view = "labels", result = Buffer.alloc(0);
+  const catalogCase = fault.startsWith("catalog:");
+  let checked = catalogCase, view = "labels", result = Buffer.alloc(0);
+  if (catalogCase) clicks = 3;
+  const logs = [];
   const commands = [];
   const stopped = new Error("fixture complete");
   let exitCode;
@@ -43,8 +46,12 @@ async function run(fault) {
       const stale = fault === "final mismatch" && fullReads === 2 ||
         fault === "stale name" && commands.includes("invoke comp_layer_count");
       const changed = fault === "changed comp" && commands.includes("invoke comp_layer_count");
+      const focused = commands.includes("click 5 5") && fault !== "ignored focus" &&
+        !(fault === "lost focus" && name === "e");
+      const staleView = fault === "catalog:wrong view" && commands.includes("click 65 5");
       return {
-        comp: changed ? "Other" : "E2E Comp", view, rects: widgets,
+        name_input_focused: focused,
+        comp: changed ? "Other" : "E2E Comp", view: staleView ? "labels" : view, rects: widgets,
         layer_name: stale ? "other" : name, catalog: { checked, clicks },
       };
     }
@@ -57,9 +64,13 @@ async function run(fault) {
       return line === "key 2" && fault === "malformed" ? "okay" : "ok";
     }
     if (line === "click 25 5" && fault === "control") throw stopped;
+    // Isolate the catalog without emulating layer creation or Undo.
+    if (line === "click 25 5" && catalogCase) return "err fixture refusal";
     if (line === "click 45 5") view = "components";
-    else if (line === "click 65 5") checked = true;
-    else if (line === "click 85 5") clicks++;
+    else if (line === "click 65 5") {
+      if (fault !== "catalog:ignored checkbox") checked = !checked;
+    }
+    else if (line === "click 85 5") clicks += fault === "catalog:double" ? 2 : 1;
     else if (line === "click 105 5") clicks = 0;
     else if (line === "click 125 5") view = "labels";
     else assert.fail(`unexpected command: ${line}`);
@@ -77,7 +88,7 @@ async function run(fault) {
     readSync: (_, buf, offset, size, pos) => result.copy(buf, offset, pos, pos + size),
   };
   const context = createContext({
-    Buffer, Date: { now: () => time }, console: { log() {} },
+    Buffer, Date: { now: () => time }, console: { log: (...args) => logs.push(args.join(" ")) },
     setTimeout(fn, ms) { time += ms; fn(); },
     process: {
       env: { AE_E2E_TRIGGER: "memory" },
@@ -92,7 +103,7 @@ async function run(fault) {
     }, { context });
   });
   await assert.rejects(script.evaluate(), (error) => error === stopped);
-  return { commands, exitCode };
+  return { commands, exitCode, logs };
 }
 
 test("verified input reaches the create button", async () => {
@@ -110,7 +121,7 @@ for (const fault of ["baseline rejected", "baseline malformed", "baseline occupi
   });
 }
 
-for (const fault of ["focus", "select all", "clear", "reject", "drop", "malformed",
+for (const fault of ["focus", "ignored focus", "lost focus", "select all", "clear", "reject", "drop", "malformed",
   "final mismatch", "stale name", "changed comp", "comp rejected", "wrong counts",
   "missing button coordinate", "missing input coordinate", "null comp result"]) {
   test(`${fault}: diagnose and close without dependent writes`, async () => {
@@ -119,8 +130,32 @@ for (const fault of ["focus", "select all", "clear", "reject", "drop", "malforme
     assert.ok(commands.includes("invoke comp_context"));
     assert.equal(commands.at(-1), "invoke session_end");
     assert.equal(commands.includes("click 25 5"), false);
+    assert.equal(commands.includes("click 45 5"), false);
+    if (fault === "ignored focus") assert.equal(commands.some(line => line.startsWith("key ")), false);
+    if (fault === "lost focus") assert.equal(commands.includes("key 2"), false);
     if (["comp rejected", "wrong counts", "null comp result"].includes(fault)) {
       assert.equal(commands.some(line => /^(click|key) /.test(line)), false);
     }
+  });
+}
+
+test("catalog observes true to false and 3 to 4 to 0", async () => {
+  const { commands, logs, exitCode } = await run("catalog:resumed");
+  assert.equal(exitCode, 1);
+  const failures = logs.filter(line => line.startsWith("FAIL"));
+  assert.equal(failures.length, 1, failures.join("\n"));
+  assert.match(failures[0], /fixture refusal/);
+  assert.deepEqual(commands.filter(line => line.startsWith("click ")).slice(2),
+    ["click 45 5", "click 65 5", "click 85 5", "click 105 5", "click 125 5"]);
+});
+
+for (const fault of ["catalog:ignored checkbox", "catalog:wrong view", "catalog:double"]) {
+  test(`${fault}: no dependent catalog actions`, async () => {
+    const { commands, logs } = await run(fault);
+    assert.ok(logs.filter(line => line.startsWith("FAIL")).length >= 2);
+    assert.ok(commands.includes("click 65 5"));
+    assert.equal(commands.includes("click 85 5"), fault === "catalog:double");
+    assert.equal(commands.includes("click 105 5"), false);
+    assert.equal(commands.at(-1), "invoke session_end");
   });
 }
