@@ -5,6 +5,55 @@ use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+const VERSION: usize = b"aepic-e2e-owner\0".len();
+
+#[cfg(target_os = "macos")]
+fn uptime_ns() -> io::Result<u64> {
+    const CLOCK_UPTIME_RAW: i32 = 8;
+    unsafe extern "C" {
+        fn clock_gettime_nsec_np(clock: i32) -> u64;
+    }
+    // SAFETY: CLOCK_UPTIME_RAW is a Darwin clock identifier.
+    let now = unsafe { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) };
+    if now == 0 {
+        return Err(io::Error::other("E2E uptime clock unavailable"));
+    }
+    Ok(now)
+}
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+fn uptime_ns() -> io::Result<u64> {
+    #[repr(C)]
+    struct Timespec {
+        seconds: i64,
+        nanos: i64,
+    }
+    unsafe extern "C" {
+        fn clock_gettime(clock: i32, time: *mut Timespec) -> i32;
+    }
+    let mut time = Timespec {
+        seconds: 0,
+        nanos: 0,
+    };
+    // SAFETY: CLOCK_MONOTONIC is 1 and the output matches the 64-bit ABI.
+    if unsafe { clock_gettime(1, &mut time) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(time.seconds as u64 * 1_000_000_000 + time.nanos as u64)
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "linux", target_pointer_width = "64")
+)))]
+fn uptime_ns() -> io::Result<u64> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "no shared uptime clock",
+    ))
+}
 
 /// Owner record alongside the run's trigger file.
 pub fn grant_path(trigger: &Path) -> PathBuf {
@@ -51,6 +100,35 @@ impl Drop for Grant {
 /// Grants the exact plugin binding to one host generation in a private,
 /// fresh run directory. Never replaces an existing owner record.
 pub fn grant(trigger: &Path, key: &str, token: [u32; 8]) -> io::Result<Grant> {
+    write_grant(trigger, record(trigger, key, token))
+}
+
+/// Grants access only until the monotonic work deadline.
+pub fn grant_until(
+    trigger: &Path,
+    key: &str,
+    token: [u32; 8],
+    until: Instant,
+) -> io::Result<Grant> {
+    let uptime = uptime_ns()?;
+    let remaining = until.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "E2E grant deadline expired",
+        ));
+    }
+    let expiry = u64::try_from(remaining.as_nanos())
+        .ok()
+        .and_then(|ns| uptime.checked_add(ns))
+        .ok_or_else(|| io::Error::other("E2E grant deadline overflow"))?;
+    let mut bytes = record(trigger, key, token);
+    bytes[VERSION] = 2;
+    bytes.extend(expiry.to_le_bytes());
+    write_grant(trigger, bytes)
+}
+
+fn write_grant(trigger: &Path, bytes: Vec<u8>) -> io::Result<Grant> {
     let path = grant_path(trigger);
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -58,18 +136,20 @@ pub fn grant(trigger: &Path, key: &str, token: [u32; 8]) -> io::Result<Grant> {
     options.mode(0o600);
     let mut file = options.open(&path)?;
     let grant = Grant { path: Some(path) };
-    file.write_all(&record(trigger, key, token))?;
+    file.write_all(&bytes)?;
     Ok(grant)
 }
 
 /// Requires the complete owner record for this path, plugin binding, and host.
 pub fn permits(trigger: &Path, key: &str, token: [u32; 8]) -> bool {
     let path = grant_path(trigger);
-    let expected = record(trigger, key, token);
+    let mut expected = record(trigger, key, token);
+    let v1 = expected.len() as u64;
+    let v2 = v1 + 8;
     let Ok(entry) = fs::symlink_metadata(&path) else {
         return false;
     };
-    if !entry.is_file() || entry.len() != expected.len() as u64 {
+    if !entry.is_file() || ![v1, v2].contains(&entry.len()) {
         return false;
     }
     let Ok(file) = File::open(&path) else {
@@ -85,11 +165,27 @@ pub fn permits(trigger: &Path, key: &str, token: [u32; 8]) -> bool {
     if (entry.dev(), entry.ino()) != (opened.dev(), opened.ino()) {
         return false;
     }
-    let mut bytes = Vec::with_capacity(expected.len());
-    file.take(expected.len() as u64 + 1)
-        .read_to_end(&mut bytes)
-        .is_ok()
-        && bytes == expected
+    let mut bytes = Vec::with_capacity(v2 as usize);
+    if file.take(v2 + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 != entry.len() {
+        return false;
+    }
+    let Ok(current) = fs::symlink_metadata(&path) else {
+        return false;
+    };
+    if !current.is_file() || current.len() != entry.len() {
+        return false;
+    }
+    #[cfg(unix)]
+    if (current.dev(), current.ino()) != (entry.dev(), entry.ino()) {
+        return false;
+    }
+    if bytes.len() as u64 == v1 {
+        return bytes == expected;
+    }
+    expected[VERSION] = 2;
+    let (prefix, expiry) = bytes.split_at(expected.len());
+    prefix == expected
+        && uptime_ns().is_ok_and(|now| now < u64::from_le_bytes(expiry.try_into().unwrap()))
 }
 
 /// Returns the audit token of the process running the panel.
@@ -185,6 +281,48 @@ mod tests {
         assert!(!permits(&other, KEY, TOKEN));
         owner.revoke().unwrap();
         assert!(!permits(&trigger, KEY, TOKEN));
+    }
+
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", target_pointer_width = "64")
+    ))]
+    #[test]
+    fn expiring_record_requires_full_prefix_and_refuses_expired_or_revoked_grants() {
+        let f = Fixture::new();
+        let trigger = f.0.join("expiring.trigger");
+        let owner = grant_until(
+            &trigger,
+            KEY,
+            TOKEN,
+            Instant::now() + std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+        let path = grant_path(&trigger);
+        let bytes = fs::read(&path).unwrap();
+        let cutoff = bytes.len() - 8;
+        assert_eq!(bytes[VERSION], 2);
+        let expiry = u64::from_le_bytes(bytes[cutoff..].try_into().unwrap());
+        assert!(expiry > uptime_ns().unwrap());
+        assert!(permits(&trigger, KEY, TOKEN));
+        assert!(!permits(&trigger, "foreign", TOKEN));
+        fs::write(&path, &bytes[..cutoff]).unwrap();
+        assert!(!permits(&trigger, KEY, TOKEN));
+        let mut expired = bytes.clone();
+        expired[cutoff..].copy_from_slice(&uptime_ns().unwrap().to_le_bytes());
+        fs::write(&path, expired).unwrap();
+        assert!(!permits(&trigger, KEY, TOKEN));
+        fs::write(&path, bytes).unwrap();
+        owner.revoke().unwrap();
+        assert!(!permits(&trigger, KEY, TOKEN));
+        assert_eq!(
+            grant_until(&trigger, KEY, TOKEN, Instant::now())
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert!(!path.exists());
     }
 
     #[test]

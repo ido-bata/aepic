@@ -53,7 +53,11 @@ jobs:
           [source.candidate]
           local-registry = "$proof/registry"
           EOF
-      - name: Test panel channel isolation without launching AE
+      - uses: actions/setup-node@v4
+        if: runner.os == 'macOS'
+        with:
+          node-version: '24'
+      - name: Test panel channel isolation and CLI timeouts without launching AE
         if: runner.os == 'macOS'
         shell: bash
         run: |
@@ -62,10 +66,11 @@ jobs:
           CARGO_TARGET_DIR="$STARTER_PROOF/target" cargo test --locked --offline -p aepic-panel --features e2e --lib harness::tests:: | tee "$STARTER_PROOF/harness.log"
           grep -F 'test harness::tests::only_exact_id_and_build_bind_the_trigger ... ok' "$STARTER_PROOF/harness.log"
           grep -F 'test harness::tests::same_build_requires_owned_host_generation ... ok' "$STARTER_PROOF/harness.log"
-          CARGO_TARGET_DIR="$STARTER_PROOF/target" cargo test --locked --offline -p aepic-cli --bin aepic -- own_audit_token_matches_process_generation session_lock::tests:: | tee "$STARTER_PROOF/host-token.log"
+          CARGO_TARGET_DIR="$STARTER_PROOF/target" cargo test --locked --offline -p aepic-cli --bin aepic -- test:: | tee "$STARTER_PROOF/host-token.log"
           grep -F 'own_audit_token_matches_process_generation ... ok' "$STARTER_PROOF/host-token.log"
           grep -F 'cross_process_lock_ignores_distinct_run_temp_dirs ... ok' "$STARTER_PROOF/host-token.log"
           grep -F 'darwin_temp_root_does_not_follow_tmpdir ... ok' "$STARTER_PROOF/host-token.log"
+          grep -F 'node_deadline_matches_node_hrtime ... ok' "$STARTER_PROOF/host-token.log"
       - name: Verify generated projects and refuse plugin bundles without the SDK
         shell: bash
         env:

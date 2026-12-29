@@ -14,7 +14,7 @@ mod unsupported {
         pub(crate) fn arm_at(
             _: &str,
             _: &Path,
-            _: fn() -> Result<(), String>,
+            _: impl Fn() -> Result<(), String> + 'static,
         ) -> Result<Self, String> {
             Err("E2E plug-in placement is unsupported on this platform".into())
         }
@@ -47,14 +47,14 @@ mod native {
         workspace: Directory,
         original: Option<Tree>,
         installed: Option<Tree>,
-        require_idle: fn() -> Result<(), String>,
+        require_idle: Box<dyn Fn() -> Result<(), String>>,
     }
 
     impl InstallGuard {
         pub(crate) fn arm_at(
             plugin_name: &str,
             dir: &Path,
-            require_idle: fn() -> Result<(), String>,
+            require_idle: impl Fn() -> Result<(), String> + 'static,
         ) -> Result<Self, String> {
             safe_component(plugin_name).map_err(|e| e.to_string())?;
             let dest = dir.join(format!("{plugin_name}.bundle"));
@@ -77,12 +77,12 @@ mod native {
                 workspace,
                 original,
                 installed: None,
-                require_idle,
+                require_idle: Box::new(require_idle),
             };
 
             guard.verify_workspace().map_err(|e| guard.locate(e))?;
             if let Some(original) = &guard.original {
-                if let Err(e) = require_idle() {
+                if let Err(e) = (guard.require_idle)() {
                     return Err(guard.locate(append_cleanup(e, guard.remove_empty_workspace())));
                 }
                 if let Err(e) = rename_exclusive(&guard.dest, &guard.backup) {

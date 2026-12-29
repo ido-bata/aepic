@@ -34,6 +34,7 @@
 //! - the plugin-side `session_begin` invoker refuses to run against a
 //!   project that already has content, so user work is never modified.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
@@ -45,6 +46,7 @@ use crate::placement::InstallGuard;
 use crate::process_generation::Generation;
 use crate::project::ProjectConfig;
 
+mod child;
 mod ready;
 mod session_lock;
 use ready::wait_ready;
@@ -60,6 +62,10 @@ Environment:
   AE_E2E_READY_TIMEOUT  seconds to wait for the e2e plugin ready marker
                         (default 120; startup dialogs surface as a
                         timeout, not an extended wait)
+
+E2E exit codes: 0 reserved for proven clean success; 2 smoke passed
+but AE disappeared after TERM (not a clean quit); 1 failure.
+Invalid arguments also return 2 and print usage, without running E2E.
 ";
 
 /// How long to wait for AE launch + plugin load + panel creation.
@@ -69,6 +75,10 @@ const READY_TIMEOUT: Duration = Duration::from_secs(120);
 const PING_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long to wait for the launched AE main process to appear.
 const AE_PID_TIMEOUT: Duration = Duration::from_secs(60);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+const SMOKE_BUDGET: Duration = Duration::from_secs(300);
+const CLEANUP_BUDGET: Duration = Duration::from_secs(60);
 /// Grace period for the launched AE to quit before force-terminating
 /// the disposable instance.
 const QUIT_GRACE: Duration = Duration::from_secs(20);
@@ -138,7 +148,7 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
         eprintln!("error: no After Effects install found in /Applications");
         return ExitCode::FAILURE;
     };
-    if let Err(e) = require_idle_ae() {
+    if let Err(e) = require_idle_ae(Instant::now() + PROBE_TIMEOUT) {
         eprintln!("error: {e}");
         return ExitCode::FAILURE;
     }
@@ -158,6 +168,16 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
     // 3. Run-scoped protocol channel. The AE launch binds its path to
     //    the exact plugin ID and build. The `--stderr` log inside the
     //    run dir doubles as the launch ownership proof.
+    let ready_budget = ready_timeout();
+    let work =
+        ready_budget.checked_add(AE_PID_TIMEOUT + PING_TIMEOUT + SMOKE_BUDGET + OPEN_TIMEOUT);
+    let Some(until) = work
+        .and_then(|budget| Instant::now().checked_add(budget))
+        .filter(|until| until.checked_add(CLEANUP_BUDGET).is_some())
+    else {
+        eprintln!("error: E2E work deadline overflow");
+        return ExitCode::FAILURE;
+    };
     let run_dir = fresh_run_dir();
     if let Err(e) = create_run_dir(&run_dir) {
         eprintln!(
@@ -179,6 +199,11 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
         run_dir,
         ae: None,
         install: None,
+        until,
+        launch_attempted: false,
+        placement_failed_to_arm: false,
+        smoke: "not started",
+        grant: None,
     };
 
     // A panic inside the session (plugin install, process spawn edge)
@@ -195,6 +220,7 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
             &result,
             &ready,
             &log_path,
+            ready_budget,
         )
     })) {
         Ok(failed) => failed,
@@ -219,19 +245,27 @@ fn run_e2e_session(
     result: &Path,
     ready: &Path,
     log_path: &Path,
+    ready_budget: Duration,
 ) -> bool {
+    let until = session.until;
     let Some(plugins_dir) = cfg
         .ae_plugins_dir
         .clone()
         .or_else(bundle::default_plugins_dir)
     else {
-        eprintln!("error: no home directory for default plug-in path");
+        record_work_error(
+            &session.run_dir,
+            "no home directory for default plug-in path",
+        );
         return true;
     };
-    let guard = match InstallGuard::arm_at(&cfg.plugin_name, &plugins_dir, require_idle_ae) {
+    let guard = match InstallGuard::arm_at(&cfg.plugin_name, &plugins_dir, move || {
+        require_idle_ae(until)
+    }) {
         Ok(guard) => guard,
         Err(e) => {
-            eprintln!("error: {e}");
+            session.placement_failed_to_arm = true;
+            record_work_error(&session.run_dir, &e);
             return true;
         }
     };
@@ -239,14 +273,14 @@ fn run_e2e_session(
     let expected_build = match guard.install(bundle_path, &cfg.crate_name.replace('-', "_")) {
         Ok(bytes) => format!("{:016x}", aepic_core::harness::fnv1a64(&bytes)),
         Err(e) => {
-            eprintln!("error: {e}");
+            record_work_error(&session.run_dir, &e);
             return true;
         }
     };
 
     // Publication checks do not cover another AE starting before launch.
-    if let Err(e) = require_idle_ae() {
-        eprintln!("error: {e}");
+    if let Err(e) = require_idle_ae(until) {
+        record_work_error(&session.run_dir, &e);
         return true;
     }
 
@@ -260,99 +294,147 @@ fn run_e2e_session(
     // ready budget could not tell apart.
     let launched = Instant::now();
     println!("launching {} (background requested)", ae_app.display());
-    let ok = ae_launch_command(&cfg.id, &expected_build, trigger)
-        .arg("--stderr")
-        .arg(log_path)
-        .arg(ae_app)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !ok {
-        eprintln!("error: failed to launch After Effects");
-        return true;
-    }
-
-    let pid = match wait_fd_owned(log_path, AE_PID_TIMEOUT) {
-        Ok(Some(pid)) => pid,
-        Ok(None) => {
-            eprintln!(
-                "error: cannot prove AE ownership via writable stderr; refusing delivery and termination"
+    session.launch_attempted = true;
+    let launch = child::status(
+        ae_launch_command(&cfg.id, &expected_build, trigger)
+            .arg("--stderr")
+            .arg(log_path)
+            .arg(ae_app),
+        phase_until(until, OPEN_TIMEOUT),
+    );
+    match launch {
+        Ok(status) if status.success() => {}
+        Ok(status) => {
+            record_work_error(
+                &session.run_dir,
+                &format!("After Effects launcher returned {status}"),
             );
             return true;
         }
         Err(e) => {
-            eprintln!("error: {e}");
+            record_work_error(&session.run_dir, &format!("After Effects launcher: {e}"));
+            return true;
+        }
+    }
+
+    let pid_until = phase_until(until, AE_PID_TIMEOUT);
+    let pid = match wait_fd_owned(log_path, pid_until) {
+        Ok(Some(pid)) => pid,
+        Ok(None) => {
+            record_work_error(
+                &session.run_dir,
+                "cannot prove AE ownership via writable stderr; refusing delivery and termination",
+            );
+            return true;
+        }
+        Err(e) => {
+            record_work_error(&session.run_dir, &e);
             return true;
         }
     };
-    let ae = session.ae.insert(AeCandidate::new(pid, log_path, ae_app));
+    let candidate = AeCandidate::new(pid, log_path, ae_app, pid_until);
+    if !candidate.still_owned(pid_until) {
+        record_work_error(
+            &session.run_dir,
+            "could not verify initial AE ownership; refusing delivery and termination",
+        );
+        return true;
+    }
+    let ae = session.ae.insert(candidate);
     eprintln!(
         "e2e: AE candidate pid {pid} observed via stderr fd ({:.1}s after launch)",
         launched.elapsed().as_secs_f64()
     );
-    if !ae.still_owned() {
-        eprintln!("error: could not verify AE ownership before waiting for readiness");
-        return true;
-    }
     let Some(generation) = ae.generation else {
         return true;
     };
     let key = aepic_core::harness::trigger_env_key(&cfg.id, &expected_build);
-    let grant = match host_binding::grant(trigger, &key, generation.words()) {
+    let grant = match host_binding::grant_until(trigger, &key, generation.words(), until) {
         Ok(grant) => grant,
         Err(e) => {
-            eprintln!(
-                "error: cannot grant E2E channel at {}: {e}",
-                trigger.display()
+            record_work_error(
+                &session.run_dir,
+                &format!("cannot grant E2E channel at {}: {e}", trigger.display()),
             );
             return true;
         }
     };
-    let failed = (|| {
-        if let Err(e) = wait_ready(ready, &cfg.id, &expected_build, pid, ready_timeout()) {
-            eprintln!("error: {e}");
-            return true;
-        }
-        eprintln!(
-            "e2e: plugin ready ({:.1}s after launch)",
-            launched.elapsed().as_secs_f64()
-        );
+    session.grant = Some(grant);
+    let ready_until = phase_until(until, ready_budget);
+    if let Err(e) = wait_ready(ready, &cfg.id, &expected_build, pid, remaining(ready_until)) {
+        record_work_error(&session.run_dir, &e);
+        return true;
+    }
+    if Instant::now() >= ready_until {
+        record_work_error(&session.run_dir, "E2E ready deadline expired");
+        return true;
+    }
+    eprintln!(
+        "e2e: plugin ready ({:.1}s after launch)",
+        launched.elapsed().as_secs_f64()
+    );
 
-        // The ready marker only proves the panel's timer fired. A no-op
-        // ping through the trigger proves the AEGP idle-hook command path
-        // actually drains commands before smoke starts mutating anything.
-        if !ae.still_owned() {
-            eprintln!("error: could not verify AE ownership before idle ping");
-            return true;
-        }
-        match crate::idle_probe::start_smoke(
-            trigger,
-            result,
-            PING_TIMEOUT,
-            || ae.still_owned(),
-            || {
-                eprintln!(
-                    "e2e: idle command path verified ({:.1}s after launch)",
-                    launched.elapsed().as_secs_f64()
-                );
-                run_smoke(cfg, trigger)
-            },
-        ) {
-            Ok(passed) => !passed,
-            Err(e) => {
-                eprintln!("error: {e}");
-                true
-            }
-        }
-    })();
-    if let Err(e) = grant.revoke() {
-        eprintln!(
-            "error: cannot revoke E2E channel at {}: {e}",
-            trigger.display()
+    // The ready marker only proves the panel's timer fired. A no-op
+    // ping through the trigger proves the AEGP idle-hook command path
+    // actually drains commands before smoke starts mutating anything.
+    let ping_until = phase_until(until, PING_TIMEOUT);
+    if !ae.still_owned(ping_until) {
+        record_work_error(
+            &session.run_dir,
+            "could not verify AE ownership before idle ping",
         );
         return true;
     }
-    failed
+    match crate::idle_probe::start_smoke(
+        trigger,
+        result,
+        remaining(ping_until),
+        || ae.still_owned(ping_until),
+        || {
+            eprintln!(
+                "e2e: idle command path verified ({:.1}s after launch)",
+                launched.elapsed().as_secs_f64()
+            );
+            if Instant::now() >= ping_until {
+                record_work_error(&session.run_dir, "E2E ping handoff deadline expired");
+                return false;
+            }
+            match run_smoke(cfg, trigger, until) {
+                Ok(()) => {
+                    session.smoke = "passed";
+                    true
+                }
+                Err(e) => {
+                    session.smoke = "failed";
+                    record_work_error(&session.run_dir, &e);
+                    false
+                }
+            }
+        },
+    ) {
+        Ok(passed) => !passed,
+        Err(e) => {
+            record_work_error(&session.run_dir, &e);
+            true
+        }
+    }
+}
+
+fn remaining(until: Instant) -> Duration {
+    until.saturating_duration_since(Instant::now())
+}
+
+fn record_work_error(run_dir: &Path, error: &str) {
+    eprintln!("error: {error}");
+    if let Err(e) = std::fs::write(run_dir.join("cli-error.txt"), error) {
+        eprintln!("error: could not retain CLI diagnostic: {e}");
+    }
+}
+
+fn phase_until(until: Instant, budget: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(budget)
+        .map_or(until, |limit| limit.min(until))
 }
 
 fn ae_launch_command(id: &str, build: &str, trigger: &Path) -> Command {
@@ -361,6 +443,7 @@ fn ae_launch_command(id: &str, build: &str, trigger: &Path) -> Command {
     binding.push(trigger);
     let mut command = Command::new("open");
     command.env_remove("AE_E2E_TRIGGER");
+    command.env_remove("AE_E2E_DEADLINE_NS");
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("AE_E2E_TRIGGER_") {
             command.env_remove(name);
@@ -370,22 +453,45 @@ fn ae_launch_command(id: &str, build: &str, trigger: &Path) -> Command {
     command
 }
 
+#[cfg(target_os = "macos")]
+fn node_deadline(until: Instant) -> Result<u64, String> {
+    const CLOCK_MONOTONIC_RAW: i32 = 4;
+    unsafe extern "C" {
+        fn clock_gettime_nsec_np(clock: i32) -> u64;
+    }
+    // SAFETY: This Darwin clock matches supported libuv hrtime and includes suspend.
+    let now = unsafe { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) };
+    let ns = u64::try_from(remaining(until).as_nanos()).map_err(|_| "Node deadline overflow")?;
+    now.checked_add(ns)
+        .filter(|_| now != 0 && ns != 0)
+        .ok_or_else(|| "Node deadline invalid or elapsed".into())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn node_deadline(_: Instant) -> Result<u64, String> {
+    Err("E2E smoke deadlines are only supported on macOS".into())
+}
+
 /// Runs the project's `tests/smoke.mjs` protocol assertions.
-/// Returns `true` on success.
-fn run_smoke(cfg: &ProjectConfig, trigger: &Path) -> bool {
+fn run_smoke(cfg: &ProjectConfig, trigger: &Path, until: Instant) -> Result<(), String> {
     let script = cfg.dir.join("tests/smoke.mjs");
     if !script.is_file() {
-        eprintln!("error: {} not found", script.display());
-        return false;
+        return Err(format!("{} not found", script.display()));
     }
-    matches!(
+    let deadline = node_deadline(until)?;
+    match child::status(
         Command::new("node")
             .arg(&script)
             .arg(&cfg.dir)
             .env("AE_E2E_TRIGGER", trigger)
-            .status(),
-        Ok(s) if s.success()
-    )
+            .env("AE_E2E_DEADLINE_NS", deadline.to_string()),
+        until,
+    ) {
+        Ok(s) if s.success() && Instant::now() < until => Ok(()),
+        Ok(s) if s.success() => Err("smoke passed after the work deadline".into()),
+        Ok(s) => Err(format!("smoke returned {s}")),
+        Err(e) => Err(format!("smoke process: {e}")),
+    }
 }
 
 /// An AE candidate observed with this run's log as writable stderr.
@@ -398,38 +504,60 @@ struct AeCandidate {
     /// different start time and fails re-verification.
     started: String,
     log: PathBuf,
+    ownership_lost: Cell<bool>,
 }
 
 impl AeCandidate {
-    fn new(pid: u32, log: &Path, ae_app: &Path) -> Self {
+    fn new(pid: u32, log: &Path, ae_app: &Path, until: Instant) -> Self {
         Self {
             pid,
             generation: Generation::capture(pid),
             expected_exe: ae_app.join("Contents/MacOS/After Effects"),
-            started: process_started(pid).unwrap_or_default(),
+            started: process_started(pid, until).unwrap_or_default(),
             log: log.to_path_buf(),
+            ownership_lost: Cell::new(false),
         }
     }
 
     /// Rechecks ownership before command delivery or signaling.
-    fn still_owned(&self) -> bool {
+    fn still_owned(&self, until: Instant) -> bool {
+        if self.ownership_lost.get() {
+            return false;
+        }
+        let owned = self.verify_owner(until);
+        self.ownership_lost.set(!owned);
+        owned
+    }
+
+    fn verify_owner(&self, until: Instant) -> bool {
         let Some(generation) = self.generation else {
             return false;
         };
-        let Ok(mains) = ae_pids() else {
-            return false;
+        let mains = match ae_pids(until) {
+            Ok(mains) => mains,
+            Err(e) => {
+                eprintln!("error: ownership process list: {e}");
+                return false;
+            }
         };
         let in_ae = mains.contains(&self.pid);
         if !in_ae {
             return false;
         }
-        let holders = fd_owned_candidates(&stderr_holders(&self.log).unwrap_or_default(), &mains);
-        if !self.matches_executable(process_executable(self.pid).as_deref()) {
+        let holders = match stderr_holders(&self.log, until) {
+            Ok(holders) => fd_owned_candidates(&holders, &mains),
+            Err(e) => {
+                eprintln!("error: ownership stderr holders: {e}");
+                return false;
+            }
+        };
+        if !self.matches_executable(process_executable(self.pid, until).as_deref()) {
             return false;
         }
-        let started_now = process_started(self.pid);
+        let started_now = process_started(self.pid, until);
         self.reverify(in_ae, &holders, started_now.as_deref())
             && Generation::capture(self.pid) == Some(generation)
+            && Instant::now() < until
     }
 
     fn matches_executable(&self, actual: Option<&Path>) -> bool {
@@ -447,11 +575,21 @@ impl AeCandidate {
     }
 }
 
-fn process_executable(pid: u32) -> Option<PathBuf> {
-    let out = Command::new("ps")
-        .args(["-ww", "-p", &pid.to_string(), "-o", "comm="])
-        .output()
-        .ok()?;
+fn ps(args: &[&str], until: Instant) -> Option<std::process::Output> {
+    match child::output(
+        Command::new("ps").args(args),
+        phase_until(until, PROBE_TIMEOUT),
+    ) {
+        Ok(out) => Some(out),
+        Err(e) => {
+            eprintln!("error: {e}");
+            None
+        }
+    }
+}
+
+fn process_executable(pid: u32, until: Instant) -> Option<PathBuf> {
+    let out = ps(&["-ww", "-p", &pid.to_string(), "-o", "comm="], until)?;
     if !out.status.success() || !out.stdout.ends_with(b"\n") || !out.stderr.is_empty() {
         return None;
     }
@@ -460,11 +598,8 @@ fn process_executable(pid: u32) -> Option<PathBuf> {
 }
 
 /// Start time of `pid` (`ps -o lstart=`), used to detect PID reuse.
-fn process_started(pid: u32) -> Option<String> {
-    let out = Command::new("ps")
-        .args(["-o", "lstart=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
+fn process_started(pid: u32, until: Instant) -> Option<String> {
+    let out = ps(&["-o", "lstart=", "-p", &pid.to_string()], until)?;
     if !out.status.success() || !out.stdout.ends_with(b"\n") || !out.stderr.is_empty() {
         return None;
     }
@@ -474,18 +609,20 @@ fn process_started(pid: u32) -> Option<String> {
 
 /// PIDs with `path` open for writing on stderr. Partial `lsof` results
 /// and diagnostics are errors; exit 1 with no output means no match.
-fn stderr_holders(path: &Path) -> Result<Vec<u32>, String> {
+fn stderr_holders(path: &Path, until: Instant) -> Result<Vec<u32>, String> {
     if !path
         .try_exists()
         .map_err(|e| format!("could not check for the run stderr log: {e}"))?
     {
         return Ok(Vec::new());
     }
-    let out = Command::new("lsof")
-        .args(["-a", "-d", "2", "-Fpfa", "--"])
-        .arg(path)
-        .output()
-        .map_err(|e| format!("lsof failed to run: {e}"))?;
+    let out = child::output(
+        Command::new("lsof")
+            .args(["-a", "-d", "2", "-Fpfa", "--"])
+            .arg(path),
+        phase_until(until, PROBE_TIMEOUT),
+    )
+    .map_err(|e| format!("lsof failed to run: {e}"))?;
     match out.status.code() {
         Some(0) if out.stderr.is_empty() => {
             let fields = std::str::from_utf8(&out.stdout)
@@ -545,13 +682,14 @@ fn fd_owned_candidates(holders: &[u32], ae_main: &[u32]) -> Vec<u32> {
 /// Waits for the AE main process holding this run's `--stderr` log.
 /// Returns `Ok(None)` on timeout. Multiple candidates are ambiguous
 /// and fail closed.
-fn wait_fd_owned(log: &Path, timeout: Duration) -> Result<Option<u32>, String> {
-    let start = Instant::now();
-    loop {
-        let owned = fd_owned_candidates(&stderr_holders(log)?, &ae_pids()?);
+fn wait_fd_owned(log: &Path, until: Instant) -> Result<Option<u32>, String> {
+    while Instant::now() < until {
+        let owned = fd_owned_candidates(&stderr_holders(log, until)?, &ae_pids(until)?);
+        if Instant::now() >= until {
+            break;
+        }
         match owned.len() {
             1 => return Ok(Some(owned[0])),
-            0 if start.elapsed() >= timeout => return Ok(None),
             n if n > 1 => {
                 return Err(format!(
                     "multiple AE processes hold the run stderr log {owned:?} — \
@@ -560,8 +698,9 @@ fn wait_fd_owned(log: &Path, timeout: Duration) -> Result<Option<u32>, String> {
             }
             _ => {}
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(remaining(until).min(Duration::from_millis(500)));
     }
+    Ok(None)
 }
 
 /// Highest-versioned AE install. AE ships as either
@@ -599,11 +738,12 @@ fn find_after_effects() -> Option<PathBuf> {
 /// Coarse AE candidates for idle refusal and stderr-holder ambiguity.
 /// `pgrep -f` searches the full command line, so a match alone does not
 /// identify an executable. Exit 0 means matches; 1 means no matches.
-fn ae_pids() -> Result<Vec<u32>, String> {
-    let out = Command::new("pgrep")
-        .args(["-f", r"/Contents/MacOS/After Effects( |$)"])
-        .output()
-        .map_err(|e| format!("pgrep failed to run: {e}"))?;
+fn ae_pids(until: Instant) -> Result<Vec<u32>, String> {
+    let out = child::output(
+        Command::new("pgrep").args(["-f", r"/Contents/MacOS/After Effects( |$)"]),
+        phase_until(until, PROBE_TIMEOUT),
+    )
+    .map_err(|e| format!("pgrep failed to run: {e}"))?;
     parse_ae_pids(out.status.code(), &out.stdout, &out.stderr)
 }
 
@@ -629,16 +769,9 @@ fn parse_ae_pids(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Result<Vec<
         .collect()
 }
 
-/// Whether any process matches the coarse AE command-line pattern.
-fn ae_running() -> Result<bool, String> {
-    ae_pids().map(|pids| !pids.is_empty())
-}
-
-fn pid_present(pid: u32) -> Option<bool> {
-    let out = Command::new("ps")
-        .args(["-ax", "-o", "pid="])
-        .output()
-        .ok()?;
+/// Checks whether the PID is present in a complete process snapshot.
+fn pid_present(pid: u32, until: Instant) -> Option<bool> {
+    let out = ps(&["-ax", "-o", "pid="], until)?;
     if !out.status.success() || !out.stderr.is_empty() {
         return None;
     }
@@ -659,38 +792,35 @@ fn pid_in_snapshot(pid: u32, snapshot: &str) -> Option<bool> {
     includes_self.then_some(found)
 }
 
-fn wait_pid_exit(pid: u32, timeout: Duration) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < timeout {
-        if pid_exited(pid) {
-            return true;
+fn wait_pid_exit(pid: u32, until: Instant) -> Option<bool> {
+    while Instant::now() < until {
+        if !pid_present(pid, until)? {
+            return (Instant::now() < until).then_some(true);
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(remaining(until).min(Duration::from_millis(250)));
     }
-    pid_exited(pid)
+    Some(false)
 }
 
-fn pid_exited(pid: u32) -> bool {
-    pid_present(pid) == Some(false)
-}
-
-fn signal_ae(ae: &AeCandidate, sig: &str) -> bool {
+fn signal_ae(ae: &AeCandidate, sig: &str, until: Instant) -> bool {
     let number = match sig {
         "TERM" => 15,
         "KILL" => 9,
         _ => return false,
     };
-    ae.generation
-        .is_some_and(|generation| generation.signal(number))
+    Instant::now() < until
+        && ae
+            .generation
+            .is_some_and(|generation| generation.signal(number))
 }
 
 /// Requests termination with `SIGTERM`, which does not guarantee a
 /// clean Adobe shutdown. Escalation to `SIGKILL` requires fresh proof.
-fn quit_ae(ae: &AeCandidate) -> QuitOutcome {
+fn quit_ae(ae: &AeCandidate, until: Instant) -> QuitOutcome {
     quit_with(
-        || ae.still_owned(),
-        |sig| signal_ae(ae, sig),
-        |timeout| wait_pid_exit(ae.pid, timeout),
+        || ae.still_owned(until),
+        |sig| signal_ae(ae, sig, until),
+        |timeout| wait_pid_exit(ae.pid, phase_until(until, timeout)),
     )
 }
 
@@ -704,7 +834,7 @@ enum QuitOutcome {
 fn quit_with(
     mut owned: impl FnMut() -> bool,
     mut signal: impl FnMut(&str) -> bool,
-    mut exited: impl FnMut(Duration) -> bool,
+    mut exited: impl FnMut(Duration) -> Option<bool>,
 ) -> QuitOutcome {
     for (sig, timeout, outcome) in [
         ("TERM", QUIT_GRACE, QuitOutcome::GoneAfterTerm),
@@ -713,8 +843,10 @@ fn quit_with(
         if !owned() || !signal(sig) {
             return QuitOutcome::Unconfirmed;
         }
-        if exited(timeout) {
-            return outcome;
+        match exited(timeout) {
+            Some(true) => return outcome,
+            None => return QuitOutcome::Unconfirmed,
+            Some(false) => {}
         }
     }
     QuitOutcome::Unconfirmed
@@ -730,38 +862,89 @@ struct E2eSession {
     run_dir: PathBuf,
     ae: Option<AeCandidate>,
     install: Option<InstallGuard>,
+    until: Instant,
+    launch_attempted: bool,
+    placement_failed_to_arm: bool,
+    smoke: &'static str,
+    grant: Option<host_binding::Grant>,
+}
+
+fn completion_code(failed: bool, quit: Option<QuitOutcome>) -> ExitCode {
+    match (failed, quit) {
+        (false, None) => ExitCode::SUCCESS,
+        (false, Some(QuitOutcome::GoneAfterTerm)) => ExitCode::from(2),
+        _ => ExitCode::FAILURE,
+    }
 }
 
 impl E2eSession {
     /// Returns failure if the test run or any of its cleanup failed.
     fn finish(mut self, failed: bool) -> ExitCode {
+        let start = Instant::now();
+        let until = start.min(self.until) + CLEANUP_BUDGET;
+        let failed = failed || start >= self.until;
         let mut errors: Vec<String> = Vec::new();
-
-        if let Some(ae) = self.ae.take() {
-            match quit_ae(&ae) {
-                QuitOutcome::GoneAfterTerm => eprintln!(
-                    "e2e: pid {} disappeared after TERM; clean shutdown not verified",
-                    ae.pid
-                ),
-                QuitOutcome::GoneAfterKill => errors.push(format!(
-                    "After Effects (pid {}) required forced termination",
-                    ae.pid
-                )),
-                QuitOutcome::Unconfirmed => errors.push(format!(
-                    "could not confirm After Effects (pid {}) exited after an ownership-verified signal",
-                    ae.pid
-                )),
+        if let Some(grant) = self.grant.take() {
+            if let Err(e) = grant.revoke() {
+                errors.push(format!("cannot revoke E2E channel: {e}"));
             }
         }
 
-        if let Some(guard) = self.install.take() {
+        let launch = match (&self.ae, self.launch_attempted) {
+            (Some(_), _) => "ownership verified at launch",
+            (None, true) => "attempted; ownership unknown",
+            (None, false) => "not attempted",
+        };
+        let quit = if self.launch_attempted {
+            Some(match &self.ae {
+                Some(ae) if errors.is_empty() => quit_ae(ae, until),
+                _ => QuitOutcome::Unconfirmed,
+            })
+        } else {
+            None
+        };
+        let quit_label = match quit {
+            None => "not needed",
+            Some(QuitOutcome::GoneAfterTerm) => "gone after TERM; clean shutdown not verified",
+            Some(QuitOutcome::GoneAfterKill) => "gone after KILL",
+            Some(QuitOutcome::Unconfirmed) => "unconfirmed",
+        };
+
+        let restoration = if let Some(guard) = self.install.take() {
             if let Err(e) = guard.restore() {
                 errors.push(format!("plugin placement restore failed: {e}"));
+                "failed"
+            } else {
+                "restored"
             }
+        } else if self.placement_failed_to_arm {
+            "placement refused; inspect CLI diagnostic"
+        } else {
+            "not needed"
+        };
+        if Instant::now() >= until {
+            errors.push("E2E cleanup deadline expired".into());
         }
+        let summary = format!(
+            "e2e: launch={launch}; smoke={}; quit={quit_label}; placement={restoration}",
+            self.smoke
+        );
+        eprintln!("{summary}");
 
-        // Preserve diagnostics if the test or its cleanup has failed.
-        if failed || !errors.is_empty() {
+        let code = completion_code(
+            failed || !errors.is_empty() || (self.launch_attempted && self.smoke != "passed"),
+            quit,
+        );
+        if code != ExitCode::SUCCESS {
+            if self.launch_attempted || self.placement_failed_to_arm || !errors.is_empty() {
+                eprintln!("e2e: inspect the run and confirm AE, launcher children, and bundle placement are clear before retrying");
+            }
+            if let Err(e) = std::fs::write(
+                self.run_dir.join("outcome.txt"),
+                format!("{summary}\n{}\n", errors.join("\n")),
+            ) {
+                errors.push(format!("cannot record E2E outcomes: {e}"));
+            }
             match preserve_run_dir(&self.run_dir) {
                 Ok(path) => eprintln!("e2e diagnostics preserved at {}", path.display()),
                 Err(e) => errors.push(format!("run dir preservation failed: {e}")),
@@ -773,13 +956,16 @@ impl E2eSession {
             ));
         }
 
+        if Instant::now() >= until && !errors.iter().any(|e| e == "E2E cleanup deadline expired") {
+            errors.push("E2E cleanup deadline expired".into());
+        }
         for e in &errors {
             eprintln!("error: cleanup failed: {e}");
         }
-        if failed || !errors.is_empty() {
+        if Instant::now() >= until || !errors.is_empty() {
             ExitCode::FAILURE
         } else {
-            ExitCode::SUCCESS
+            code
         }
     }
 }
@@ -832,14 +1018,15 @@ fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
 /// Fails unless After Effects is confirmed not running — both the
 /// running check and its failure mode are treated as fatal so an
 /// in-use (or indeterminate) session is never driven.
-fn require_idle_ae() -> Result<(), String> {
-    match ae_running() {
+fn require_idle_ae(until: Instant) -> Result<(), String> {
+    match ae_pids(until).map(|pids| !pids.is_empty()) {
         Ok(true) => Err(
             "After Effects is already running; quit it before `aepic test --e2e` \
              so the run cannot touch an in-use session"
                 .to_string(),
         ),
-        Ok(false) => Ok(()),
+        Ok(false) if Instant::now() < until => Ok(()),
+        Ok(false) => Err("AE idle check completed after the work deadline".into()),
         Err(e) => Err(format!(
             "cannot check whether After Effects is running: {e}"
         )),
@@ -916,6 +1103,22 @@ mod tests {
 
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn node_deadline_matches_node_hrtime() {
+        let until = Instant::now() + Duration::from_secs(5);
+        let output = child::output(
+            Command::new("node")
+                .arg("-e")
+                .arg("const d=BigInt(process.env.AE_E2E_DEADLINE_NS); const n=process.hrtime.bigint(); \
+                      if (!(d>n && d-n<=5000000000n)) process.exit(1);")
+                .env("AE_E2E_DEADLINE_NS", node_deadline(until).unwrap().to_string()),
+            until,
+        ).unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(node_deadline(Instant::now()).is_err());
+    }
+
     #[test]
     fn ae_launch_scopes_trigger_and_removes_legacy_binding() {
         let command =
@@ -956,14 +1159,62 @@ mod tests {
             expected_exe: PathBuf::from("/Applications/AE.app/Contents/MacOS/After Effects"),
             started: started.to_string(),
             log: PathBuf::from("/nonexistent/run/ae-stderr.log"),
+            ownership_lost: Cell::new(false),
         }
     }
 
     #[test]
     fn quit_requires_captured_generation() {
         assert_eq!(
-            quit_ae(&candidate_without_generation("generation")),
+            quit_ae(
+                &candidate_without_generation("generation"),
+                Instant::now() + PROBE_TIMEOUT
+            ),
             QuitOutcome::Unconfirmed
+        );
+    }
+
+    #[test]
+    fn ownership_loss_is_latched_and_uncertain_exit_cannot_escalate() {
+        let candidate = candidate_without_generation("generation");
+        assert!(!candidate.still_owned(Instant::now()));
+        assert!(candidate.ownership_lost.get());
+        let mut signals = Vec::new();
+        let mut checks = 0;
+        let quit = quit_with(
+            || {
+                checks += 1;
+                checks == 1
+            },
+            |sig| {
+                signals.push(sig.to_owned());
+                true
+            },
+            |_| None,
+        );
+        assert_eq!(quit, QuitOutcome::Unconfirmed);
+        assert_eq!(checks, 1);
+        assert_eq!(signals, ["TERM"]);
+    }
+
+    #[test]
+    fn term_is_a_distinct_non_success_outcome() {
+        assert_eq!(completion_code(false, None), ExitCode::SUCCESS);
+        assert_eq!(
+            completion_code(false, Some(QuitOutcome::GoneAfterTerm)),
+            ExitCode::from(2)
+        );
+        assert_eq!(
+            completion_code(true, Some(QuitOutcome::GoneAfterTerm)),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            completion_code(false, Some(QuitOutcome::GoneAfterKill)),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            completion_code(false, Some(QuitOutcome::Unconfirmed)),
+            ExitCode::FAILURE
         );
     }
 
@@ -1042,7 +1293,7 @@ mod tests {
                     sent.push(sig.to_owned());
                     send_ok
                 },
-                |_| exits.next().expect("unexpected exit wait"),
+                |_| Some(exits.next().expect("unexpected exit wait")),
             );
             assert_eq!(result, expected_result);
             assert_eq!(sent, expected_signals);
@@ -1166,6 +1417,11 @@ mod tests {
                 run_dir: run_dir.clone(),
                 ae: None,
                 install: Some(install),
+                until: Instant::now() + PROBE_TIMEOUT,
+                launch_attempted: false,
+                placement_failed_to_arm: false,
+                smoke: "not started",
+                grant: None,
             };
             let expected = if failed {
                 ExitCode::FAILURE
@@ -1206,6 +1462,76 @@ mod tests {
         assert!(dest.join("result.txt").exists());
         assert!(!dir.exists());
         let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", target_pointer_width = "64")
+    ))]
+    #[test]
+    fn launch_timeout_revokes_grant_restores_bundle_and_releases_lock() {
+        use std::fs;
+        let artifacts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.tmp");
+        fs::create_dir_all(&artifacts).unwrap();
+        let root = unique_tmp_dir(&artifacts, "deadline-fixture");
+        fs::create_dir(&root).unwrap();
+        let lock = session_lock::acquire_at(&root, &root).unwrap();
+        let plugins = root.join("plugins");
+        let binary = Path::new("Contents/MacOS/demo");
+        let original = plugins.join("Demo.bundle");
+        let replacement = root.join("new.bundle");
+        for (path, bytes) in [(&original, b"old"), (&replacement, b"new")] {
+            fs::create_dir_all(path.join(binary.parent().unwrap())).unwrap();
+            fs::write(path.join(binary), bytes).unwrap();
+        }
+        let mut install = InstallGuard::arm_at("Demo", &plugins, || Ok(())).unwrap();
+        install.install(&replacement, "demo").unwrap();
+        let run_dir = root.join("run");
+        fs::create_dir(&run_dir).unwrap();
+        let trigger = run_dir.join("demo.trigger");
+        let token = [42; 8];
+        let grant =
+            host_binding::grant_until(&trigger, "test", token, Instant::now() + PROBE_TIMEOUT)
+                .unwrap();
+        assert!(host_binding::permits(&trigger, "test", token));
+        let until = Instant::now() + Duration::from_millis(80);
+        let err = child::status(Command::new("/bin/sleep").arg("0.4"), until).unwrap_err();
+        assert!(err.to_string().contains("direct child reaped"), "{err}");
+        record_work_error(&run_dir, &err.to_string());
+        let session = E2eSession {
+            run_dir,
+            ae: None,
+            install: Some(install),
+            until,
+            launch_attempted: true,
+            placement_failed_to_arm: false,
+            smoke: "not started",
+            grant: Some(grant),
+        };
+        assert_eq!(session.finish(true), ExitCode::FAILURE);
+        assert!(!host_binding::permits(&trigger, "test", token));
+        assert_eq!(fs::read(original.join(binary)).unwrap(), b"old");
+        assert_eq!(plugins.read_dir().unwrap().count(), 1);
+        let saved = root
+            .read_dir()
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.join("outcome.txt").is_file())
+            .unwrap();
+        assert!(fs::read_to_string(saved.join("outcome.txt"))
+            .unwrap()
+            .contains("quit=unconfirmed"));
+        assert!(fs::read_to_string(saved.join("cli-error.txt"))
+            .unwrap()
+            .contains("direct child reaped"));
+        assert!(saved.read_dir().unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".owner")));
+        drop(lock);
+        drop(session_lock::acquire_at(&root, &root).unwrap());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

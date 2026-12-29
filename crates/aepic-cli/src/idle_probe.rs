@@ -118,7 +118,11 @@ fn wait_pong(
     timeout: Duration,
     mut poll_wait: impl FnMut(Duration),
 ) -> Result<File, String> {
+    let started = Instant::now();
     absent(result)?;
+    if started.elapsed() >= timeout {
+        return Err("e2e ping budget exhausted before sending".into());
+    }
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -130,7 +134,6 @@ fn wait_pong(
 
     let mut pinned = None;
     let mut observed_len = 0;
-    let started = Instant::now();
     while started.elapsed() < timeout {
         if pinned.is_none() {
             pinned = open_result(result)?;
@@ -359,6 +362,22 @@ mod tests {
         ] {
             assert!(is_complete_pong(wrong).is_err(), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn exhausted_budget_does_not_publish_ping() {
+        let f = Fixture::new();
+        assert!(start_with(
+            &f.trigger,
+            &f.result,
+            Duration::ZERO,
+            |_| panic!("must not poll"),
+            |_, _| panic!("must not detach"),
+            || panic!("must not verify"),
+            || panic!("must not start smoke")
+        )
+        .is_err());
+        assert!(absent(&f.trigger).is_ok());
     }
 
     #[test]
