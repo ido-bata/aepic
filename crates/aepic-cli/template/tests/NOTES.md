@@ -15,9 +15,11 @@ creates the trigger without overwriting an existing file and accepts
 one complete reply line only after the trigger is gone. If a timeout,
 unexpected response bytes, or a filesystem error makes the response
 uncertain, the driver exits without sending anything else, including
-diagnostics or session cleanup. Replies have no request IDs: these
-checks cannot detect a same-length replacement or a forged reply
-that arrives after the pre-send check.
+diagnostics or session cleanup. The driver keeps the first response
+file open and rejects an observed change in file identity, even if
+the replacement is the same size. Replies have no request IDs: these
+checks cannot detect every rewrite of the same file between checks
+or attribute a forged reply after the pre-send check.
 
 Add assertions by appending `cmd(...)` calls — `expectOk(...)` checks
 the `ok`/`err` envelope but does not unwrap the payload (parse it out

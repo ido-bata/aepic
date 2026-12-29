@@ -206,6 +206,8 @@ async function run(fault) {
   }
 
   let pending = "";
+  let inode = 1n, onExit;
+  const stat = () => ({ dev: 1n, ino: inode, size: BigInt(result.length), isFile: () => true });
   const extra = 'ok {"items":0,"comps":0}\n';
   if (fault === "initial residue") result = Buffer.from(extra);
   const fs = {
@@ -219,9 +221,14 @@ async function run(fault) {
         return;
       }
       const text = typeof value === "string" ? value : `ok ${JSON.stringify(value)}`;
-      if (fault === "catalog:split response" && commands.length === 1) {
+      if (["catalog:split response", "early fragment", "replaced fragment", "short read"].includes(fault) &&
+          commands.length === 1) {
         result = Buffer.from(text.slice(0, 5));
         pending = text.slice(5) + "\n";
+        return;
+      }
+      if (fault === "catalog:delayed second" && commands.length === 2) {
+        pending = text + "\n";
         return;
       }
       result = Buffer.concat([result, Buffer.from(`${text}\n`)]);
@@ -230,13 +237,22 @@ async function run(fault) {
       }
       if (fault === "truncated" && commands.length === 2) result = Buffer.from("ok\n");
     },
-    statSync(path) {
-      if (path === "memory") return fault === "unconsumed trigger" ? { size: 1 } : undefined;
+    lstatSync(path) {
+      if (path === "memory") {
+        return fault === "unconsumed trigger" || (pending && ["early fragment", "catalog:delayed second"].includes(fault))
+          ? { size: 1n }
+          : undefined;
+      }
       assert.equal(path, "memory.result");
-      return result.length ? { size: result.length } : undefined;
+      if (!result.length) return undefined;
+      if (fault === "shrink during inspection") return { ...stat(), size: BigInt(result.length + 1) };
+      return fault === "symlink result" ? { ...stat(), isFile: () => false } : stat();
     },
+    fstatSync: () => ({ ...stat(), ino: 1n }),
+    constants: { O_RDONLY: 0, O_NOFOLLOW: 0x100, O_NONBLOCK: 0x4 },
     openSync: () => 1, closeSync() {},
-    readSync: (_, buf, offset, size, pos) => result.copy(buf, offset, pos, pos + size),
+    readSync: (_, buf, offset, size, pos) =>
+      result.copy(buf, offset, pos, pos + (fault === "short read" ? 3 : size)),
   };
   const context = createContext({
     Buffer, performance: { now: () => time },
@@ -246,6 +262,7 @@ async function run(fault) {
       logs.push(text);
       if (text.includes("session_begin  ->")) {
         if (fault === "between requests") result = Buffer.concat([result, Buffer.from(extra)]);
+        if (fault === "replaced between requests") inode++;
         if (fault === "disappeared") result = Buffer.alloc(0);
       }
     } },
@@ -253,13 +270,15 @@ async function run(fault) {
       time += ms;
       if (pending) {
         result = Buffer.concat([result, Buffer.from(pending)]);
+        if (fault === "replaced fragment") inode++;
         pending = "";
       }
       fn();
     },
     process: {
       env: { AE_E2E_TRIGGER: "memory" },
-      exit(code) { exitCode = code; throw stopped; },
+      on(event, callback) { assert.equal(event, "exit"); onExit = callback; },
+      exit(code) { exitCode = code; onExit?.(); throw stopped; },
     },
   });
   const script = new SourceTextModule(source, { context });
@@ -280,6 +299,12 @@ for (const [fault, expected] of [
   ["extra baseline", ["invoke session_begin"]],
   ["trailing fragment", ["invoke session_begin"]],
   ["unconsumed trigger", ["invoke session_begin"]],
+  ["early fragment", ["invoke session_begin"]],
+  ["replaced fragment", ["invoke session_begin"]],
+  ["replaced between requests", ["invoke session_begin"]],
+  ["short read", ["invoke session_begin"]],
+  ["shrink during inspection", ["invoke session_begin"]],
+  ["symlink result", ["invoke session_begin"]],
   ["between requests", ["invoke session_begin"]],
   ["disappeared", ["invoke session_begin"]],
   ["truncated", ["invoke session_begin", "invoke ae_counts"]],
@@ -296,6 +321,12 @@ test("a single split response completes without resending the request", async ()
   const { commands, exitCode } = await run("catalog:split response");
   assert.equal(exitCode, 0);
   assert.equal(commands.filter(line => line === "invoke session_begin").length, 1);
+});
+
+test("a pending second request can leave the first reply unchanged", async () => {
+  const { commands, exitCode } = await run("catalog:delayed second");
+  assert.equal(exitCode, 0);
+  assert.equal(commands.filter(line => line.startsWith("invoke new_comp ")).length, 1);
 });
 
 test("verified input reaches the create button", async () => {
