@@ -14,8 +14,10 @@
 //!   fails closed on any `pgrep` error;
 //! - the protocol channel is run-scoped
 //!   (`$TMPDIR/aepic-e2e-run-<run>/<plugin>.trigger`) and is granted
-//!   to the AE launch via `AE_E2E_TRIGGER_V2_<build>_<hex UTF-8 plugin id>`
-//!   in `open --env`. Panels without their matching binding stay inert
+//!   to the AE launch via `AE_E2E_TRIGGER_V3_<build>_<hex UTF-8 plugin id>`
+//!   in `open --env`. The CLI grants the channel to the verified AE
+//!   generation via a run-local `.owner` record and revokes it before
+//!   cleanup. Panels without their matching binding stay inert
 //!   (no ready marker, no drain, no result writes). The unscoped
 //!   `AE_E2E_TRIGGER` is passed only to the Node smoke runner;
 //! - ownership requires a sole writable stderr holder for the run log,
@@ -38,6 +40,7 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 use aepic_build::bundle;
+use aepic_core::harness::host_binding;
 
 use crate::placement::InstallGuard;
 use crate::process_generation::Generation;
@@ -153,7 +156,7 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
     //    the exact plugin ID and build. The `--stderr` log inside the
     //    run dir doubles as the launch ownership proof.
     let run_dir = fresh_run_dir();
-    if let Err(e) = std::fs::create_dir_all(&run_dir) {
+    if let Err(e) = create_run_dir(&run_dir) {
         eprintln!(
             "error: cannot create e2e run dir {}: {e}",
             run_dir.display()
@@ -290,41 +293,65 @@ fn run_e2e_session(
         eprintln!("error: could not verify AE ownership before waiting for readiness");
         return true;
     }
-    if let Err(e) = wait_ready(ready, &cfg.id, &expected_build, pid, ready_timeout()) {
-        eprintln!("error: {e}");
+    let Some(generation) = ae.generation else {
         return true;
-    }
-    eprintln!(
-        "e2e: plugin ready ({:.1}s after launch)",
-        launched.elapsed().as_secs_f64()
-    );
-
-    // The ready marker only proves the panel's timer fired. A no-op
-    // ping through the trigger proves the AEGP idle-hook command path
-    // actually drains commands before smoke starts mutating anything.
-    if !ae.still_owned() {
-        eprintln!("error: could not verify AE ownership before idle ping");
-        return true;
-    }
-    match crate::idle_probe::start_smoke(
-        trigger,
-        result,
-        PING_TIMEOUT,
-        || ae.still_owned(),
-        || {
-            eprintln!(
-                "e2e: idle command path verified ({:.1}s after launch)",
-                launched.elapsed().as_secs_f64()
-            );
-            run_smoke(cfg, trigger)
-        },
-    ) {
-        Ok(passed) => !passed,
+    };
+    let key = aepic_core::harness::trigger_env_key(&cfg.id, &expected_build);
+    let grant = match host_binding::grant(trigger, &key, generation.words()) {
+        Ok(grant) => grant,
         Err(e) => {
-            eprintln!("error: {e}");
-            true
+            eprintln!(
+                "error: cannot grant E2E channel at {}: {e}",
+                trigger.display()
+            );
+            return true;
         }
+    };
+    let failed = (|| {
+        if let Err(e) = wait_ready(ready, &cfg.id, &expected_build, pid, ready_timeout()) {
+            eprintln!("error: {e}");
+            return true;
+        }
+        eprintln!(
+            "e2e: plugin ready ({:.1}s after launch)",
+            launched.elapsed().as_secs_f64()
+        );
+
+        // The ready marker only proves the panel's timer fired. A no-op
+        // ping through the trigger proves the AEGP idle-hook command path
+        // actually drains commands before smoke starts mutating anything.
+        if !ae.still_owned() {
+            eprintln!("error: could not verify AE ownership before idle ping");
+            return true;
+        }
+        match crate::idle_probe::start_smoke(
+            trigger,
+            result,
+            PING_TIMEOUT,
+            || ae.still_owned(),
+            || {
+                eprintln!(
+                    "e2e: idle command path verified ({:.1}s after launch)",
+                    launched.elapsed().as_secs_f64()
+                );
+                run_smoke(cfg, trigger)
+            },
+        ) {
+            Ok(passed) => !passed,
+            Err(e) => {
+                eprintln!("error: {e}");
+                true
+            }
+        }
+    })();
+    if let Err(e) = grant.revoke() {
+        eprintln!(
+            "error: cannot revoke E2E channel at {}: {e}",
+            trigger.display()
+        );
+        return true;
     }
+    failed
 }
 
 fn ae_launch_command(id: &str, build: &str, trigger: &Path) -> Command {
@@ -334,10 +361,7 @@ fn ae_launch_command(id: &str, build: &str, trigger: &Path) -> Command {
     let mut command = Command::new("open");
     command.env_remove("AE_E2E_TRIGGER");
     for (name, _) in std::env::vars_os() {
-        if name
-            .to_string_lossy()
-            .starts_with(aepic_core::harness::TRIGGER_ENV_PREFIX)
-        {
+        if name.to_string_lossy().starts_with("AE_E2E_TRIGGER_") {
             command.env_remove(name);
         }
     }
@@ -828,6 +852,16 @@ fn fresh_run_dir() -> PathBuf {
     unique_tmp_dir(&tmp_dir(), "aepic-e2e-run")
 }
 
+fn create_run_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir(path)
+}
+
 /// `<trigger>.result` — the plugin appends one `ok`/`err` line per
 /// command here.
 fn result_path(trigger: &Path) -> PathBuf {
@@ -976,6 +1010,19 @@ fn lock_holder_alive(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn own_audit_token_matches_process_generation() {
+        let captured = super::Generation::capture(std::process::id())
+            .unwrap()
+            .words();
+        let current = super::host_binding::current_token().unwrap();
+        assert!(
+            captured == current,
+            "current host generation differs from PID capture"
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -985,7 +1032,7 @@ mod tests {
         assert!(command.get_args().eq([
             "-g",
             "--env",
-            "AE_E2E_TRIGGER_V2_0123456789abcdef_612f62=/run dir/a_b.trigger",
+            "AE_E2E_TRIGGER_V3_0123456789abcdef_612f62=/run dir/a_b.trigger",
         ]));
         assert!(command
             .get_envs()
