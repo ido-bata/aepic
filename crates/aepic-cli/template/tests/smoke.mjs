@@ -27,6 +27,7 @@
 
 import { writeFileSync, existsSync, openSync, readSync, closeSync, statSync } from 'node:fs';
 
+const smokeStarted = performance.now();
 const trigger = process.env.AE_E2E_TRIGGER;
 if (!trigger) throw new Error('Missing AE_E2E_TRIGGER; run aepic test --e2e');
 const result = trigger + '.result';
@@ -43,8 +44,8 @@ function sleep(ms) {
 }
 
 async function waitLine(timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
     if (existsSync(result)) {
       const size = statSync(result).size;
       if (size > offset) {
@@ -193,8 +194,8 @@ function center(rect) {
 async function observeTransition(name, before, expected) {
   if (failures > 0) return null;
   const field = name === 'comp_layer_count' ? 'layers' : 'labels';
-  const deadline = Date.now() + POLL_TIMEOUT_MS;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + POLL_TIMEOUT_MS;
+  while (performance.now() < deadline) {
     const last = await invoke(name);
     if (last?.[field] === expected) return last;
     if (last?.[field] !== before) {
@@ -252,6 +253,7 @@ let fixtureReady = false;
     counts.comps === baseCounts.comps + 1
   ) {
     fixtureReady = res?.created_comp === true;
+    if (fixtureReady) console.log(`e2e: fixture ready (${(performance.now() - smokeStarted).toFixed(1)}ms after smoke start)`);
     console.log(`PASS  ae_counts observed new comp -> ${JSON.stringify(counts)}`);
   } else {
     console.log(`FAIL  ae_counts after new_comp: ${JSON.stringify(counts)} (expected items=${baseCounts.items + 1}, comps=${baseCounts.comps + 1})`);
@@ -291,8 +293,8 @@ async function prepareNameInput(rect) {
     if (!requireNameInputFocus(await state(), `before ${line}`)) return false;
     if (!expectOk(await cmd(line), line)) return false;
   }
-  const deadline = Date.now() + POLL_TIMEOUT_MS;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + POLL_TIMEOUT_MS;
+  while (performance.now() < deadline) {
     const current = await state();
     if (!requireNameInputFocus(current, 'after name clear')) return false;
     if (current.layer_name === '') return true;
@@ -310,8 +312,8 @@ let aeInputOk = false;
 // Wait for published widget rects (empty on the first rendered frame).
 let snap = null;
 if (fixtureReady && failures === 0) {
-  const deadline = Date.now() + CMD_TIMEOUT_MS;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + CMD_TIMEOUT_MS;
+  while (performance.now() < deadline) {
     snap = await state();
     if (snap === null) break;
     // A new comp can precede the panel's first poll. No input is allowed yet.
@@ -356,10 +358,10 @@ if (fixtureReady && failures === 0 && !nameInputReady(snap)) {
       break;
     }
     const expected = layerName.slice(0, i + 1);
-    const deadline = Date.now() + POLL_TIMEOUT_MS;
+    const deadline = performance.now() + POLL_TIMEOUT_MS;
     let applied = false;
     let last = null;
-    while (Date.now() < deadline) {
+    while (performance.now() < deadline) {
       last = await state();
       if (!requireNameInputFocus(last, `after key '${ch}' (index ${i})`)) {
         typed = false;
@@ -554,8 +556,8 @@ async function runLayerCases() {
     }
 
     async function waitSelection(expected) {
-      const deadline = Date.now() + POLL_TIMEOUT_MS;
-      while (Date.now() < deadline) {
+      const deadline = performance.now() + POLL_TIMEOUT_MS;
+      while (performance.now() < deadline) {
         const s = await state();
         if (!activeLabelView(s)) throw new Error('active label target no longer verified');
         if (matchesSelection(s, expected)) return;
@@ -696,8 +698,8 @@ if (aeInputOk && failures === 0) {
   }
 
   async function waitView(from, name, rectKey) {
-    const deadline = Date.now() + POLL_TIMEOUT_MS;
-    while (Date.now() < deadline) {
+    const deadline = performance.now() + POLL_TIMEOUT_MS;
+    while (performance.now() < deadline) {
       const s = await state();
       if (s === null) {
         await dumpContext(name);
@@ -715,8 +717,8 @@ if (aeInputOk && failures === 0) {
   }
 
   async function clickNav(key, from) {
-    const deadline = Date.now() + POLL_TIMEOUT_MS;
-    while (Date.now() < deadline) {
+    const deadline = performance.now() + POLL_TIMEOUT_MS;
+    while (performance.now() < deadline) {
       const s = await state();
       if (s === null) {
         await dumpContext(key);
@@ -766,8 +768,8 @@ if (aeInputOk && failures === 0) {
       await dumpContext(key);
       return;
     }
-    const deadline = Date.now() + POLL_TIMEOUT_MS;
-    while (Date.now() < deadline) {
+    const deadline = performance.now() + POLL_TIMEOUT_MS;
+    while (performance.now() < deadline) {
       const after = await state();
       if (after === null) {
         await dumpContext(key);

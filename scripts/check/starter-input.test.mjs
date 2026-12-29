@@ -193,7 +193,9 @@ async function run(fault) {
     readSync: (_, buf, offset, size, pos) => result.copy(buf, offset, pos, pos + size),
   };
   const context = createContext({
-    Buffer, Date: { now: () => time }, console: { log: (...args) => logs.push(args.join(" ")) },
+    Buffer, performance: { now: () => time },
+    Date: { now() { throw new Error("wall clock used for elapsed time"); } },
+    console: { log: (...args) => logs.push(args.join(" ")) },
     setTimeout(fn, ms) { time += ms; fn(); },
     process: {
       env: { AE_E2E_TRIGGER: "memory" },
@@ -285,6 +287,7 @@ test("wait for a resolved target, then observe true to false and 3 to 4 to 0", a
   assert.equal(commands[faultIndex], "state");
   const failures = logs.filter(line => line.startsWith("FAIL"));
   assert.equal(exitCode, 0, failures.join("\n"));
+  assert.equal(logs.filter(line => /^e2e: fixture ready \(\d+\.\dms after smoke start\)$/.test(line)).length, 1);
   assert.deepEqual(commands.filter(line => line.startsWith("click ")).slice(4),
     ["click 45 5", "click 65 5", "click 85 5", "click 105 5", "click 125 5"]);
 });
