@@ -178,6 +178,9 @@ expected ID, build, and launched host. Results append to
 
 - `click <x> <y>` — primary-button click at logical panel coords
 - `key <name> [mods] [text]` — e.g. `key z cmd`, `key a hello`
+- `key_text <name> [mods] [text]` — focused panel text input only.
+  Starter requires focus on the Labels name field; the panel refuses
+  the command when text focus is absent and never forwards it to AE.
 - `key_os <name> [mods]` — OS-level CGEvent into AE's event stream;
   reaches menu key equivalents (`key` stops at the responder chain)
 - `state` — the JSON snapshot published by `ui.rs`'s harness module
@@ -195,8 +198,10 @@ expected ID, build, and launched host. Results append to
 `click`/`key` inject at the PanelBackend/CPUI dispatch level — they
 exercise CPUI hit-testing, actions, AEGP calls and responder-chain
 forwarding, but not menu key equivalents or OS-level event delivery
-(`key_os` covers that level). `session_begin` refuses to run against a
-project that already has items. The Starter records the open project
+(`key_os` covers that level). The Starter smoke test and panel guard
+both verify that name-field focus has cleared before `key_os z cmd`.
+`session_begin` refuses to run against a project that already has
+items. The Starter records the open project
 and the comp it creates, then checks their in-process identities
 before editing or closing. Editing is refused when footage, a folder,
 or another non-comp item is active. The recent comp is accepted only

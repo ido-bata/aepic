@@ -408,6 +408,10 @@ impl AepicPanelView {
             self.forward_key(event);
             return true;
         }
+        self.deliver_editing_key(event)
+    }
+
+    fn deliver_editing_key(&self, event: &NSEvent) -> bool {
         if let Some(input) = key_input(event) {
             let delivered = self.with_input_backend(|b| b.key(input));
             self.render_frame();
@@ -613,7 +617,7 @@ impl AepicPanelView {
                     _ => "err scroll args must be numbers".into(),
                 }
             }
-            "key" | "key_os" => {
+            "key" | "key_text" | "key_os" => {
                 let Some(spec) = parts.next() else {
                     return format!("err {verb} needs a key name");
                 };
@@ -632,7 +636,7 @@ impl AepicPanelView {
                     // chain. Text is meaningless at this level.
                     post_os_key(spec, mods)
                 } else {
-                    self.simulate_key(spec, mods, text)
+                    self.simulate_key(spec, mods, text, verb == "key_text")
                 };
                 match result {
                     Ok(()) => "ok".into(),
@@ -679,11 +683,16 @@ impl AepicPanelView {
         Ok(())
     }
 
-    /// Synthetic `keyDown:` routed through [`Self::dispatch_key_down`], so
-    /// the E2E path exercises the same IME/forwarding decision as a real
-    /// key press (spec US3 passthrough stays covered).
+    /// Synthetic `keyDown:` normally uses the same focus and forwarding
+    /// decision as a real key press (US3). Text-only input never forwards.
     #[cfg(feature = "e2e")]
-    fn simulate_key(&self, name: &str, mods: &str, text: Option<&str>) -> Result<(), String> {
+    fn simulate_key(
+        &self,
+        name: &str,
+        mods: &str,
+        text: Option<&str>,
+        text_only: bool,
+    ) -> Result<(), String> {
         use objc2_app_kit::{NSEventType, NSGraphicsContext};
         use objc2_foundation::{NSPoint, NSString};
 
@@ -707,7 +716,16 @@ impl AepicPanelView {
                 key_code,
             )
         .ok_or_else(|| "failed to build synthetic key event".to_string())?;
-        if self.dispatch_key_down(&event) {
+        let delivered = if text_only {
+            if !self.backend_ime_active() {
+                return Err("panel text input is not focused".into());
+            }
+            self.sync_modifiers(&event);
+            self.deliver_editing_key(&event)
+        } else {
+            self.dispatch_key_down(&event)
+        };
+        if delivered {
             Ok(())
         } else {
             Err("panel key not dispatched".into())

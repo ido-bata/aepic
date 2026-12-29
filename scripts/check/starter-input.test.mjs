@@ -36,7 +36,7 @@ function layerHost() {
     if (line === "invoke comp_layer_names" || line.startsWith("invoke layers_by_name ")) {
       return { names: layers.map(l => l.name).join(";") };
     }
-    if (line === "key tab") return "ok";
+    if (line === "key_text tab") return "ok";
     if (line === "key_os z cmd") {
       assert.ok(history.length);
       layers = history.pop();
@@ -125,7 +125,7 @@ async function run(fault) {
       }
       if (fault === "catalog:null creation" && line.startsWith("invoke create_null ")) return null;
       if (fault === "catalog:wrong comp" && line === "invoke comp_info") return { name: "Probe" };
-      if (fault === "catalog:tab refused" && line === "key tab") return "err refused";
+      if (fault === "catalog:tab refused" && line === "key_text tab") return "err refused";
       if (fault === "catalog:undo refused" && line === "key_os z cmd") return "err refused";
       const response = host.reply(line);
       if (response !== undefined) return response;
@@ -143,8 +143,16 @@ async function run(fault) {
       const stale = fault === "final mismatch" && fullReads === 2 ||
         fault === "stale name" && commands.includes("invoke comp_layer_count");
       const changed = fault === "changed comp" && commands.includes("invoke comp_layer_count");
-      const focused = commands.includes("click 5 5") && fault !== "ignored focus" &&
+      let focused = commands.includes("click 5 5") && fault !== "ignored focus" &&
         !(fault === "lost focus" && name === "e");
+      if (commands.includes("click 25 5")) {
+        focused = fault === "catalog:stuck focus" ||
+          (["catalog:tab refused", "catalog:tab needed"].includes(fault) && !commands.includes("key_text tab"));
+        if (fault === "catalog:unknown focus") focused = undefined;
+        if (fault === "catalog:refocused" && commands.includes("click 145 5") && faultIndex < 0) {
+          focused = inject(true);
+        }
+      }
       const staleView = fault === "catalog:wrong view" && commands.includes("click 65 5");
       const state = {
         name_input_focused: focused,
@@ -158,12 +166,12 @@ async function run(fault) {
       return state;
     }
     if (line === "click 5 5") return fault === "focus" ? "err rejected" : "ok";
-    if (line === "key a cmd") return fault === "select all" ? "err rejected" : "ok";
-    if (line === "key backspace") return fault === "clear" ? "err rejected" : "ok";
-    if (/^key .$/.test(line)) {
-      if (line === "key 2" && fault === "reject") return "err rejected";
-      if (line !== "key 2" || fault !== "drop") name += line.slice(4);
-      return line === "key 2" && fault === "malformed" ? "okay" : "ok";
+    if (line === "key_text a cmd") return fault === "select all" ? "err rejected" : "ok";
+    if (line === "key_text backspace") return fault === "clear" ? "err rejected" : "ok";
+    if (/^key_text .$/.test(line)) {
+      if (line === "key_text 2" && fault === "reject") return "err rejected";
+      if (line !== "key_text 2" || fault !== "drop") name += line.at(-1);
+      return line === "key_text 2" && fault === "malformed" ? "okay" : "ok";
     }
     if (line === "click 25 5" && fault === "control") throw stopped;
     if (line === "click 25 5" && fault === "create refused") return "err fixture refusal";
@@ -238,16 +246,16 @@ for (const fault of ["focus", "ignored focus", "lost focus", "recent only", "sel
     assert.equal(commands.at(-1), "invoke session_end");
     assert.equal(commands.includes("click 25 5"), false);
     assert.equal(commands.includes("click 45 5"), false);
-    if (fault === "ignored focus") assert.equal(commands.some(line => line.startsWith("key ")), false);
-    if (fault === "lost focus") assert.equal(commands.includes("key 2"), false);
+    if (fault === "ignored focus") assert.equal(commands.some(line => line.startsWith("key")), false);
+    if (fault === "lost focus") assert.equal(commands.includes("key_text 2"), false);
     if (["comp rejected", "wrong counts", "null comp result", "recent only", "rounded outside"].includes(fault)) {
-      assert.equal(commands.some(line => /^(click|key) /.test(line)), false);
+      assert.equal(commands.some(line => /^(click |key)/.test(line)), false);
     }
   });
 }
 
 for (const fault of ["poll error", "missing count", "missing labels", "malformed labels", "changed control", "contradictory counts",
-  "state error", "changed selection", "selection refused", "lock refused", "wrong count"]) {
+  "state error", "changed selection", "selection refused", "lock refused", "wrong count", "refocused"]) {
   test(`${fault}: no input, mutation or restoration after uncertainty`, async () => {
     const { commands, exitCode, faultIndex } = await run(`catalog:${fault}`);
     assert.ok(faultIndex > 0);
@@ -270,21 +278,31 @@ test("a refused create click stops later inputs", async () => {
   assert.equal(commands.filter(line => /^(click|key)/.test(line)).at(-1), "click 25 5");
 });
 
-for (const fault of ["null creation", "wrong comp", "tab refused", "undo refused"]) {
+for (const fault of ["null creation", "wrong comp", "tab refused", "stuck focus", "unknown focus", "undo refused"]) {
   test(`${fault}: stop before labels and catalog`, async () => {
     const { commands, exitCode } = await run(`catalog:${fault}`);
     assert.equal(exitCode, 1);
     assert.equal(commands.includes("key_os z cmd"), fault === "undo refused");
+    assert.equal(commands.includes("key_text tab"), ["tab refused", "stuck focus"].includes(fault));
     assert.equal(commands.some(line => line.startsWith("invoke apply_label ")), false);
     assert.equal(commands.includes("click 45 5"), false);
     assert.equal(commands.at(-1), "invoke session_end");
   });
 }
 
+test("release remaining input focus once and verify it before OS Undo", async () => {
+  const { commands, exitCode } = await run("catalog:tab needed");
+  assert.equal(exitCode, 0);
+  assert.equal(commands.filter(line => line === "key_text tab").length, 1);
+  const tab = commands.indexOf("key_text tab");
+  assert.deepEqual(commands.slice(tab, tab + 3), ["key_text tab", "state", "key_os z cmd"]);
+});
+
 test("wait for a resolved target, then observe true to false and 3 to 4 to 0", async () => {
   const { commands, logs, exitCode, faultIndex } = await run("catalog:pending");
   assert.ok(faultIndex > 0);
   assert.equal(commands[faultIndex], "state");
+  assert.equal(commands.includes("key_text tab"), false);
   const failures = logs.filter(line => line.startsWith("FAIL"));
   assert.equal(exitCode, 0, failures.join("\n"));
   assert.equal(logs.filter(line => /^e2e: fixture ready \(\d+\.\dms after smoke start\)$/.test(line)).length, 1);

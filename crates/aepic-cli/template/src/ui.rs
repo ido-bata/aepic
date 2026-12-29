@@ -695,7 +695,7 @@ fn scripts_status(state: &PluginState) -> String {
 #[cfg(feature = "e2e")]
 mod harness {
     use super::*;
-    use crate::fixture::{check_target, Command, Fixture};
+    use crate::fixture::{check_target, check_text_target, Command, Fixture};
     use crate::generated::config::{PLUGIN_ID, PLUGIN_VERSION};
     use aepic_core::harness as boundary;
     use aepic_core::plugin::PluginState;
@@ -776,7 +776,26 @@ mod harness {
         if observed && result.is_err() {
             *FIXTURE.lock().map_err(|_| "E2E fixture lock poisoned")? = Fixture::Refused;
         }
-        result
+        result?;
+        let mut words = line.split_whitespace();
+        let expected_focus = match words.next() {
+            Some("key_text") => Some(true),
+            Some("key_os")
+                if (words.next(), words.next(), words.next()) == (Some("z"), Some("cmd"), None) =>
+            {
+                Some(false)
+            }
+            _ => None,
+        };
+        if let Some(expected_focus) = expected_focus {
+            let s = state_provider();
+            check_text_target(
+                s["view"].as_str(),
+                s["name_input_focused"].as_bool(),
+                expected_focus,
+            )?;
+        }
+        Ok(())
     }
 
     fn fixture_transition(
