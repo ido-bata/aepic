@@ -161,13 +161,15 @@ verifies release binaries carry no test-boundary strings. Never ship an
 ## E2E file protocol (e2e builds only)
 
 `aepic test --e2e` gives each run its own trigger path. It passes the
-path to After Effects as `AE_E2E_TRIGGER_V2_<build>_<hex UTF-8 plugin id>`,
+path to After Effects as `AE_E2E_TRIGGER_V3_<build>_<hex UTF-8 plugin id>`,
 where `build` is the executable fingerprint. The panel checks for its
-exact ID and build before polling the trigger. Without a match it does
-not write a ready marker, consume commands, or append results. The
-unscoped `AE_E2E_TRIGGER` is passed only to `tests/smoke.mjs`. Use a
-matching CLI and panel; rebuild the panel when upgrading from the
-unscoped binding.
+exact ID, build, and run-local `<trigger>.owner` record before polling.
+The CLI creates that record only after verifying the launched AE
+generation. Without a match the panel does not write a ready marker,
+consume commands, or append results. The binding does not distinguish
+duplicate panels in the same AE process. The unscoped `AE_E2E_TRIGGER`
+is passed only to `tests/smoke.mjs`. Use a matching CLI and rebuild
+the panel when upgrading the framework.
 
 Before sending commands, the CLI checks the panel's
 `ready <id> <version> <build hash> <host pid>` marker against the

@@ -17,12 +17,15 @@
 //! payloads are compact single-line JSON.
 //!
 //! `aepic test --e2e` passes a run-scoped trigger path to AE via
-//! `AE_E2E_TRIGGER_V2_<build>_<hex UTF-8 plugin id>`. The panel uses
-//! [`identify`] to select its own binding; without it the protocol is
-//! inert (no ready marker, trigger drain, or result writes).
+//! `AE_E2E_TRIGGER_V3_<build>_<hex UTF-8 plugin id>`. The panel uses
+//! [`identify`] to select its own binding and checks the CLI's `.owner`
+//! record against its current audit token. Without both, the protocol
+//! is inert (no ready marker, trigger drain, or result writes).
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+
+use aepic_core::harness::host_binding;
 
 /// `(plugin id, version, build hash)` reported in the ready marker.
 static IDENTITY: Mutex<Option<(String, String, String)>> = Mutex::new(None);
@@ -83,18 +86,18 @@ fn own_exe_path() -> Option<PathBuf> {
     None
 }
 
-/// The run-scoped trigger bound to this exact plugin ID and build.
+/// The run-scoped trigger bound to this plugin ID, build, and host generation.
 /// The filename must also be `<sanitized plugin id>.trigger`, but it
 /// cannot disambiguate IDs that sanitize to the same name.
 fn bound_trigger() -> Option<PathBuf> {
     let (id, _, build) = IDENTITY.lock().ok()?.clone()?;
     let key = aepic_core::harness::trigger_env_key(&id, &build);
-    let path = PathBuf::from(std::env::var_os(key)?);
+    let path = PathBuf::from(std::env::var_os(&key)?);
     let expected = format!("{}.trigger", aepic_core::harness::sanitize_trigger_id(&id));
     if path.file_name()?.to_str()? != expected {
         return None;
     }
-    Some(path)
+    host_binding::permits(&path, &key, host_binding::current_token()?).then_some(path)
 }
 
 /// Trigger file the harness writes; `None` when this launch was not
@@ -255,6 +258,9 @@ pub fn poll() {
     EXECUTOR.with(|slot| {
         if let Some(exec) = slot.borrow().as_ref() {
             for command in &commands {
+                if trigger_path().is_none() {
+                    break;
+                }
                 // `poll` is reached from an `extern "C"` callback; a
                 // plugin panic must not unwind into AE.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -279,9 +285,26 @@ fn reset_identity() {
 mod tests {
     use super::*;
     use aepic_core::harness::trigger_env_key;
+    use std::path::Path;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     /// Serializes tests that mutate the process environment or identity.
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn test_dir(tag: &str) -> PathBuf {
+        let parent = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.tmp");
+        std::fs::create_dir_all(&parent).unwrap();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = parent.join(format!(
+            "aepic-harness-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn command_guard_controls_executor_dispatch() {
@@ -329,10 +352,11 @@ mod tests {
         let _guard = ENV_LOCK.lock().unwrap();
         identify("com.example.test", "0.0.0");
         let key = trigger_env_key("com.example.test", &own_build_hash());
-        let dir = std::env::temp_dir().join(format!("aepic-harness-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = test_dir("bound");
         let trigger = dir.join("com.example.test.trigger");
         std::env::set_var(&key, &trigger);
+        let grant =
+            host_binding::grant(&trigger, &key, host_binding::current_token().unwrap()).unwrap();
 
         assert_eq!(trigger_path(), Some(trigger.clone()));
         let mut expected_result = trigger.clone().into_os_string();
@@ -358,6 +382,7 @@ mod tests {
         assert!(!trigger.exists(), "trigger file must be consumed");
 
         std::env::remove_var(&key);
+        grant.revoke().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -367,12 +392,12 @@ mod tests {
         let id = "com.example.weird id";
         identify(id, "0.0.0");
         let key = trigger_env_key(id, &own_build_hash());
-        let dir =
-            std::env::temp_dir().join(format!("aepic-harness-foreign-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = test_dir("foreign");
         // Even a matching key must point to the expected file name.
         let foreign = dir.join("com.example.other.trigger");
         std::env::set_var(&key, &foreign);
+        let own_token = host_binding::current_token().unwrap();
+        let foreign_grant = host_binding::grant(&foreign, &key, own_token).unwrap();
         assert!(trigger_path().is_none());
         assert!(ready_path().is_none());
         mark_ready();
@@ -380,9 +405,12 @@ mod tests {
 
         let own = dir.join("com.example.weird_id.trigger");
         std::env::set_var(&key, &own);
+        let own_grant = host_binding::grant(&own, &key, own_token).unwrap();
         assert_eq!(trigger_path(), Some(own));
 
         std::env::remove_var(&key);
+        own_grant.revoke().unwrap();
+        foreign_grant.revoke().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -390,8 +418,7 @@ mod tests {
     fn env_without_identity_stays_inert() {
         let _guard = ENV_LOCK.lock().unwrap();
         reset_identity();
-        let dir = std::env::temp_dir().join(format!("aepic-harness-noid-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = test_dir("noid");
         // Env present but `identify` never ran (foreign build, or a
         // poll before panel init): the channel must stay unbound.
         let trigger = dir.join("com.example.test.trigger");
@@ -410,13 +437,13 @@ mod tests {
         let _guard = ENV_LOCK.lock().unwrap();
         let id = "a/b";
         let build = "0123456789abcdef";
-        let dir =
-            std::env::temp_dir().join(format!("aepic-harness-binding-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = test_dir("binding");
         let trigger = dir.join("a_b.trigger");
         let ready = dir.join("a_b.trigger.ready");
         let result = dir.join("a_b.trigger.result");
         let key = trigger_env_key(id, build);
+        let grant =
+            host_binding::grant(&trigger, &key, host_binding::current_token().unwrap()).unwrap();
         let set_identity = |id: &str, build: &str| {
             *IDENTITY.lock().unwrap() = Some((id.into(), "0.0.0".into(), build.into()));
         };
@@ -442,6 +469,11 @@ mod tests {
         assert_inert();
         std::env::remove_var("AE_E2E_TRIGGER");
 
+        let legacy = "AE_E2E_TRIGGER_V2_0123456789abcdef_612f62";
+        std::env::set_var(legacy, &trigger);
+        assert_inert();
+        std::env::remove_var(legacy);
+
         std::env::set_var(&key, &trigger);
         mark_ready();
         append_result("ok ping");
@@ -456,6 +488,96 @@ mod tests {
         assert!(take_commands().is_none());
         std::env::remove_var(&key);
         reset_identity();
+        grant.revoke().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_build_requires_owned_host_generation() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        const FOREIGN_RECEIVER: &str = "AEPIC_TEST_FOREIGN_RECEIVER";
+        const REFUSAL: &str = "foreign receiver refused inherited binding";
+        let _guard = ENV_LOCK.lock().unwrap();
+        let id = "com.example.hostbinding";
+        identify(id, "0.0.0");
+        let key = trigger_env_key(id, &own_build_hash());
+        if let Some(trigger) = std::env::var_os(FOREIGN_RECEIVER) {
+            assert_eq!(std::env::var_os(&key), Some(trigger));
+            assert!(trigger_path().is_none());
+            mark_ready();
+            assert!(take_commands().is_none());
+            append_result("err unexpected foreign result");
+            println!("{REFUSAL}");
+            return;
+        }
+        let dir = test_dir("host");
+        let trigger = dir.join("com.example.hostbinding.trigger");
+        let ready = dir.join("com.example.hostbinding.trigger.ready");
+        let result = dir.join("com.example.hostbinding.trigger.result");
+        std::env::set_var(&key, &trigger);
+        std::fs::write(&trigger, "invoke ping\n").unwrap();
+
+        let calls = Rc::new(Cell::new(0));
+        let executor_calls = Rc::clone(&calls);
+        set_executor(Box::new(move |line| {
+            assert_eq!(line, "invoke ping");
+            executor_calls.set(executor_calls.get() + 1);
+            "ok {\"pong\":true}".into()
+        }));
+        let assert_inert = || {
+            poll_ready();
+            poll();
+            assert_eq!(calls.get(), 0);
+            assert!(!ready.exists());
+            assert!(!result.exists());
+            assert_eq!(std::fs::read_to_string(&trigger).unwrap(), "invoke ping\n");
+        };
+        assert_inert();
+        let own = host_binding::current_token().unwrap();
+        let mut foreign = own;
+        foreign[7] ^= 1;
+        let foreign_grant = host_binding::grant(&trigger, &key, foreign).unwrap();
+        assert_inert();
+        foreign_grant.revoke().unwrap();
+
+        let grant = host_binding::grant(&trigger, &key, own).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "harness::tests::same_build_requires_owned_host_generation",
+                "--nocapture",
+            ])
+            .env(FOREIGN_RECEIVER, &trigger)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && stdout.contains(REFUSAL),
+            "foreign receiver did not verify refusal: {stdout}\n{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert!(!ready.exists());
+        assert!(!result.exists());
+        assert_eq!(std::fs::read_to_string(&trigger).unwrap(), "invoke ping\n");
+        poll();
+        poll();
+        assert!(ready.is_file());
+        assert!(!trigger.exists());
+        assert_eq!(calls.get(), 1);
+        let pong = "ok {\"pong\":true}\n";
+        assert_eq!(std::fs::read_to_string(&result).unwrap(), pong);
+        grant.revoke().unwrap();
+        std::fs::write(&trigger, "invoke ping\n").unwrap();
+        poll();
+        assert_eq!(calls.get(), 1);
+        assert_eq!(std::fs::read_to_string(&trigger).unwrap(), "invoke ping\n");
+        assert_eq!(std::fs::read_to_string(&result).unwrap(), pong);
+
+        EXECUTOR.with(|slot| *slot.borrow_mut() = None);
+        std::env::remove_var(&key);
+        reset_identity();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
