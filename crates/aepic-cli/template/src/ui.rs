@@ -4,20 +4,22 @@
 //! routes every aepic project starts with:
 //! - Route A (CPUI state): the text input and status line below.
 //! - Route B (AEGP direct): `actions::create_null_layer` /
-//!   `actions::apply_label_to_selection`.
+//!   `actions::apply_label_to_observed`.
 //! - Route C (TS bridge): `generated::scripts` functions.
 //!
 //! AE selection state is polled on a timer (`POLL_INTERVAL`) because
 //! CPUI only renders on demand; frames with no visual change produce no
-//! pixels, so the poll is cheap. Under the `e2e` feature the same state
-//! is published to the test boundary (`aepic_core::harness`) so
-//! `aepic test --e2e` can assert on it without any UI automation.
+//! pixels, so the poll is cheap. The poll runs on [`AePoller`], a worker
+//! thread, because `ui()` itself must not touch AEGP. Under the `e2e`
+//! feature the same state is published to the test boundary
+//! (`aepic_core::harness`) so `aepic test --e2e` can assert on it
+//! without any UI automation.
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use aepic_core::plugin::PluginState;
-use aepic_core::{AeContext, LabelId};
+use aepic_core::{AeContext, Comp, EditingTarget, LabelId, Layer, LayerSelection};
 use aepic_panel::host_settings::HostSettings;
 use aepic_panel::ui::{ghost_button, label_chip, list_row, screen_heading, section_heading, tabs_underline};
 use aepic_sys::AEGP_GlobalRefcon;
@@ -67,16 +69,93 @@ struct LayerRow {
     locked: bool,
 }
 
+/// Structured classification of the AE editing target for one poll.
+/// The UI never infers this from display strings; each variant maps
+/// to a distinct headline and edit permission.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum TargetState {
+    /// No poll has completed yet.
+    #[default]
+    Pending,
+    /// AE reports no project or no comp target.
+    NoComp,
+    /// Target signals conflict or evidence is incomplete; nothing may
+    /// be edited until a poll resolves it.
+    Unknown,
+    /// A comp resolved. `name` is `None` when only the name read
+    /// failed (`name_error` then carries the stage and cause); target
+    /// presence never depends on the name.
+    Comp {
+        name: Option<String>,
+        name_error: Option<String>,
+        /// Whether the comp is AE's active item. Only then is the
+        /// layer selection current enough to offer edits.
+        active_item: bool,
+    },
+    /// The target poll itself failed; `cause` names the failing AEGP
+    /// stage and error.
+    Failed { cause: String },
+}
+
+impl TargetState {
+    /// Snapshot label for the e2e `state` payload.
+    #[cfg(feature = "e2e")]
+    fn tag(&self) -> &'static str {
+        match self {
+            TargetState::Pending => "pending",
+            TargetState::NoComp => "none",
+            TargetState::Unknown => "unknown",
+            TargetState::Comp { .. } => "comp",
+            TargetState::Failed { .. } => "failed",
+        }
+    }
+}
+
+/// Whether the layer selection behind a resolved comp is known.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum SelectionState {
+    /// Not read: non-comp targets and pending polls.
+    #[default]
+    Unknown,
+    /// Read succeeded; `layers` may legitimately be empty.
+    Ready,
+    /// The read failed; `cause` explains why no rows are shown.
+    Failed { cause: String },
+}
+
 /// What the panel currently knows about AE. Refreshed by [`AePoller`]
 /// on a worker thread; `ui()` only reads the latest snapshot.
 #[derive(Clone, Default, PartialEq)]
 struct AeSnapshot {
-    /// Active comp name; `None` when no comp is active.
-    comp_name: Option<String>,
-    /// Selected layers of the active comp (empty when none/unavailable).
+    /// Structured target classification; see [`TargetState`].
+    target: TargetState,
+    /// Selection read state; see [`SelectionState`].
+    selection: SelectionState,
+    /// Selected layers, populated only when `selection` is `Ready`.
+    /// Empty for a genuine empty selection and for every unknown state.
     layers: Vec<LayerRow>,
-    /// Selection-level error (e.g. collection failure), shown muted.
-    error: Option<String>,
+    /// The observed active selection, kept for the guarded apply in
+    /// [`PanelApp::apply_label`]. `Some` only for snapshots built from
+    /// `EditingTarget::Active`.
+    observed: Option<LayerSelection>,
+    /// The selection also contained non-layer items.
+    selection_mixed: bool,
+}
+
+impl AeSnapshot {
+    /// Label editing requires an active-item comp whose selection was
+    /// read successfully and contains at least one unlocked layer.
+    /// Unknown targets and stale observations never enable edits.
+    fn editable(&self) -> bool {
+        matches!(self.target, TargetState::Comp { active_item: true, .. })
+            && matches!(self.selection, SelectionState::Ready)
+            && self.layers.iter().any(|row| !row.locked)
+    }
+
+    /// A comp exists for comp-scoped actions such as creating a layer.
+    fn has_comp(&self) -> bool {
+        matches!(self.target, TargetState::Comp { .. })
+    }
 }
 
 /// State shared between the panel and its AE poller thread.
@@ -156,35 +235,65 @@ fn poller_run(ctx: AeContext, inner: Arc<PollerInner>) {
     }
 }
 
-/// Reads the active comp and its selected layers through `ctx`. Runs on
-/// the poller thread, so every call dispatches through the idle hook.
+/// Reads AE state through `ctx`. Runs on the poller thread, so every
+/// call dispatches through the idle hook.
+///
+/// The poll classifies AE's editing target structurally
+/// ([`EditingTarget`]) instead of collapsing every failure into
+/// "no comp": absent, ambiguous, failed and name-only-failed states
+/// stay distinct, and a failed poll clears layers and the observed
+/// selection so nothing edits stale values. A later successful poll
+/// replaces the snapshot and clears the failure.
 fn read_ae_snapshot(ctx: &AeContext) -> AeSnapshot {
-    let comp = match ctx.active_comp() {
-        Ok(comp) => comp,
-        Err(_) => return AeSnapshot::default(),
-    };
-    let comp_name = comp.name(ctx).ok();
-    let mut snapshot = AeSnapshot {
-        comp_name,
-        layers: Vec::new(),
-        error: None,
-    };
-    match comp.selected_layers(ctx) {
-        Ok(selected) => {
-            for layer in selected {
-                snapshot.layers.push(LayerRow {
-                    name: layer.name(ctx).unwrap_or_else(|_| "?".to_string()),
-                    label: layer.label(ctx).ok(),
-                    // Fail closed: an unreadable lock state is treated
-                    // as locked so the label picker cannot offer edits
-                    // AE may reject.
-                    locked: layer.locked(ctx).unwrap_or(true),
-                });
+    match ctx.editing_target() {
+        Ok(EditingTarget::None) => AeSnapshot {
+            target: TargetState::NoComp,
+            ..AeSnapshot::default()
+        },
+        Ok(EditingTarget::Unknown) => AeSnapshot {
+            target: TargetState::Unknown,
+            ..AeSnapshot::default()
+        },
+        Ok(EditingTarget::Recent(comp)) => {
+            // A comp exists but is not the active item: show it,
+            // read its selection for display, but keep edits off.
+            let (name, name_error) = read_comp_name(ctx, &comp);
+            let (selection, layers) = read_selection_rows(ctx, &comp);
+            AeSnapshot {
+                target: TargetState::Comp {
+                    name,
+                    name_error,
+                    active_item: false,
+                },
+                selection,
+                layers,
+                ..AeSnapshot::default()
             }
         }
-        Err(e) => snapshot.error = Some(format!("selection: {e}")),
+        Ok(EditingTarget::Active(observed)) => {
+            let comp = observed.comp().clone();
+            let (name, name_error) = read_comp_name(ctx, &comp);
+            let mut snapshot = AeSnapshot {
+                target: TargetState::Comp {
+                    name,
+                    name_error,
+                    active_item: true,
+                },
+                selection: SelectionState::Ready,
+                selection_mixed: observed.contains_other_items(),
+                observed: Some(observed.clone()),
+                ..AeSnapshot::default()
+            };
+            snapshot.layers = layer_rows(ctx, observed.layers());
+            snapshot
+        }
+        Err(e) => AeSnapshot {
+            target: TargetState::Failed {
+                cause: e.to_string(),
+            },
+            ..AeSnapshot::default()
+        },
     }
-    snapshot
 }
 
 /// The panel's CPUI application state.
@@ -254,16 +363,24 @@ impl PanelApp {
         unsafe { PluginState::from_global_refcon(self.refcon) }
     }
 
-    /// Apply `label` to the current selection and report the outcome.
+    /// Apply `label` to the observed selection and report the outcome.
+    /// The edit runs only while AE's editing target still matches the
+    /// snapshot the user saw; a changed selection is rejected instead
+    /// of touching unrelated layers.
     fn apply_label(&mut self, label: LabelId) {
-        self.status = match actions::apply_label_to_selection(self.state(), label) {
-            Ok(report) => {
+        let Some(observed) = self.ae.observed.clone() else {
+            self.status = "Failed: no current layer selection".to_string();
+            return;
+        };
+        self.status = match actions::apply_label_to_observed(self.state(), &observed, label) {
+            Ok(Some(report)) => {
                 let mut msg = format!("Label {} applied to {} layer(s)", logic::label_name(label), report.applied);
                 if report.skipped_locked > 0 {
                     msg.push_str(&format!(", {} locked skipped", report.skipped_locked));
                 }
                 msg
             }
+            Ok(None) => "Selection changed before the edit; nothing was applied".to_string(),
             Err(e) => format!("Failed: {e}"),
         };
         self.poller.kick();
@@ -273,9 +390,9 @@ impl PanelApp {
     /// the label chip picker.
     fn render_labels(&mut self, ui: &mut Ui<'_>) {
         screen_heading(ui, "Layer Labels");
-        // The picker edits every selected layer, so it needs at least
-        // one unlocked (editable) row.
-        let editable = self.ae.layers.iter().any(|row| !row.locked);
+        // The picker edits the observed selection, so it needs an
+        // active-item comp with at least one unlocked (editable) row.
+        let editable = self.ae.editable();
         // Fold per-layer labels into the picker highlight state; a
         // mixed selection highlights nothing and says so explicitly.
         let labels: Vec<Option<LabelId>> = self.ae.layers.iter().map(|l| l.label).collect();
@@ -285,33 +402,76 @@ impl PanelApp {
             _ => None,
         };
         ui.column().gap(2).children(|ui| {
-            match &self.ae.comp_name {
-                Some(name) => {
-                    ui.text(format!("Comp: {name}"));
+            match &self.ae.target {
+                TargetState::Pending => {
+                    ui.text("Reading AE state…").muted();
                 }
-                None => {
+                TargetState::NoComp => {
                     ui.text("No active composition").muted();
                 }
+                TargetState::Unknown => {
+                    ui.text("AE selection state is unknown").muted();
+                    ui.text("Conflicting or incomplete target signals; edits are disabled.")
+                        .text_sm()
+                        .muted();
+                }
+                TargetState::Comp {
+                    name,
+                    name_error,
+                    active_item,
+                } => {
+                    match name {
+                        Some(name) => {
+                            ui.text(format!("Comp: {name}"));
+                        }
+                        None => {
+                            ui.text("Comp: (name unavailable)").muted();
+                            if let Some(err) = name_error {
+                                ui.text(err).text_sm().muted();
+                            }
+                        }
+                    }
+                    if !active_item {
+                        ui.text("Comp is not the active item; activate it to edit labels.")
+                            .text_sm()
+                            .muted();
+                    }
+                }
+                TargetState::Failed { cause } => {
+                    ui.text("AE state unavailable").muted();
+                    ui.text(cause).text_sm().muted();
+                }
             }
-            let count = self.ae.layers.len();
-            let summary = if count == 1 {
-                "1 layer selected".to_string()
-            } else {
-                format!("{count} layers selected")
-            };
-            ui.text(summary).text_sm().muted();
+            if matches!(self.ae.selection, SelectionState::Ready) {
+                let count = self.ae.layers.len();
+                let summary = if count == 1 {
+                    "1 layer selected".to_string()
+                } else {
+                    format!("{count} layers selected")
+                };
+                ui.text(summary).text_sm().muted();
+            }
+            if let SelectionState::Failed { cause } = &self.ae.selection {
+                ui.text(format!("Selection unavailable: {cause}"))
+                    .text_sm()
+                    .muted();
+            }
             if matches!(label_summary, logic::LabelSummary::Mixed) {
                 ui.text("Mixed labels across the selection.")
                     .text_sm()
                     .muted();
             }
-            if count > 0 && !editable {
-                ui.text("All selected layers are locked; unlock one to edit labels.")
+            if self.ae.selection_mixed {
+                ui.text("Selection includes non-layer items.")
                     .text_sm()
                     .muted();
             }
-            if let Some(err) = &self.ae.error {
-                ui.text(err).text_sm().muted();
+            let all_locked = !self.ae.layers.is_empty()
+                && self.ae.layers.iter().all(|row| row.locked);
+            if all_locked {
+                ui.text("All selected layers are locked; unlock one to edit labels.")
+                    .text_sm()
+                    .muted();
             }
         });
 
@@ -389,9 +549,9 @@ impl PanelApp {
                 .text_input(&mut self.layer_name)
                 .placeholder("Null layer name")
                 .response();
-            // Creating a layer needs an active comp, so the button is
+            // Creating a layer needs a resolved comp, so the button is
             // disabled until the poll reports one.
-            let has_comp = self.ae.comp_name.is_some();
+            let has_comp = self.ae.has_comp();
             let create_button = ui
                 .button("Create Null Layer")
                 .icon(IconName::Plus)
@@ -468,6 +628,47 @@ impl App for PanelApp {
             &self.catalog,
         );
     }
+}
+
+/// Read the comp name, keeping a failure as data: a name error must
+/// not hide that a comp exists, and its cause stays visible.
+fn read_comp_name(ctx: &AeContext, comp: &Comp) -> (Option<String>, Option<String>) {
+    match comp.name(ctx) {
+        Ok(name) => (Some(name), None),
+        Err(e) => (None, Some(e.to_string())),
+    }
+}
+
+/// Read a non-active comp's selection for display only. The result is
+/// `(selection state, rows)`; a failed read yields no rows.
+fn read_selection_rows(
+    ctx: &AeContext,
+    comp: &Comp,
+) -> (SelectionState, Vec<LayerRow>) {
+    match comp.selected_layers(ctx) {
+        Ok(layers) => (SelectionState::Ready, layer_rows(ctx, &layers)),
+        Err(e) => (
+            SelectionState::Failed {
+                cause: e.to_string(),
+            },
+            Vec::new(),
+        ),
+    }
+}
+
+/// Project AE layers into display rows. Per-field read failures
+/// degrade the row, not the poll: an unreadable name shows `?`, an
+/// unreadable label shows none, and an unreadable lock state fails
+/// closed as locked so the picker cannot offer edits AE may reject.
+fn layer_rows(ctx: &AeContext, layers: &[Layer]) -> Vec<LayerRow> {
+    layers
+        .iter()
+        .map(|layer| LayerRow {
+            name: layer.name(ctx).unwrap_or_else(|_| "?".to_string()),
+            label: layer.label(ctx).ok(),
+            locked: layer.locked(ctx).unwrap_or(true),
+        })
+        .collect()
 }
 
 /// Route C smoke call: runs the generated `aeVersion` stub through
@@ -596,8 +797,21 @@ mod harness {
                 return Err(format!("invalid label slot {raw}"));
             };
             with_plugin_state(|state| {
-                actions::apply_label_to_selection(state, label)
-                    .map(|r| json!({ "applied": r.applied, "skipped_locked": r.skipped_locked }))
+                // Same guarded path as the UI: sample the editing target
+                // now, then require it to still match inside the undo
+                // group so a selection change cannot relabel other layers.
+                let ctx = state.context().clone();
+                let target = ctx.editing_target().map_err(|e| e.to_string())?;
+                let EditingTarget::Active(selection) = target else {
+                    return Err("no active layer selection".to_string());
+                };
+                actions::apply_label_to_observed(state, &selection, label)
+                    .map(|outcome| match outcome {
+                        Some(r) => {
+                            json!({ "applied": r.applied, "skipped_locked": r.skipped_locked })
+                        }
+                        None => json!({ "stale": true }),
+                    })
                     .map_err(|e| e.to_string())
             })
         });
@@ -734,12 +948,34 @@ mod harness {
                     }
                 }
             }
+            let (comp_name, comp_name_error, active_item) = match &ae.target {
+                TargetState::Comp {
+                    name,
+                    name_error,
+                    active_item,
+                } => (name.clone(), name_error.clone(), *active_item),
+                _ => (None, None, false),
+            };
+            let selection_error = match &ae.selection {
+                SelectionState::Failed { cause } => Some(cause.clone()),
+                _ => None,
+            };
+            let selection_tag = match &ae.selection {
+                SelectionState::Unknown => "unknown",
+                SelectionState::Ready => "ready",
+                SelectionState::Failed { .. } => "failed",
+            };
             *slot = Some(json!({
                 "status": status,
                 "layer_name": layer_name,
                 "view": view.name(),
-                "comp": ae.comp_name,
-                "selection_error": ae.error,
+                "target": ae.target.tag(),
+                "comp": comp_name,
+                "comp_name_error": comp_name_error,
+                "active_item": active_item,
+                "selection": selection_tag,
+                "selection_error": selection_error,
+                "selection_mixed": ae.selection_mixed,
                 "layers": layers,
                 "catalog": {
                     "checked": catalog.checked,
@@ -769,5 +1005,109 @@ mod harness {
             .ok()
             .and_then(|slot| slot.clone())
             .unwrap_or_else(|| json!({ "status": "unpublished" }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(locked: bool) -> LayerRow {
+        LayerRow {
+            name: "Layer".to_string(),
+            label: None,
+            locked,
+        }
+    }
+
+    fn snapshot(
+        target: TargetState,
+        selection: SelectionState,
+        layers: Vec<LayerRow>,
+    ) -> AeSnapshot {
+        AeSnapshot {
+            target,
+            selection,
+            layers,
+            observed: None,
+            selection_mixed: false,
+        }
+    }
+
+    fn comp(active_item: bool) -> TargetState {
+        TargetState::Comp {
+            name: Some("Comp".to_string()),
+            name_error: None,
+            active_item,
+        }
+    }
+
+    #[test]
+    fn only_active_comp_with_ready_unlocked_selection_is_editable() {
+        for target in [
+            TargetState::Pending,
+            TargetState::NoComp,
+            TargetState::Unknown,
+            TargetState::Failed {
+                cause: "poll failed".to_string(),
+            },
+        ] {
+            let s = snapshot(target.clone(), SelectionState::Ready, vec![row(false)]);
+            assert!(!s.editable(), "{target:?} must not edit");
+            assert!(!s.has_comp(), "{target:?} has no comp");
+        }
+        // A resolved but non-active comp is shown, never edited.
+        let s = snapshot(comp(false), SelectionState::Ready, vec![row(false)]);
+        assert!(s.has_comp());
+        assert!(!s.editable());
+        // Active comp + ready selection + an unlocked layer edits.
+        assert!(snapshot(comp(true), SelectionState::Ready, vec![row(false)]).editable());
+        // Genuine empty selection and all-locked selections do not.
+        assert!(!snapshot(comp(true), SelectionState::Ready, vec![]).editable());
+        assert!(
+            !snapshot(comp(true), SelectionState::Ready, vec![row(true), row(true)]).editable()
+        );
+        // Rows without a ready selection must not enable edits.
+        for selection in [
+            SelectionState::Unknown,
+            SelectionState::Failed {
+                cause: "read failed".to_string(),
+            },
+        ] {
+            assert!(!snapshot(comp(true), selection, vec![row(false)]).editable());
+        }
+    }
+
+    #[test]
+    fn name_failure_does_not_hide_the_comp() {
+        let s = snapshot(
+            TargetState::Comp {
+                name: None,
+                name_error: Some("AEGP_GetItemName failed".to_string()),
+                active_item: true,
+            },
+            SelectionState::Ready,
+            vec![row(false)],
+        );
+        assert!(s.has_comp());
+        assert!(s.editable());
+    }
+
+    #[test]
+    fn failed_poll_recovers_on_the_next_success() {
+        // A failed poll produces an empty, non-editable snapshot; the
+        // next successful poll replaces it whole, so recovery needs no
+        // explicit reset and cannot leave stale layers behind.
+        let failed = snapshot(
+            TargetState::Failed {
+                cause: "AEGP_GetMostRecentlyUsedComp failed with A_Err -1".to_string(),
+            },
+            SelectionState::Unknown,
+            vec![],
+        );
+        assert!(!failed.editable());
+        assert!(!failed.has_comp());
+        let recovered = snapshot(comp(true), SelectionState::Ready, vec![row(false)]);
+        assert!(recovered.editable());
     }
 }
