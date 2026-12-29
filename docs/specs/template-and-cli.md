@@ -60,7 +60,7 @@ ae_plugins_dir = "auto"
 
 - `aepic build --e2e` と `aepic build --release` は排他。e2e feature を付けない build（`--release` を含む配布形態）は `aepic_build::bundle::check_release_boundary` が成果物バイナリに e2e プロトコルの文字列（trigger path・環境変数名）が残っていないことを検査し、混入時は build を失敗させる。
 - `aepic test --e2e` は run ごとの trigger path（`$TMPDIR/aepic-e2e-run-<run>/<id>.trigger`）を使い、起動した AE の環境変数 `AE_E2E_TRIGGER` 経由でのみ plugin に授与する。plugin は変数が無い限り完全に不活性（ready marker・drain・result 書き込みを行わない）で、他者が起動した AE instance が channel を消費・上書きすることはない。
-- 所有 process は run 固有のログを標準エラー（書き込み可能な FD 2）として保持する唯一の AE と起動時刻で照合する。ready marker（`ready <plugin id> <version> <build hash> <host pid>`）は配送先の照合にのみ使い、単独では終了の根拠にしない。強制終了または回収不明は失敗とし診断を残す。
+- 所有 process は run 固有のログを標準エラー（書き込み可能な FD 2）として保持する唯一の AE と起動時刻で照合する。ready marker（`ready <plugin id> <version> <build hash> <host pid>`）は配送先の照合にのみ使い、単独では終了の根拠にしない。強制終了または回収不明は失敗とし診断を残す。送信直前に起動対象の実行ファイルパスも確認し、PID 一覧が取得できなければ終了とは判定しない。
 - AE ホストは `$TMPDIR/aepic-e2e.lock` で排他利用する。ready 待機は `AE_E2E_READY_TIMEOUT` 秒（既定は実測に基づく有限値）で打ち切り、ready marker 確認後・smoke 開始前に no-op `invoke ping` で AEGP idle hook のコマンド経路を検証する。ping の応答は改行終端の完全な行のみを有効とし（分割書き込み途中は未回答扱い）、smoke への引き渡し前に result file の除去を検証して offset-0 読み取りの汚染を防ぐ。起動各段階（launch・pid 確定・ready・idle 応答）の単調時計経過を stderr に記録し、startup dialog と command path 停止を区別する。
 - プロトコルの注入点は plugin 内 dispatch（CPUI / responder chain）と OS レベル（`CGEventPostToPid`）を区別する。shortcut の実 undo 等、menu equivalent が必要な検証は OS レベル経路を使う。
 

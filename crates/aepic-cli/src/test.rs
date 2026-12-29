@@ -18,13 +18,14 @@
 //!   the `open --env` environment — a foreign or user-launched
 //!   instance never sees the path and its e2e build stays inert (no
 //!   ready marker, no drain, no result writes);
-//! - ownership requires the sole AE main process holding the run log
-//!   on writable stderr and a matching start time. The ready marker
-//!   must match the project's plugin ID, installed build hash, and
-//!   that process's PID before any command is delivered;
-//! - cleanup checks ownership again before each signal. Forced
-//!   termination or unconfirmed exit fails the run and preserves
-//!   diagnostics. Cleanup also restores App Nap and any pre-existing
+//! - ownership requires a sole writable stderr holder for the run log,
+//!   the launched executable's exact path, and a matching start time.
+//!   The ready marker must also match the plugin ID, installed build
+//!   hash, and that process's PID before command delivery;
+//! - cleanup checks ownership again before each signal and requires
+//!   a valid PID snapshot to confirm exit. Forced termination or
+//!   unconfirmed exit fails the run and preserves diagnostics.
+//!   Cleanup also restores App Nap and any pre-existing
 //!   same-named bundle in the shared plugins directory;
 //! - the plugin-side `session_begin` invoker refuses to run against a
 //!   project that already has content, so user work is never modified.
@@ -287,11 +288,15 @@ fn run_e2e_session(
             return true;
         }
     };
-    let ae = session.ae.insert(OwnedAe::new(pid, log_path));
+    let ae = session.ae.insert(OwnedAe::new(pid, log_path, ae_app));
     eprintln!(
-        "e2e: AE pid {pid} observed via stderr fd ({:.1}s after launch)",
+        "e2e: AE candidate pid {pid} observed via stderr fd ({:.1}s after launch)",
         launched.elapsed().as_secs_f64()
     );
+    if !ae.still_owned() {
+        eprintln!("error: could not verify AE ownership before waiting for readiness");
+        return true;
+    }
     if let Err(e) = wait_ready(ready, &cfg.id, &expected_build, pid, ready_timeout()) {
         eprintln!("error: {e}");
         return true;
@@ -460,6 +465,7 @@ fn remove_path(path: &Path) -> std::io::Result<()> {
 /// Command delivery and signaling require fresh observations.
 struct OwnedAe {
     pid: u32,
+    expected_exe: PathBuf,
     /// `ps -o lstart` captured at confirmation; a reused pid reports a
     /// different start time and fails re-verification.
     started: String,
@@ -467,17 +473,17 @@ struct OwnedAe {
 }
 
 impl OwnedAe {
-    fn new(pid: u32, log: &Path) -> Self {
+    fn new(pid: u32, log: &Path, ae_app: &Path) -> Self {
         Self {
             pid,
+            expected_exe: ae_app.join("Contents/MacOS/After Effects"),
             started: process_started(pid).unwrap_or_default(),
             log: log.to_path_buf(),
         }
     }
 
-    /// Rechecks the AE main PID and proof before command delivery or
-    /// signaling. Read the process start time last to detect a PID
-    /// change during the preceding observations.
+    /// Rechecks the stderr holder, executable path, and process start
+    /// time before command delivery or signaling.
     fn still_owned(&self) -> bool {
         let Ok(mains) = ae_pids() else {
             return false;
@@ -487,8 +493,15 @@ impl OwnedAe {
             return false;
         }
         let holders = fd_owned_candidates(&stderr_holders(&self.log).unwrap_or_default(), &mains);
+        if !self.matches_executable(process_executable(self.pid).as_deref()) {
+            return false;
+        }
         let started_now = process_started(self.pid);
         self.reverify(in_ae, &holders, started_now.as_deref())
+    }
+
+    fn matches_executable(&self, actual: Option<&Path>) -> bool {
+        actual == Some(self.expected_exe.as_path())
     }
 
     /// Pure re-verification decision, split out so the audit
@@ -500,6 +513,18 @@ impl OwnedAe {
             && started_now == Some(self.started.as_str())
             && holders == [self.pid]
     }
+}
+
+fn process_executable(pid: u32) -> Option<PathBuf> {
+    let out = Command::new("ps")
+        .args(["-ww", "-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .ok()?;
+    if !out.status.success() || !out.stderr.is_empty() {
+        return None;
+    }
+    let name = std::str::from_utf8(&out.stdout).ok()?.trim();
+    (!name.is_empty()).then(|| PathBuf::from(name))
 }
 
 /// Start time of `pid` (`ps -o lstart=`), used to detect PID reuse.
@@ -564,10 +589,8 @@ fn parse_stderr_holders(fields: &str) -> Vec<u32> {
     holders
 }
 
-/// The ownership candidates: processes holding the run's stderr log
-/// that are also AE main processes. A foreign AE that appeared first
-/// never holds our fd, so it can never become a candidate — and a
-/// bare pgrep observation is never treated as ownership.
+/// Intersects writable stderr holders with coarse AE candidates.
+/// A candidate still needs an exact executable path and start time.
 fn fd_owned_candidates(holders: &[u32], ae_main: &[u32]) -> Vec<u32> {
     holders
         .iter()
@@ -701,13 +724,9 @@ fn restore_app_nap(guard: Option<AppNapGuard>) -> Result<(), String> {
     }
 }
 
-/// PIDs of running AE main processes across all installed versions.
-/// `pgrep -f` matches the full command line; `( |$)` keeps helper
-/// executables sharing `Contents/MacOS` (crashpad, dynamiclink — they
-/// linger after the app quits) from faking a running instance, without
-/// depending on the resolved bundle path or version. Exit 0 = match,
-/// 1 = no match; every other outcome is an error so the caller aborts
-/// instead of guessing.
+/// Coarse AE candidates for idle refusal and stderr-holder ambiguity.
+/// `pgrep -f` searches the full command line, so a match alone does not
+/// identify an executable. Exit 0 means matches; 1 means no matches.
 fn ae_pids() -> Result<Vec<u32>, String> {
     let out = Command::new("pgrep")
         .args(["-f", r"/Contents/MacOS/After Effects( |$)"])
@@ -723,19 +742,31 @@ fn ae_pids() -> Result<Vec<u32>, String> {
         .collect())
 }
 
-/// Whether an AE main process is running, fail-closed across versions.
+/// Whether any process matches the coarse AE command-line pattern.
 fn ae_running() -> Result<bool, String> {
     ae_pids().map(|pids| !pids.is_empty())
 }
 
-fn pid_alive(pid: u32) -> bool {
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+fn pid_present(pid: u32) -> Option<bool> {
+    let out = Command::new("ps")
+        .args(["-ax", "-o", "pid="])
+        .output()
+        .ok()?;
+    if !out.status.success() || !out.stderr.is_empty() {
+        return None;
+    }
+    pid_in_snapshot(pid, std::str::from_utf8(&out.stdout).ok()?)
+}
+
+fn pid_in_snapshot(pid: u32, snapshot: &str) -> Option<bool> {
+    let mut found = false;
+    let mut includes_self = false;
+    for line in snapshot.lines() {
+        let observed = line.trim().parse::<u32>().ok()?;
+        found |= observed == pid;
+        includes_self |= observed == std::process::id();
+    }
+    includes_self.then_some(found)
 }
 
 fn wait_pid_exit(pid: u32, timeout: Duration) -> bool {
@@ -750,7 +781,7 @@ fn wait_pid_exit(pid: u32, timeout: Duration) -> bool {
 }
 
 fn pid_exited(pid: u32) -> bool {
-    !pid_alive(pid) && ae_pids().is_ok_and(|pids| !pids.contains(&pid))
+    pid_present(pid) == Some(false)
 }
 
 /// Sends a signal to a specific PID. AE versions share a bundle ID,
@@ -1168,7 +1199,7 @@ fn lock_holder_alive(path: &Path) -> bool {
     let Ok(pid) = content.trim().parse::<u32>() else {
         return false;
     };
-    pid_alive(pid)
+    pid_present(pid).unwrap_or(true)
 }
 
 #[cfg(test)]
@@ -1259,9 +1290,37 @@ mod tests {
     fn owned(started: &str) -> OwnedAe {
         OwnedAe {
             pid: 601,
+            expected_exe: PathBuf::from("/Applications/AE.app/Contents/MacOS/After Effects"),
             started: started.to_string(),
             log: PathBuf::from("/nonexistent/run/ae-stderr.log"),
         }
+    }
+
+    #[test]
+    fn requires_exact_executable_path() {
+        let ae = owned("generation");
+        assert!(ae.matches_executable(Some(Path::new(
+            "/Applications/AE.app/Contents/MacOS/After Effects"
+        ))));
+        assert!(!ae.matches_executable(Some(Path::new(
+            "/bin/echo /Applications/AE.app/Contents/MacOS/After Effects"
+        ))));
+        assert!(!ae.matches_executable(Some(Path::new(
+            "/Applications/AE 2027.app/Contents/MacOS/After Effects"
+        ))));
+        assert!(!ae.matches_executable(None));
+    }
+
+    #[test]
+    fn pid_snapshot_requires_self_and_valid_records() {
+        let own_pid = std::process::id();
+        let other_pid = own_pid + 1;
+        let snapshot = format!("    {own_pid}\n");
+        assert_eq!(pid_in_snapshot(own_pid, &snapshot), Some(true));
+        assert_eq!(pid_in_snapshot(other_pid, &snapshot), Some(false));
+        assert_eq!(pid_in_snapshot(other_pid, &format!("{other_pid}\n")), None);
+        assert_eq!(pid_in_snapshot(own_pid, &format!("{snapshot}bad\n")), None);
+        assert_eq!(pid_in_snapshot(own_pid, ""), None);
     }
 
     #[test]
