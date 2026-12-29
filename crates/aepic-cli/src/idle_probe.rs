@@ -1,5 +1,7 @@
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, Write};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -14,17 +16,38 @@ pub(crate) fn start_smoke(
     verify_owner: impl FnOnce() -> bool,
     smoke: impl FnOnce() -> bool,
 ) -> Result<bool, String> {
-    wait_pong(trigger, result, timeout)?;
-    handoff_to_smoke(result)?;
+    start_with(
+        trigger,
+        result,
+        timeout,
+        std::thread::sleep,
+        |path| fs::remove_file(path),
+        verify_owner,
+        smoke,
+    )
+}
+
+fn start_with(
+    trigger: &Path,
+    result: &Path,
+    timeout: Duration,
+    mut poll_wait: impl FnMut(Duration),
+    remove: impl FnOnce(&Path) -> io::Result<()>,
+    verify_owner: impl FnOnce() -> bool,
+    smoke: impl FnOnce() -> bool,
+) -> Result<bool, String> {
+    let mut pong = wait_pong(trigger, result, timeout, &mut poll_wait)?;
+    handoff_with(result, &mut pong, remove)?;
     if !verify_owner() {
         return Err("could not verify AE ownership before smoke".into());
     }
+    verify_unlinked_pong(&mut pong)?;
     absent(trigger)?;
     absent(result)?;
     Ok(smoke())
 }
 
-fn scan_pong(bytes: &[u8]) -> Result<bool, String> {
+fn is_complete_pong(bytes: &[u8]) -> Result<bool, String> {
     if bytes == PONG {
         Ok(true)
     } else if PONG.starts_with(bytes) {
@@ -45,24 +68,56 @@ fn absent(path: &Path) -> Result<(), String> {
     }
 }
 
-fn read_result(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => fs::read(path)
-            .map(Some)
-            .map_err(|e| format!("cannot read ping result {}: {e}", path.display())),
-        Ok(_) => Err(format!(
+fn open_result(path: &Path) -> Result<Option<File>, String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "cannot inspect ping result {}: {e}",
+                path.display()
+            ))
+        }
+    };
+    if !meta.is_file() {
+        return Err(format!(
             "ping result is not a regular file: {}",
             path.display()
-        )),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!(
-            "cannot inspect ping result {}: {e}",
-            path.display()
-        )),
+        ));
     }
+    let inspect_error = |e| format!("cannot open ping result {}: {e}", path.display());
+    let file = File::open(path).map_err(inspect_error)?;
+    let opened = file.metadata().map_err(inspect_error)?;
+    if !opened.is_file() {
+        return Err(format!(
+            "ping result is not a regular file: {}",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    if (meta.dev(), meta.ino()) != (opened.dev(), opened.ino()) {
+        return Err(format!(
+            "ping result changed while opening: {}",
+            path.display()
+        ));
+    }
+    Ok(Some(file))
 }
 
-fn wait_pong(trigger: &Path, result: &Path, timeout: Duration) -> Result<(), String> {
+fn read_pong_bytes(file: &mut File) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::with_capacity(PONG.len() + 1);
+    file.take((PONG.len() + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read ping result: {e}"))?;
+    Ok(bytes)
+}
+
+fn wait_pong(
+    trigger: &Path,
+    result: &Path,
+    timeout: Duration,
+    mut poll_wait: impl FnMut(Duration),
+) -> Result<File, String> {
     absent(result)?;
     let mut file = OpenOptions::new()
         .write(true)
@@ -75,12 +130,12 @@ fn wait_pong(trigger: &Path, result: &Path, timeout: Duration) -> Result<(), Str
 
     let started = Instant::now();
     while started.elapsed() < timeout {
-        if let Some(bytes) = read_result(result)? {
-            if scan_pong(&bytes)? && started.elapsed() < timeout {
-                return Ok(());
+        if let Some(mut file) = open_result(result)? {
+            if is_complete_pong(&read_pong_bytes(&mut file)?)? && started.elapsed() < timeout {
+                return Ok(file);
             }
         }
-        std::thread::sleep(timeout.saturating_sub(started.elapsed()).min(POLL_INTERVAL));
+        poll_wait(timeout.saturating_sub(started.elapsed()).min(POLL_INTERVAL));
     }
     Err(format!(
         "e2e plugin marked ready but did not answer a no-op ping within {timeout:?} — \
@@ -88,18 +143,61 @@ fn wait_pong(trigger: &Path, result: &Path, timeout: Duration) -> Result<(), Str
     ))
 }
 
-fn handoff_to_smoke(result: &Path) -> Result<(), String> {
-    handoff_with(result, |path| fs::remove_file(path))
+fn verify_pong(file: &mut File) -> Result<(), String> {
+    file.rewind()
+        .map_err(|e| format!("cannot rewind ping result: {e}"))?;
+    if read_pong_bytes(file)? != PONG {
+        return Err("ping result changed during handoff".into());
+    }
+    Ok(())
 }
 
-fn handoff_with(result: &Path, remove: impl FnOnce(&Path) -> io::Result<()>) -> Result<(), String> {
-    if read_result(result)?.as_deref() != Some(PONG) {
+fn verify_unlinked_pong(file: &mut File) -> Result<(), String> {
+    verify_pong(file)?;
+    #[cfg(unix)]
+    if file
+        .metadata()
+        .map_err(|e| format!("cannot inspect removed ping result: {e}"))?
+        .nlink()
+        != 0
+    {
+        return Err("original ping result is still linked after removal".into());
+    }
+    Ok(())
+}
+
+fn handoff_with(
+    result: &Path,
+    file: &mut File,
+    remove: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), String> {
+    verify_pong(file)?;
+    let entry = fs::symlink_metadata(result).map_err(|e| {
+        format!(
+            "cannot inspect ping result before handoff {}: {e}",
+            result.display()
+        )
+    })?;
+    if !entry.is_file() {
         return Err(format!(
-            "ping result missing or changed before handoff: {}",
+            "ping result is not a regular file: {}",
             result.display()
         ));
     }
+    #[cfg(unix)]
+    {
+        let pinned = file
+            .metadata()
+            .map_err(|e| format!("cannot inspect pinned ping result: {e}"))?;
+        if (entry.dev(), entry.ino()) != (pinned.dev(), pinned.ino()) {
+            return Err(format!(
+                "ping result replaced before handoff: {}",
+                result.display()
+            ));
+        }
+    }
     remove(result).map_err(|e| format!("cannot clear ping result {}: {e}", result.display()))?;
+    verify_unlinked_pong(file)?;
     absent(result)
 }
 
@@ -200,9 +298,9 @@ mod tests {
     #[test]
     fn scan_accepts_only_complete_pong_or_its_prefix() {
         for length in 0..PONG.len() {
-            assert_eq!(scan_pong(&PONG[..length]), Ok(false));
+            assert_eq!(is_complete_pong(&PONG[..length]), Ok(false));
         }
-        assert_eq!(scan_pong(PONG), Ok(true));
+        assert_eq!(is_complete_pong(PONG), Ok(true));
         for wrong in [
             b"ok\n".as_slice(),
             b"ok {\"pong\":false}\n",
@@ -212,60 +310,185 @@ mod tests {
             b"ok {\"pong\":true}\nok {\"pong\":true}\n",
             b"ok {\"pong\":true}\npartial",
         ] {
-            assert!(scan_pong(wrong).is_err(), "{wrong:?}");
+            assert!(is_complete_pong(wrong).is_err(), "{wrong:?}");
         }
     }
 
     #[test]
-    fn split_pong_hands_off_an_empty_channel_once() {
+    fn split_and_delayed_pong_hand_off_once() {
+        for split in [true, false] {
+            let f = Fixture::new();
+            let mut polls = 0;
+            let starts = Cell::new(0);
+            let run = start_with(
+                &f.trigger,
+                &f.result,
+                RESPONDER_TIMEOUT,
+                |_| {
+                    polls += 1;
+                    match (split, polls) {
+                        (true, 1) => {
+                            f.drain_ping();
+                            fs::write(&f.result, &PONG[..PONG.len() - 1]).unwrap();
+                        }
+                        (true, 2) => {
+                            OpenOptions::new()
+                                .append(true)
+                                .open(&f.result)
+                                .unwrap()
+                                .write_all(b"\n")
+                                .unwrap();
+                        }
+                        (false, 1 | 2) => assert!(absent(&f.result).is_ok()),
+                        (false, 3) => {
+                            f.drain_ping();
+                            fs::write(&f.result, PONG).unwrap();
+                        }
+                        _ => panic!("unexpected poll {polls}"),
+                    }
+                },
+                |path| fs::remove_file(path),
+                || true,
+                || {
+                    starts.set(starts.get() + 1);
+                    assert!(absent(&f.trigger).is_ok());
+                    assert!(absent(&f.result).is_ok());
+                    let response = b"ok {\"session\":\"begun\"}\n";
+                    OpenOptions::new()
+                        .create_new(true)
+                        .write(true)
+                        .open(&f.result)
+                        .unwrap()
+                        .write_all(response)
+                        .unwrap();
+                    assert_eq!(fs::read(&f.result).unwrap(), response);
+                    true
+                },
+            );
+            assert_eq!(run, Ok(true));
+            assert_eq!(starts.get(), 1);
+            assert_eq!(polls, if split { 2 } else { 3 });
+        }
+    }
+
+    fn start_with_removal(
+        f: &Fixture,
+        remove: impl FnOnce(&Path) -> io::Result<()>,
+        verify_owner: impl FnOnce() -> bool,
+        starts: &Cell<u32>,
+    ) -> Result<bool, String> {
+        start_with(
+            &f.trigger,
+            &f.result,
+            RESPONDER_TIMEOUT,
+            |_| {
+                f.drain_ping();
+                fs::write(&f.result, PONG).unwrap();
+            },
+            remove,
+            verify_owner,
+            || {
+                starts.set(starts.get() + 1);
+                true
+            },
+        )
+    }
+
+    #[test]
+    fn smoke_does_not_start_when_removal_fails_or_result_disappears() {
+        for disappeared in [false, true] {
+            let f = Fixture::new();
+            let starts = Cell::new(0);
+            let run = start_with_removal(
+                &f,
+                |path| {
+                    if !disappeared {
+                        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+                    }
+                    fs::remove_file(path)?;
+                    fs::remove_file(path)
+                },
+                || true,
+                &starts,
+            );
+            assert!(run.unwrap_err().contains("cannot clear ping result"));
+            assert_eq!(starts.get(), 0);
+            assert_eq!(f.result.exists(), !disappeared);
+        }
+    }
+
+    #[test]
+    fn smoke_does_not_start_when_a_reply_is_appended_during_removal() {
         let f = Fixture::new();
         let starts = Cell::new(0);
-        let run = f.with_response(
-            |result| {
-                let mut file = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(result)
-                    .unwrap();
-                let (first, last) = PONG.split_at(PONG.len() - 1);
-                file.write_all(first).unwrap();
-                thread::yield_now();
-                file.write_all(last).unwrap();
+        let run = start_with_removal(
+            &f,
+            |path| {
+                OpenOptions::new()
+                    .append(true)
+                    .open(path)?
+                    .write_all(PONG)?;
+                fs::remove_file(path)
+            },
+            || true,
+            &starts,
+        );
+        assert!(run
+            .unwrap_err()
+            .contains("ping result changed during handoff"));
+        assert_eq!(starts.get(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn smoke_does_not_start_when_an_identical_replacement_is_removed() {
+        let f = Fixture::new();
+        let starts = Cell::new(0);
+        let moved = f.dir.join("moved");
+        let run = start_with_removal(
+            &f,
+            |path| {
+                fs::rename(path, &moved)?;
+                fs::write(path, PONG)?;
+                fs::remove_file(path)
+            },
+            || true,
+            &starts,
+        );
+        assert!(run
+            .unwrap_err()
+            .contains("original ping result is still linked"));
+        assert_eq!(starts.get(), 0);
+        assert_eq!(fs::read(moved).unwrap(), PONG);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn smoke_does_not_start_when_an_open_writer_appends_after_removal() {
+        let f = Fixture::new();
+        let starts = Cell::new(0);
+        let writer = std::cell::RefCell::new(None::<File>);
+        let run = start_with_removal(
+            &f,
+            |path| {
+                writer.replace(Some(OpenOptions::new().append(true).open(path)?));
+                fs::remove_file(path)
             },
             || {
-                start_smoke(
-                    &f.trigger,
-                    &f.result,
-                    RESPONDER_TIMEOUT,
-                    || true,
-                    || {
-                        starts.set(starts.get() + 1);
-                        absent(&f.result).unwrap();
-                        OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .open(&f.trigger)
-                            .unwrap()
-                            .write_all(b"invoke session_begin\n")
-                            .unwrap();
-                        assert_eq!(fs::read(&f.trigger).unwrap(), b"invoke session_begin\n");
-                        fs::remove_file(&f.trigger).unwrap();
-                        let response = b"ok {\"session\":\"begun\"}\n";
-                        OpenOptions::new()
-                            .create_new(true)
-                            .write(true)
-                            .open(&f.result)
-                            .unwrap()
-                            .write_all(response)
-                            .unwrap();
-                        assert_eq!(fs::read(&f.result).unwrap(), response);
-                        true
-                    },
-                )
+                writer
+                    .borrow_mut()
+                    .as_mut()
+                    .unwrap()
+                    .write_all(PONG)
+                    .unwrap();
+                true
             },
+            &starts,
         );
-        assert_eq!(run, Ok(true));
-        assert_eq!(starts.get(), 1);
+        assert!(run
+            .unwrap_err()
+            .contains("ping result changed during handoff"));
+        assert_eq!(starts.get(), 0);
     }
 
     #[test]
@@ -387,33 +610,68 @@ mod tests {
     }
 
     #[test]
-    fn handoff_rejects_missing_changed_or_nonregular_result() {
+    fn handoff_rejects_missing_pinned_result() {
         let f = Fixture::new();
-        assert!(handoff_to_smoke(&f.result)
-            .unwrap_err()
-            .contains("missing or changed"));
-        fs::write(&f.result, b"ok\n").unwrap();
-        assert!(handoff_to_smoke(&f.result)
-            .unwrap_err()
-            .contains("missing or changed"));
-        assert_eq!(fs::read(&f.result).unwrap(), b"ok\n");
+        fs::write(&f.result, PONG).unwrap();
+        let mut pinned = File::open(&f.result).unwrap();
         fs::remove_file(&f.result).unwrap();
-        fs::create_dir(&f.result).unwrap();
-        assert!(handoff_to_smoke(&f.result)
-            .unwrap_err()
-            .contains("not a regular file"));
-        assert!(f.result.is_dir());
+        let error =
+            handoff_with(&f.result, &mut pinned, |_| panic!("must not unlink")).unwrap_err();
+        assert!(
+            error.contains("cannot inspect ping result before handoff"),
+            "{error}"
+        );
     }
 
     #[test]
-    fn handoff_requires_successful_removal_and_verified_absence() {
+    fn handoff_rejects_changed_pinned_result() {
         let f = Fixture::new();
         fs::write(&f.result, PONG).unwrap();
-        let fail_remove = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
-        let error = handoff_with(&f.result, fail_remove).unwrap_err();
-        assert!(error.contains("cannot clear ping result"), "{error}");
-        let error = handoff_with(&f.result, |_| Ok(())).unwrap_err();
-        assert!(error.contains("unexpected channel entry"), "{error}");
+        let mut pinned = File::open(&f.result).unwrap();
+        fs::write(&f.result, b"ok\n").unwrap();
+        let error =
+            handoff_with(&f.result, &mut pinned, |_| panic!("must not unlink")).unwrap_err();
+        assert!(error.contains("changed during handoff"), "{error}");
+        assert_eq!(fs::read(&f.result).unwrap(), b"ok\n");
+    }
+
+    #[test]
+    fn handoff_rejects_nonregular_result_path() {
+        let f = Fixture::new();
+        let moved = f.dir.join("moved");
+        fs::write(&f.result, PONG).unwrap();
+        let mut pinned = File::open(&f.result).unwrap();
+        fs::rename(&f.result, &moved).unwrap();
+        fs::create_dir(&f.result).unwrap();
+        let error =
+            handoff_with(&f.result, &mut pinned, |_| panic!("must not unlink")).unwrap_err();
+        assert!(error.contains("not a regular file"), "{error}");
+        assert!(f.result.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn handoff_rejects_identical_replacement_before_unlink() {
+        let f = Fixture::new();
+        let moved = f.dir.join("moved");
+        fs::write(&f.result, PONG).unwrap();
+        let mut pinned = File::open(&f.result).unwrap();
+        fs::rename(&f.result, &moved).unwrap();
+        fs::write(&f.result, PONG).unwrap();
+
+        let error =
+            handoff_with(&f.result, &mut pinned, |_| panic!("must not unlink")).unwrap_err();
+        assert!(error.contains("replaced before handoff"), "{error}");
+        assert_eq!(fs::read(&f.result).unwrap(), PONG);
+        assert_eq!(fs::read(moved).unwrap(), PONG);
+    }
+
+    #[test]
+    fn handoff_rejects_a_result_left_in_place() {
+        let f = Fixture::new();
+        fs::write(&f.result, PONG).unwrap();
+        let mut pinned = File::open(&f.result).unwrap();
+        assert!(handoff_with(&f.result, &mut pinned, |_| Ok(())).is_err());
         assert_eq!(fs::read(&f.result).unwrap(), PONG);
     }
 

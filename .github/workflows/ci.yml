@@ -29,3 +29,9 @@ jobs:
         run: mise run validate:fast
       - name: Integration validation
         run: mise run validate:integration
+      - name: Verify CLI handoff to the Starter runner without AE
+        run: |
+          mkdir -p .tmp
+          proof=$(mktemp -d "$PWD/.tmp/starter-handoff.XXXXXX")
+          TMPDIR="$proof" rustc --edition 2021 scripts/check/starter-handoff.rs -o "$proof/check"
+          timeout 15s "$proof/check" "$proof"
