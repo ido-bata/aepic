@@ -48,6 +48,13 @@ jobs:
           [source.candidate]
           local-registry = "$proof/registry"
           EOF
+      - name: Test panel channel isolation without launching AE
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -eo pipefail
+          CARGO_TARGET_DIR="$STARTER_PROOF/target" cargo test --locked --offline -p aepic-panel --features e2e --lib harness::tests:: | tee "$STARTER_PROOF/harness.log"
+          grep -F 'test harness::tests::only_exact_id_and_build_bind_the_trigger ... ok' "$STARTER_PROOF/harness.log"
       - name: Verify generated projects and refuse plugin bundles without the SDK
         shell: bash
         env:

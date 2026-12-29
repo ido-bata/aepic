@@ -14,10 +14,10 @@
 //!   fails closed on any `pgrep` error;
 //! - the protocol channel is run-scoped
 //!   (`$TMPDIR/aepic-e2e-run-<run>/<plugin>.trigger`) and is granted
-//!   only to the AE launch this command owns, via `AE_E2E_TRIGGER` in
-//!   the `open --env` environment — a foreign or user-launched
-//!   instance never sees the path and its e2e build stays inert (no
-//!   ready marker, no drain, no result writes);
+//!   to the AE launch via `AE_E2E_TRIGGER_V2_<build>_<hex UTF-8 plugin id>`
+//!   in `open --env`. Panels without their matching binding stay inert
+//!   (no ready marker, no drain, no result writes). The unscoped
+//!   `AE_E2E_TRIGGER` is passed only to the Node smoke runner;
 //! - ownership is proven before any command is delivered: the ready
 //!   marker must name this project's `plugin.identifier`, the installed
 //!   build hash, *and* the pid of an AE process this run launched —
@@ -149,13 +149,9 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
         }
     };
 
-    // 3. Run-scoped protocol channel. The directory is unique per
-    //    invocation and its path reaches the plugin only through
-    //    `AE_E2E_TRIGGER` in the environment of the AE launch below —
-    //    no other process can see or consume it, and an AE instance
-    //    without the variable keeps its e2e build fully inert. The
-    //    `--stderr` log inside the run dir doubles as the ownership
-    //    proof: only the process this launch spawned inherits that fd.
+    // 3. Run-scoped protocol channel. The AE launch binds its path to
+    //    the exact plugin ID and build. The `--stderr` log inside the
+    //    run dir doubles as the launch ownership proof.
     let run_dir = fresh_run_dir();
     if let Err(e) = std::fs::create_dir_all(&run_dir) {
         eprintln!(
@@ -262,11 +258,7 @@ fn run_e2e_session(
     let launched = Instant::now();
     println!("launching {} (background requested)", ae_app.display());
     session.app_nap = disable_app_nap(ae_app);
-    let env_arg = format!("AE_E2E_TRIGGER={}", trigger.display());
-    let ok = Command::new("open")
-        .arg("-g")
-        .arg("--env")
-        .arg(&env_arg)
+    let ok = ae_launch_command(&cfg.id, &expected_build, trigger)
         .arg("--stderr")
         .arg(log_path)
         .arg(ae_app)
@@ -384,6 +376,21 @@ fn run_e2e_session(
         return true;
     }
     !run_smoke(cfg, trigger)
+}
+
+fn ae_launch_command(id: &str, build: &str, trigger: &Path) -> Command {
+    let key = aepic_core::harness::trigger_env_key(id, build);
+    let mut binding = std::ffi::OsString::from(format!("{key}="));
+    binding.push(trigger);
+    let mut command = Command::new("open");
+    command.env_remove("AE_E2E_TRIGGER");
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("AE_E2E_TRIGGER_V2_") {
+            command.env_remove(name);
+        }
+    }
+    command.args(["-g", "--env"]).arg(binding);
+    command
 }
 
 /// Runs the project's `tests/smoke.mjs` protocol assertions.
@@ -1039,10 +1046,8 @@ fn require_idle_ae() -> Result<(), String> {
 }
 
 /// Fresh per-invocation protocol directory:
-/// `$TMPDIR/aepic-e2e-run-<cli pid>-<nanos>/`. Unique per run so the
-/// channel exists only for the AE launch that receives its path via
-/// `AE_E2E_TRIGGER` — there is no shared file a foreign process could
-/// find and consume first.
+/// `$TMPDIR/aepic-e2e-run-<cli pid>-<nanos>/`. Independent runs do not
+/// share trigger, result, or ready files.
 fn fresh_run_dir() -> PathBuf {
     unique_tmp_dir("aepic-e2e-run")
 }
@@ -1314,6 +1319,20 @@ fn lock_holder_alive(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ae_launch_scopes_trigger_and_removes_legacy_binding() {
+        let command =
+            ae_launch_command("a/b", "0123456789abcdef", Path::new("/run dir/a_b.trigger"));
+        assert!(command.get_args().eq([
+            "-g",
+            "--env",
+            "AE_E2E_TRIGGER_V2_0123456789abcdef_612f62=/run dir/a_b.trigger",
+        ]));
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == "AE_E2E_TRIGGER" && value.is_none()));
+    }
 
     #[test]
     fn sanitize_keeps_path_safe_chars() {
