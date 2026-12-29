@@ -30,7 +30,7 @@
 //!   for an instance we launch ourselves and restored afterwards, a
 //!   pre-existing same-named bundle in the shared plugins dir is
 //!   protected and restored, and cleanup failures fail the run;
-//! - the plugin-side `e2e_session` invoker refuses to run against a
+//! - the plugin-side `session_begin` invoker refuses to run against a
 //!   project that already has content, so user work is never modified.
 
 use std::fs::OpenOptions;
@@ -171,15 +171,27 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
         install: None,
     };
 
-    let failed = run_e2e_session(
-        &mut session,
-        cfg,
-        &ae_app,
-        &bundle_path,
-        &trigger,
-        &ready,
-        &log_path,
-    );
+    // A panic inside the session (plugin install, process spawn edge)
+    // must not skip cleanup: unwind still runs `finish` so the plugin
+    // placement, App Nap, proven AE processes, and run dir are
+    // restored before the panic propagates.
+    let failed = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_e2e_session(
+            &mut session,
+            cfg,
+            &ae_app,
+            &bundle_path,
+            &trigger,
+            &ready,
+            &log_path,
+        )
+    })) {
+        Ok(failed) => failed,
+        Err(payload) => {
+            let _ = session.finish(true);
+            std::panic::resume_unwind(payload);
+        }
+    };
     session.finish(failed)
 }
 
@@ -308,11 +320,23 @@ fn run_e2e_session(
         }
     };
     if fd_pid != Some(marker_pid) {
-        session.ae.push(OwnedAe::new(
-            marker_pid,
-            OwnershipProof::ReadyMarker,
-            log_path,
-        ));
+        // The marker proves env possession at write time; bound the
+        // pid's generation by the marker's own mtime so a pid reused
+        // after the write cannot be adopted as ours.
+        let bound = std::fs::metadata(ready)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64);
+        match bound.and_then(|b| {
+            OwnedAe::new(marker_pid, OwnershipProof::ReadyMarker, log_path).with_generation_bound(b)
+        }) {
+            Some(ae) => session.ae.push(ae),
+            None => eprintln!(
+                "warning: ready-marker pid {marker_pid} failed the \
+                 generation bound; it will not be terminated by this run"
+            ),
+        }
     }
 
     let script = cfg.dir.join("tests/smoke.mjs");
@@ -470,6 +494,29 @@ impl OwnedAe {
         }
     }
 
+    /// Applies the generation bound for proofs adopted after the fact.
+    /// `ReadyMarker` is written while the process is alive, so its
+    /// pid must have started no later than the marker file's mtime
+    /// (plus clock skew): a pid reused after the marker was written
+    /// starts later and fails adoption. Residual window: `etime` and
+    /// mtime are both second-granularity, so a pid reused within ~2s
+    /// of the marker write can still pass — irreducible without a
+    /// kernel-level generation token, and commands still cannot reach
+    /// it because delivery is bound to the run's env, not the pid.
+    /// `StderrFd` needs no bound — fd inheritance cannot be forged by
+    /// a later process.
+    /// Returns `None` when the bound cannot be proven.
+    fn with_generation_bound(self, bound_epoch: i64) -> Option<Self> {
+        const SKEW_SECS: i64 = 2;
+        if self.proof != OwnershipProof::ReadyMarker {
+            return Some(self);
+        }
+        match process_start_epoch(self.pid) {
+            Some(start) if start <= bound_epoch + SKEW_SECS => Some(self),
+            _ => None,
+        }
+    }
+
     /// Re-verifies the same generation immediately before any
     /// termination: the pid must still be an AE main process AND the
     /// original proof must still hold. A single `kill -0` or a bare
@@ -517,6 +564,44 @@ fn process_started(pid: u32) -> Option<String> {
     }
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!s.is_empty()).then_some(s)
+}
+
+/// Approximate start time of `pid` as unix seconds, derived from
+/// `ps -o etime=` (elapsed `[[dd-]hh:]mm:ss`). Used to bound the
+/// ReadyMarker proof: the marker was written while the process was
+/// alive, so a pid whose start postdates the marker's mtime is a
+/// reused pid, not the launch that wrote it.
+fn process_start_epoch(pid: u32) -> Option<i64> {
+    let out = Command::new("ps")
+        .args(["-o", "etime=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let elapsed = etime_seconds(String::from_utf8_lossy(&out.stdout).trim())?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    Some(now - elapsed as i64)
+}
+
+/// Parses `ps` etime `[[dd-]hh:]mm:ss` into seconds.
+fn etime_seconds(s: &str) -> Option<u64> {
+    let (days, rest) = match s.split_once('-') {
+        Some((d, r)) => (d.parse::<u64>().ok()?, r),
+        None => (0, s),
+    };
+    let parts: Vec<&str> = rest.split(':').collect();
+    let hms = match parts.as_slice() {
+        [m, s] => m.parse::<u64>().ok()? * 60 + s.parse::<u64>().ok()?,
+        [h, m, s] => {
+            h.parse::<u64>().ok()? * 3600 + m.parse::<u64>().ok()? * 60 + s.parse::<u64>().ok()?
+        }
+        _ => return None,
+    };
+    Some(days * 86_400 + hms)
 }
 
 /// PIDs holding `path` open, via `lsof -t`. Exit 1 (no matches) is an
@@ -835,16 +920,25 @@ impl E2eSession {
     }
 }
 
-/// Moves a failed run's directory to `$TMPDIR/aepic-e2e-failed-<pid>-<nanos>`
-/// so trigger/result/ready markers and the AE stderr log survive for
-/// triage. Falls back to a recursive copy when rename cannot work.
-fn preserve_run_dir(run_dir: &Path) -> Result<PathBuf, String> {
-    let tmp = std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into());
+fn tmp_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into()))
+}
+
+/// `$TMPDIR/<prefix>-<cli pid>-<nanos>` — unique per invocation so
+/// channels and preserved diagnostics never collide across runs.
+fn unique_tmp_dir(prefix: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let dest = PathBuf::from(tmp).join(format!("aepic-e2e-failed-{}-{nanos}", std::process::id()));
+    tmp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()))
+}
+
+/// Moves a failed run's directory to a preserved, triageable location
+/// so trigger/result/ready markers and the AE stderr log survive.
+/// Falls back to a recursive copy when rename cannot work.
+fn preserve_run_dir(run_dir: &Path) -> Result<PathBuf, String> {
+    let dest = unique_tmp_dir("aepic-e2e-failed");
     if std::fs::rename(run_dir, &dest).is_ok() {
         return Ok(dest);
     }
@@ -891,12 +985,7 @@ fn require_idle_ae() -> Result<(), String> {
 /// `AE_E2E_TRIGGER` — there is no shared file a foreign process could
 /// find and consume first.
 fn fresh_run_dir() -> PathBuf {
-    let tmp = std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into());
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    PathBuf::from(tmp).join(format!("aepic-e2e-run-{}-{nanos}", std::process::id()))
+    unique_tmp_dir("aepic-e2e-run")
 }
 
 /// `<trigger>.ready` — written by the e2e plugin as
@@ -1014,8 +1103,7 @@ struct SessionLock {
 
 impl SessionLock {
     fn acquire() -> Result<Self, String> {
-        let tmp = std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into());
-        let path = PathBuf::from(tmp).join("aepic-e2e.lock");
+        let path = tmp_dir().join("aepic-e2e.lock");
         match Self::try_create(&path) {
             Ok(()) => Ok(Self { path }),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -1058,13 +1146,7 @@ fn lock_holder_alive(path: &Path) -> bool {
     let Ok(pid) = content.trim().parse::<u32>() else {
         return false;
     };
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    pid_alive(pid)
 }
 
 #[cfg(test)]
@@ -1086,6 +1168,39 @@ mod tests {
         assert!(a
             .to_string_lossy()
             .contains(&format!("aepic-e2e-run-{}-", std::process::id())));
+    }
+
+    #[test]
+    fn etime_parses_ps_formats() {
+        assert_eq!(etime_seconds("00:05"), Some(5));
+        assert_eq!(etime_seconds("01:23"), Some(83));
+        assert_eq!(etime_seconds("1:02:03"), Some(3723));
+        assert_eq!(
+            etime_seconds("2-03:04:05"),
+            Some(2 * 86_400 + 3 * 3600 + 4 * 60 + 5)
+        );
+        assert_eq!(etime_seconds(""), None);
+        assert_eq!(etime_seconds("abc"), None);
+        assert_eq!(etime_seconds("1:2:3:4"), None);
+    }
+
+    #[test]
+    fn generation_bound_rejects_unproven_marker_pid() {
+        // A ReadyMarker proof for a pid that no longer exists cannot be
+        // generation-bound — fail closed.
+        let ae = OwnedAe::new(
+            999_999_999,
+            OwnershipProof::ReadyMarker,
+            Path::new("/dev/null"),
+        );
+        assert!(ae.with_generation_bound(0).is_none());
+        // StderrFd needs no bound: fd inheritance cannot be forged.
+        let ae = OwnedAe::new(
+            999_999_999,
+            OwnershipProof::StderrFd,
+            Path::new("/dev/null"),
+        );
+        assert!(ae.with_generation_bound(0).is_some());
     }
 
     #[test]

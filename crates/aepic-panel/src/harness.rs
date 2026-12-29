@@ -136,10 +136,20 @@ pub fn mark_ready() {
         .ok()
         .and_then(|slot| slot.clone())
         .unwrap_or_else(|| ("unknown".into(), "unknown".into(), "unknown".into()));
-    let _ = std::fs::write(
-        &path,
-        format!("ready {id} {version} {build} {}\n", std::process::id()),
-    );
+    // Write-then-rename so a reader never observes a truncated or
+    // half-written marker: `aepic test` parses this file and a partial
+    // read must not abort a healthy run. The temp name carries this
+    // process's pid so concurrent writers cannot tear each other's
+    // temp file; the content is identical either way.
+    let mut tmp_os = path.as_os_str().to_os_string();
+    tmp_os.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp_os);
+    let content = format!("ready {id} {version} {build} {}\n", std::process::id());
+    if std::fs::write(&tmp, content).is_ok() {
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
 }
 
 /// Reads pending trigger commands and clears the trigger file.
