@@ -38,6 +38,23 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// Maps a plugin identifier to the trigger file name `aepic test`
+/// derives for it: ASCII alphanumerics, `.`, `_`, `-` pass through;
+/// everything else becomes `_`. Shared by the CLI (which names the
+/// channel) and the panel harness (which only binds a channel whose
+/// file name matches its own id), so the two sides cannot drift.
+pub fn sanitize_trigger_id(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 /// Registers the state document provider (last registration wins).
 pub fn set_state_provider(provider: StateProvider) {
     if let Ok(mut slot) = STATE_PROVIDER.lock() {

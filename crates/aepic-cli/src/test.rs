@@ -859,38 +859,47 @@ fn wait_pid_exit(pid: u32, timeout: Duration) -> bool {
     !pid_alive(pid)
 }
 
-/// Requests `terminate`/`forceTerminate` on `pid` through
-/// NSRunningApplication. Addressed by pid — never by bundle id —
-/// because every installed AE version shares
-/// `com.adobe.AfterEffects.application`, so a bundle-id quit could hit
-/// a different version's instance.
-fn ns_terminate(pid: u32, force: bool) {
-    let method = if force { "forceTerminate" } else { "terminate" };
-    let js = format!(
-        "ObjC.import('Cocoa');\
-         var a = $.NSRunningApplication.runningApplicationWithProcessIdentifier({pid});\
-         a ? a.{method}() : false"
-    );
-    let _ = Command::new("osascript")
-        .args(["-l", "JavaScript", "-e", &js])
+/// Sends `SIGTERM` (graceful) or `SIGKILL` (force) to `pid`. Signals
+/// are addressed by pid — never by bundle id or app name — because
+/// every installed AE version shares
+/// `com.adobe.AfterEffects.application`, so a name/bundle-id quit
+/// could hit a different version's instance. The previous
+/// NSRunningApplication JXA path is unusable on current macOS:
+/// `terminate`/`forceTerminate` resolve to a boolean property instead
+/// of callable methods, and `performSelector` crashes osascript.
+fn signal_ae(pid: u32, sig: &str) {
+    let _ = Command::new("kill")
+        .args([format!("-{sig}"), pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status();
 }
 
-/// Quits the AE instance this run launched. `terminate` is the
-/// graceful path; a modal on a failed run (e.g. a save prompt) can
-/// keep the disposable instance alive, so `forceTerminate` reclaims it
-/// after the grace period — safe here because the instance holds only
-/// the e2e fixture. Returns whether the pid is gone; never blocks
-/// forever.
-fn quit_ae(pid: u32) -> bool {
+/// Quits the AE instance this run launched. `SIGTERM` is the graceful
+/// path (verified to exit AE cleanly); a modal on a failed run (e.g.
+/// a save prompt) can keep the disposable instance alive, so `SIGKILL`
+/// reclaims it after the grace period — safe here because the instance
+/// holds only the e2e fixture. Ownership is re-verified immediately
+/// before the irreversible `SIGKILL`: the ~20s TERM grace window is
+/// wide enough for a pid to be recycled, and a recycled pid must never
+/// be signalled. Returns whether the pid is gone; never blocks forever.
+fn quit_ae(ae: &OwnedAe) -> bool {
+    let pid = ae.pid;
     if !pid_alive(pid) {
         return true;
     }
-    ns_terminate(pid, false);
+    signal_ae(pid, "TERM");
     if wait_pid_exit(pid, QUIT_GRACE) {
         return true;
     }
-    ns_terminate(pid, true);
+    if !ae.still_owned() {
+        eprintln!(
+            "warning: pid {pid} failed ownership re-verification before \
+             SIGKILL; not terminating (foreign or reused process?)"
+        );
+        return false;
+    }
+    signal_ae(pid, "KILL");
     wait_pid_exit(pid, QUIT_FORCE_WAIT)
 }
 
@@ -919,7 +928,7 @@ impl E2eSession {
         // targets), including on ready-mismatch and timeout paths.
         for ae in std::mem::take(&mut self.ae) {
             if ae.still_owned() {
-                if !quit_ae(ae.pid) {
+                if !quit_ae(&ae) {
                     errors.push(format!(
                         "After Effects (pid {}) did not exit; \
                          quit it manually before the next `aepic test --e2e`",
@@ -1055,17 +1064,10 @@ fn ready_path(trigger: &Path) -> PathBuf {
     PathBuf::from(p)
 }
 
-/// Keeps path-safe characters; everything else becomes `_`.
+/// Trigger file name stem for `id` — shared with the panel harness so
+/// both sides of the channel derive the same name.
 fn sanitize_id(id: &str) -> String {
-    id.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+    aepic_core::harness::sanitize_trigger_id(id)
 }
 
 /// Parses a ready-marker line:
