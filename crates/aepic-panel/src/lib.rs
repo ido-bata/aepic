@@ -14,18 +14,27 @@
 // The panel embeds an AppKit view, so the whole crate only exists on macOS.
 // Off-Apple targets compile to an empty rlib, keeping SDK-independent CI
 // (Linux) able to build the workspace.
-#![cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
+pub mod display;
 
+#[cfg(target_os = "macos")]
 pub mod cpui_host;
-#[cfg(feature = "e2e")]
+#[cfg(all(target_os = "macos", feature = "e2e"))]
 pub mod harness;
+#[cfg(target_os = "macos")]
 pub mod host_settings;
+#[cfg(target_os = "macos")]
 pub mod panel_view;
+#[cfg(target_os = "macos")]
 mod plugin_macro;
+#[cfg(target_os = "macos")]
 pub(crate) mod presentation;
+#[cfg(target_os = "macos")]
 pub mod ui;
 
 // Re-exported so `plugin!` expansions never require the consuming crate
 // to depend on objc2 directly.
+#[cfg(target_os = "macos")]
 pub use objc2;
+#[cfg(target_os = "macos")]
 pub use objc2_app_kit;

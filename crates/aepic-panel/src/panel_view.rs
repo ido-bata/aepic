@@ -28,7 +28,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSColor, NSEvent, NSEventModifierFlags, NSResponder, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
+    NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior,
 };
 use objc2_core_foundation::{CFData, CFRetained};
 use objc2_core_graphics::{
@@ -39,6 +39,7 @@ use objc2_foundation::{NSObjectNSThreadPerformAdditions, NSObjectProtocol};
 use objc2_quartz_core::CATransaction;
 
 use crate::cpui_host::{CpuiHost, FrameImage, FrameOutcome, KeyInput};
+use crate::display::Display;
 use crate::presentation::{Background, FramePlan, Presentation};
 
 /// Platform-side contract the view drives; implemented by [`CpuiHost`].
@@ -108,6 +109,7 @@ impl<A: App> PanelBackend for CpuiHost<A> {
 }
 
 struct PanelViewIvars {
+    display: Display,
     backend: RefCell<Option<Box<dyn PanelBackend>>>,
     /// First responder to restore when text focus ends.
     saved_first_responder: RefCell<Option<Retained<NSResponder>>>,
@@ -134,6 +136,25 @@ define_class!(
     unsafe impl NSObjectProtocol for AepicPanelView {}
 
     impl AepicPanelView {
+        #[unsafe(method(viewDidHide))]
+        fn view_did_hide(&self) {
+            self.ivars().display.hide();
+            // SAFETY: NSView lifecycle overrides forward the original selector.
+            let _: () = unsafe { msg_send![super(self), viewDidHide] };
+        }
+
+        #[unsafe(method(viewDidUnhide))]
+        fn view_did_unhide(&self) {
+            self.ivars().display.show();
+            let _: () = unsafe { msg_send![super(self), viewDidUnhide] };
+        }
+
+        #[unsafe(method(viewWillMoveToWindow:))]
+        fn view_will_move_to_window(&self, window: Option<&NSWindow>) {
+            self.ivars().display.hide();
+            let _: () = unsafe { msg_send![super(self), viewWillMoveToWindow: window] };
+        }
+
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
             true
@@ -340,6 +361,7 @@ impl AepicPanelView {
     /// Builds the view around `backend` (a [`CpuiHost`] in practice).
     pub fn new(mtm: MainThreadMarker, backend: Box<dyn PanelBackend>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(PanelViewIvars {
+            display: Display::default(),
             backend: RefCell::new(Some(backend)),
             saved_first_responder: RefCell::new(None),
             text_focus: Cell::new(false),
@@ -423,10 +445,16 @@ impl AepicPanelView {
     /// Runs frames until the outcome settles, applying each result.
     fn render_frame(&self) {
         for _ in 0..8 {
-            let Some((outcome, background)) = self.with_backend(|b| {
-                let frame = b.frame();
-                (frame, b.theme_background())
-            }) else {
+            let view = self.as_super();
+            let visible = !view.isHiddenOrHasHiddenAncestor()
+                && view.window().is_some_and(|window| window.isVisible());
+            let rendered = self.ivars().display.frame(visible, || {
+                self.with_backend(|b| {
+                    let frame = b.frame();
+                    (frame, b.theme_background())
+                })
+            });
+            let Some((outcome, background)) = rendered else {
                 return;
             };
             let repaint = outcome.repaint;
