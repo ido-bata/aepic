@@ -189,27 +189,24 @@ function center(rect) {
   return { x: Math.round(rect.x + rect.w / 2), y: Math.round(rect.y + rect.h / 2) };
 }
 
-// Polls an invoker until `pred` holds or the timeout expires.
-async function pollInvoke(name, pred, args, timeoutMs = POLL_TIMEOUT_MS) {
+// Only the known prior value may be a stale observation.
+async function observeTransition(name, before, expected) {
   if (failures > 0) return null;
-  const deadline = Date.now() + timeoutMs;
-  let last = null;
+  const field = name === 'comp_layer_count' ? 'layers' : 'labels';
+  const deadline = Date.now() + POLL_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    last = await invoke(name, args);
-    const valid = name === 'comp_layer_count'
-      ? Number.isSafeInteger(last?.layers) && last.layers >= 0
-      : name === 'layer_labels' && typeof last?.labels === 'string';
-    if (!valid) {
+    const last = await invoke(name);
+    if (last?.[field] === expected) return last;
+    if (last?.[field] !== before) {
       if (failures === 0) {
-        console.log(`FAIL  ${name} invalid observation: ${JSON.stringify(last)}`);
+        console.log(`FAIL  ${name} unexpected transition: ${JSON.stringify(last)}`);
         failures++;
       }
       return null;
     }
-    if (pred(last)) return last;
     await sleep(400);
   }
-  console.log(`FAIL  ${name} did not satisfy predicate (last: ${JSON.stringify(last)})`);
+  console.log(`FAIL  ${name} stayed at ${before}, expected ${expected}`);
   failures++;
   return null;
 }
@@ -410,10 +407,7 @@ async function runLayerCases() {
     await dumpContext('create_click');
     return;
   }
-  const created = await pollInvoke(
-    'comp_layer_count',
-    (v) => v.layers === layersBefore.layers + 1
-  );
+  const created = await observeTransition('comp_layer_count', 0, 1);
   if (created === null) {
     await dumpContext('create_observation');
     return;
@@ -437,10 +431,7 @@ async function runLayerCases() {
       return;
     }
     console.log('PASS  create_null invoker typed result');
-    const layers = await pollInvoke(
-      'comp_layer_count',
-      (v) => layersBefore !== null && v.layers === layersBefore.layers + 2
-    );
+    const layers = await observeTransition('comp_layer_count', 1, 2);
     if (layers === null) {
       await dumpContext('invoker_create_observation');
       return;
@@ -494,7 +485,7 @@ async function runLayerCases() {
       await dumpContext('undo_key');
       return;
     }
-    const undone = await pollInvoke('comp_layer_count', (v) => v.layers === layersBefore.layers + 1);
+    const undone = await observeTransition('comp_layer_count', 2, 1);
     if (undone === null) {
       await dumpContext('undo_count');
       return;
@@ -583,10 +574,10 @@ async function runLayerCases() {
       console.log(`      label_${slot}: rect=${JSON.stringify(chip)} center=(${x}, ${y})`);
       if (!expectOk(await cmd(`click ${x} ${y}`), 'label click')) throw new Error(`slot ${slot} click failed`);
       const expected = `Control=6;Second=${slot};e2e-null=${slot}`;
-      if (!await pollInvoke('layer_labels', v => v.labels === expected)) throw new Error(`slot ${slot} did not apply`);
+      if (!await observeTransition('layer_labels', before, expected)) throw new Error(`slot ${slot} did not apply`);
       await waitSelection([slot, slot]);
       if (!expectOk(await cmd('key_os z cmd'), 'Undo')) throw new Error(`slot ${slot} Undo failed`);
-      if (!await pollInvoke('layer_labels', v => v.labels === before)) throw new Error(`slot ${slot} did not revert`);
+      if (!await observeTransition('layer_labels', expected, before)) throw new Error(`slot ${slot} did not revert`);
       await waitSelection([4, 2]);
       console.log(`PASS  slot ${slot}: both labels changed and reverted in one Undo; control unchanged`);
     }

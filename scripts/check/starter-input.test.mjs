@@ -105,6 +105,11 @@ async function run(fault) {
         if (fault === "catalog:missing labels" && line === "invoke layer_labels" && commands.includes("click 145 5")) {
           return inject({});
         }
+        if (line === "invoke layer_labels" && commands.includes("click 145 5")) {
+          if (fault === "catalog:malformed labels") return inject({ labels: "garbage" });
+          if (fault === "catalog:changed control") return inject({ labels: "Control=7;Second=7;e2e-null=7" });
+          if (fault === "catalog:prior labels") return inject({ labels: "Control=6;Second=4;e2e-null=2" });
+        }
         if (fault === "catalog:contradictory counts" && line === 'invoke apply_label {"label":2}') {
           return inject({ applied: 1, skipped_locked: 1 });
         }
@@ -239,7 +244,7 @@ for (const fault of ["focus", "ignored focus", "lost focus", "recent only", "sel
   });
 }
 
-for (const fault of ["poll error", "missing count", "missing labels", "contradictory counts",
+for (const fault of ["poll error", "missing count", "missing labels", "malformed labels", "changed control", "contradictory counts",
   "state error", "changed selection", "selection refused", "lock refused", "wrong count"]) {
   test(`${fault}: no input, mutation or restoration after uncertainty`, async () => {
     const { commands, exitCode, faultIndex } = await run(`catalog:${fault}`);
@@ -249,6 +254,13 @@ for (const fault of ["poll error", "missing count", "missing labels", "contradic
     assert.deepEqual(tail.filter(line => !["state", "invoke comp_context"].includes(line)), ["invoke session_end"]);
   });
 }
+
+test("only the exact previous label set can be retried before Undo", async () => {
+  const { commands, exitCode, faultIndex } = await run("catalog:prior labels");
+  assert.ok(faultIndex > 0);
+  assert.equal(commands[faultIndex], "invoke layer_labels");
+  assert.equal(exitCode, 0);
+});
 
 test("a refused create click stops later inputs", async () => {
   const { commands, exitCode } = await run("create refused");
