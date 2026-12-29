@@ -1,6 +1,7 @@
 mod build;
 mod doctor;
 mod package;
+mod placement;
 mod process_generation;
 mod project;
 mod scaffold;

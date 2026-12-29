@@ -62,6 +62,7 @@ ae_plugins_dir = "auto"
 - `aepic test --e2e` は run ごとの trigger path（`$TMPDIR/aepic-e2e-run-<run>/<sanitized id>.trigger`）を使う。AE の起動時には `AE_E2E_TRIGGER_V2_<build>_<hex UTF-8 plugin id>` で対象 panel にパスを渡す。`build` は実行ファイルの fingerprint。panel は自身の ID と build に一致する変数とファイル名を確認し、合わなければ ready marker の作成・コマンドの読み取り・結果の書き込みを行わない。ファイル名が同じになる別 ID や、同じ ID の別 build への誤配送を防ぐための仕組みであり、悪意あるプロセスからの隔離は提供しない。接尾辞のない `AE_E2E_TRIGGER` は Node の `tests/smoke.mjs` にだけ渡す。CLI と panel はこのバインディングに対応する版を揃え、古い panel はビルドし直す。
 - 所有 process は run 固有のログを標準エラー（書き込み可能な FD 2）として保持する唯一の AE と起動時刻で照合する。ready marker（`ready <plugin id> <version> <build hash> <host pid>`）は配送先の照合にのみ使い、単独では終了の根拠にしない。強制終了または回収不明は失敗とし診断を残す。送信直前に起動対象の実行ファイルパスも確認し、PID 一覧が取得できなければ終了とは判定しない。起動世代の照合とシグナル送信には macOS の audit token を使う。候補一覧が不完全な場合や token が取得できない場合は配送・終了を拒否し、PID だけの送信には切り替えない。
 - AE ホストは `$TMPDIR/aepic-e2e.lock` で排他利用する。ready 待機は `AE_E2E_READY_TIMEOUT` 秒（既定は実測に基づく有限値）で打ち切り、ready marker 確認後・smoke 開始前に no-op `invoke ping` で AEGP idle hook のコマンド経路を検証する。ping の応答は改行終端の完全な行のみを有効とし（分割書き込み途中は未回答扱い）、smoke への引き渡し前に result file の除去を検証して offset-0 読み取りの汚染を防ぐ。起動各段階（launch・pid 確定・ready・idle 応答）の単調時計経過を stderr に記録し、startup dialog と command path 停止を区別する。
+- E2E は検証物を専用領域で組み立て、既存配置の保護・公開・復元はいずれも上書き禁止で行う。配置または退避物の識別情報や内容が変わった場合、他者の配置を削除・上書きせず、失敗と保全先を報告する。
 - プロトコルの注入点は plugin 内 dispatch（CPUI / responder chain）と OS レベル（`CGEventPostToPid`）を区別する。shortcut の実 undo 等、menu equivalent が必要な検証は OS レベル経路を使う。
 
 ## CLI 導入と依存解決の契約
