@@ -169,12 +169,12 @@ async function run(fault) {
       return state;
     }
     if (line === "click 5 5") return fault === "focus" ? "err rejected" : "ok";
-    if (line === "key_text a cmd") return fault === "select all" ? "err rejected" : "ok";
-    if (line === "key_text backspace") return fault === "clear" ? "err rejected" : "ok";
+    if (line === "key_text a cmd") return fault === "select all" ? inject("err rejected") : "ok";
+    if (line === "key_text backspace") return fault === "clear" ? inject("err rejected") : "ok";
     if (/^key_text .$/.test(line)) {
-      if (line === "key_text 2" && fault === "reject") return "err rejected";
+      if (line === "key_text 2" && fault === "reject") return inject("err rejected");
       if (line !== "key_text 2" || fault !== "drop") name += line.at(-1);
-      return line === "key_text 2" && fault === "malformed" ? "okay" : "ok";
+      return line === "key_text 2" && fault === "malformed" ? inject("okay") : "ok";
     }
     if (line === "click 25 5" && fault === "control") throw stopped;
     if (line === "click 25 5" && fault === "create refused") return "err fixture refusal";
@@ -244,12 +244,17 @@ for (const fault of ["focus", "ignored focus", "lost focus", "recent only", "sel
   "final mismatch", "stale name", "changed comp", "comp rejected", "wrong counts",
   "missing button coordinate", "missing input coordinate", "rounded outside", "null comp result"]) {
   test(`${fault}: diagnose and close without dependent writes`, async () => {
-    const { commands, exitCode } = await run(fault);
+    const { commands, exitCode, faultIndex } = await run(fault);
     assert.equal(exitCode, 1);
     assert.ok(commands.includes("invoke comp_context"));
     assert.equal(commands.at(-1), "invoke session_end");
     assert.equal(commands.includes("click 25 5"), false);
     assert.equal(commands.includes("click 45 5"), false);
+    if (["select all", "clear", "reject", "malformed"].includes(fault)) {
+      assert.ok(faultIndex > 0);
+      const tail = commands.slice(faultIndex);
+      assert.deepEqual(tail.filter(line => !["state", "invoke comp_context"].includes(line)), ["invoke session_end"]);
+    }
     if (fault === "ignored focus") assert.equal(commands.some(line => line.startsWith("key")), false);
     if (fault === "lost focus") assert.equal(commands.includes("key_text 2"), false);
     if (["comp rejected", "wrong counts", "null comp result", "recent only", "rounded outside"].includes(fault)) {

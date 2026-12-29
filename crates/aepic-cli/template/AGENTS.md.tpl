@@ -198,8 +198,9 @@ expected ID, build, and launched host. Results append to
 `click`/`key` inject at the PanelBackend/CPUI dispatch level — they
 exercise CPUI hit-testing, actions, AEGP calls and responder-chain
 forwarding, but not menu key equivalents or OS-level event delivery
-(`key_os` covers that level). The Starter smoke test and panel guard
-both verify that name-field focus has cleared before `key_os z cmd`.
+(`key_os` covers that level). The Starter panel requires name-field
+focus to be cleared before any OS-level Z chord, including Undo. The
+smoke test also checks that focus has cleared before sending Undo.
 `session_begin` accepts only an empty, unsaved project. The Starter
 records the project and the comp it creates, then checks their
 in-process identities before editing or closing. Saving the project

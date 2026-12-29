@@ -119,6 +119,16 @@ impl<P: Eq, C: Eq> Fixture<P, C> {
     }
 }
 
+pub(crate) fn required_text_focus(line: &str) -> Option<bool> {
+    let mut words = line.split_whitespace();
+    match words.next() {
+        Some("key_text") => Some(true),
+        // Guard the physical Z key regardless of modifier aliases or trailing text.
+        Some("key_os") if words.next()?.eq_ignore_ascii_case("z") => Some(false),
+        _ => None,
+    }
+}
+
 pub(crate) fn check_text_target(
     view: Option<&str>,
     focused: Option<bool>,
@@ -268,6 +278,23 @@ mod tests {
                 "must not query"
             ))
             .is_err());
+    }
+
+    #[test]
+    fn os_z_requires_cleared_focus_regardless_of_spelling() {
+        for line in [
+            "key_os Z COMMAND",
+            "key_os z cmd+cmd",
+            "key_os z cmd ignored",
+            "key_os  Z  cmd",
+            "key_os z cmd",
+            "key_os z",
+        ] {
+            assert_eq!(required_text_focus(line), Some(false), "{line:?}");
+        }
+        assert_eq!(required_text_focus("key_text a cmd"), Some(true));
+        assert_eq!(required_text_focus("key z cmd"), None);
+        assert_eq!(required_text_focus("key_os x cmd"), None);
     }
 
     #[test]
