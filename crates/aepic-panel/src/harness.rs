@@ -153,16 +153,14 @@ pub fn mark_ready() {
     }
 }
 
-/// Reads pending trigger commands and clears the trigger file.
-/// Returns `None` when no commands are pending or no run channel is
-/// bound.
+/// Takes complete trigger commands only after removing their file.
 pub fn take_commands() -> Option<Vec<String>> {
     let path = trigger_path()?;
     let text = std::fs::read_to_string(&path).ok()?;
-    if text.trim().is_empty() {
+    if !text.ends_with('\n') || text.trim().is_empty() {
         return None;
     }
-    let _ = std::fs::remove_file(&path);
+    std::fs::remove_file(&path).ok()?;
     Some(
         text.lines()
             .map(str::trim)
@@ -401,6 +399,10 @@ mod tests {
         append_result("ok ping");
         assert!(ready.is_file());
         assert_eq!(std::fs::read_to_string(&result).unwrap(), "ok ping\n");
+        std::fs::write(&trigger, "invoke pi").unwrap();
+        assert!(take_commands().is_none());
+        assert_eq!(std::fs::read_to_string(&trigger).unwrap(), "invoke pi");
+        std::fs::write(&trigger, "invoke ping\n").unwrap();
         assert_eq!(take_commands(), Some(vec!["invoke ping".to_string()]));
         assert!(!trigger.exists());
         assert!(take_commands().is_none());
