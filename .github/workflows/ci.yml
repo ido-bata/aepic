@@ -27,5 +27,7 @@ jobs:
         run: bunx skills install --frozen-lockfile
       - name: Fast validation (SDK-independent)
         run: mise run validate:fast
+      - name: Verify Starter input failures without launching AE
+        run: node --experimental-vm-modules --test scripts/check/starter-input.test.mjs
       - name: Integration validation
         run: mise run validate:integration
