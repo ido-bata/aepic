@@ -39,6 +39,11 @@ jobs:
           proof=$(mktemp -d "$PWD/.tmp/starter-distribution.XXXXXX")
           echo "STARTER_PROOF=$proof" >> "$GITHUB_ENV"
           cargo fetch --locked
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            TMPDIR="$proof" rustc --edition 2021 --test crates/aepic-cli/src/process_generation.rs -o "$proof/generation-test"
+            "$proof/generation-test" --exact generation_is_live_only_for_its_child | tee "$proof/generation.log"
+            grep -F 'test generation_is_live_only_for_its_child ... ok' "$proof/generation.log"
+          fi
           CARGO_TARGET_DIR="$proof/pack" cargo package --workspace --no-verify --locked --offline
           bun scripts/check/starter-registry.mts "$proof/pack/package/tmp-registry" "$proof/registry"
           mkdir "$proof/cargo-home"
