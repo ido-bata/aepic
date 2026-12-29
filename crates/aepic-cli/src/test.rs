@@ -24,10 +24,10 @@
 //!   proven either by the `--stderr` fd only this launch inherits or
 //!   by the env-bound marker itself; an unprovable target refuses
 //!   delivery;
-//! - the launched instance is quit on every exit path only after its
-//!   ownership re-verifies at termination time (same generation, same
-//!   proof — never a bare pid or `kill -0`); App Nap is only disabled
-//!   for an instance we launch ourselves and restored afterwards, a
+//! - cleanup signals the launched instance only while ownership
+//!   re-verifies (same generation, same proof — never a bare pid or
+//!   `kill -0`); failure to verify termination fails the run. App Nap
+//!   is only disabled for an instance we launch and restored afterwards. A
 //!   pre-existing same-named bundle in the shared plugins dir is
 //!   protected and restored, and cleanup failures fail the run;
 //! - the plugin-side `session_begin` invoker refuses to run against a
@@ -278,12 +278,9 @@ fn run_e2e_session(
         return true;
     }
 
-    // Prove which process is ours from the launch path itself: the
-    // AE main process holding this run's stderr log can only be the
-    // instance `open --stderr` spawned — a foreign AE that appeared
-    // first never holds the fd, and a pgrep observation alone is never
-    // treated as ownership. `None` (timeout) is not fatal here: the
-    // ready marker below is an independent proof for the same launch.
+    // Look for a sole AE main process with this run's log as writable
+    // stderr; a pgrep observation alone does not establish ownership.
+    // A timeout leaves the ready marker as the remaining proof.
     let fd_pid = match wait_fd_owned(log_path, AE_PID_TIMEOUT) {
         Ok(pid) => pid,
         Err(e) => {
@@ -318,23 +315,21 @@ fn run_e2e_session(
         Ok(pid) => pid,
         Err(e) => {
             eprintln!("error: {e}");
-            // Recovery for a launch that stalls before ready: the fd
-            // proof may only have become observable late, and without
-            // it finish() cannot tell our stalled instance from a
-            // foreign one. One bounded re-check lets cleanup still
-            // terminate what this run provably launched; an
-            // unproven instance is left running rather than risk a
-            // foreign termination.
-            match wait_fd_owned(log_path, Duration::from_secs(15)) {
-                Ok(Some(pid)) if !session.ae.iter().any(|a| a.pid == pid) => session
-                    .ae
-                    .push(OwnedAe::new(pid, OwnershipProof::StderrFd, log_path)),
-                Ok(Some(_)) => {} // already tracked from the first proof
-                Ok(None) => eprintln!(
-                    "warning: could not prove ownership of the launched AE; \
-                     if it is still running, quit it manually"
-                ),
-                Err(e2) => eprintln!("warning: ownership re-check failed: {e2}"),
+            // Look for a late fd proof only if no process was adopted.
+            // A different holder cannot replace an already adopted process.
+            if session.ae.is_empty() {
+                match wait_fd_owned(log_path, Duration::from_secs(15)) {
+                    Ok(Some(pid)) => {
+                        session
+                            .ae
+                            .push(OwnedAe::new(pid, OwnershipProof::StderrFd, log_path))
+                    }
+                    Ok(None) => eprintln!(
+                        "warning: could not prove ownership of the launched AE; \
+                         if it is still running, quit it manually"
+                    ),
+                    Err(e2) => eprintln!("warning: ownership re-check failed: {e2}"),
+                }
             }
             return true;
         }
@@ -352,10 +347,10 @@ fn run_e2e_session(
             OwnedAe::new(marker_pid, OwnershipProof::ReadyMarker, log_path).with_generation_bound(b)
         }) {
             Some(ae) => session.ae.push(ae),
-            None => eprintln!(
-                "warning: ready-marker pid {marker_pid} failed the \
-                 generation bound; it will not be terminated by this run"
-            ),
+            None => {
+                eprintln!("error: ready-marker pid {marker_pid} failed the generation bound");
+                return true;
+            }
         }
     }
     eprintln!(
@@ -366,6 +361,10 @@ fn run_e2e_session(
     // The ready marker only proves the panel's timer fired. A no-op
     // ping through the trigger proves the AEGP idle-hook command path
     // actually drains commands before smoke starts mutating anything.
+    if session.ae.len() != 1 || !session.ae[0].still_owned() {
+        eprintln!("error: could not verify AE ownership before idle ping");
+        return true;
+    }
     if let Err(e) = wait_pong(trigger, result, PING_TIMEOUT) {
         eprintln!("error: {e}");
         return true;
@@ -381,6 +380,10 @@ fn run_e2e_session(
     // its own response.
     if let Err(e) = handoff_to_smoke(result) {
         eprintln!("error: {e}");
+        return true;
+    }
+    if session.ae.len() != 1 || !session.ae[0].still_owned() {
+        eprintln!("error: could not verify AE ownership before smoke");
         return true;
     }
     !run_smoke(cfg, trigger)
@@ -513,8 +516,8 @@ fn remove_path(path: &Path) -> std::io::Result<()> {
 /// How an AE process was proven to belong to this run.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum OwnershipProof {
-    /// The process holds this run's `--stderr` log — only the launch
-    /// we issued can inherit that descriptor. Valid before ready.
+    /// The sole AE main process with this run's log open for writing
+    /// on descriptor 2. Can be observed before ready.
     StderrFd,
     /// The ready marker named this pid. The marker is env-bound, so it
     /// can only be written by our launch; used when the fd proof was
@@ -553,8 +556,8 @@ impl OwnedAe {
     /// of the marker write can still pass — irreducible without a
     /// kernel-level generation token, and commands still cannot reach
     /// it because delivery is bound to the run's env, not the pid.
-    /// `StderrFd` needs no bound — fd inheritance cannot be forged by
-    /// a later process.
+    /// `StderrFd` does not use the marker's time bound; it is
+    /// rechecked against the live descriptor and the captured start time.
     /// Returns `None` when the bound cannot be proven.
     fn with_generation_bound(self, bound_epoch: i64) -> Option<Self> {
         const SKEW_SECS: i64 = 2;
@@ -567,23 +570,24 @@ impl OwnedAe {
         }
     }
 
-    /// Re-verifies the same generation immediately before any
-    /// termination: the pid must still be an AE main process AND the
-    /// original proof must still hold. A single `kill -0` or a bare
-    /// pid is never sufficient — PID reuse and foreign instances fail
-    /// here and are left untouched.
+    /// Rechecks the AE main PID and proof before command delivery or
+    /// signaling. Read the process start time last to detect a PID
+    /// change during the preceding observations.
     fn still_owned(&self) -> bool {
-        let in_ae = ae_pids()
-            .map(|pids| pids.contains(&self.pid))
-            .unwrap_or(false);
+        let Ok(mains) = ae_pids() else {
+            return false;
+        };
+        let in_ae = mains.contains(&self.pid);
+        if !in_ae {
+            return false;
+        }
         let holders = match self.proof {
-            OwnershipProof::StderrFd => pids_holding(&self.log).unwrap_or_default(),
+            OwnershipProof::StderrFd => {
+                fd_owned_candidates(&stderr_holders(&self.log).unwrap_or_default(), &mains)
+            }
             OwnershipProof::ReadyMarker => Vec::new(),
         };
-        let started_now = match self.proof {
-            OwnershipProof::ReadyMarker => process_started(self.pid),
-            OwnershipProof::StderrFd => None,
-        };
+        let started_now = process_started(self.pid);
         self.reverify(in_ae, &holders, started_now.as_deref())
     }
 
@@ -591,15 +595,10 @@ impl OwnedAe {
     /// counterexamples (foreign AE, PID reuse, lost proof) are
     /// testable without live processes.
     fn reverify(&self, in_ae: bool, holders: &[u32], started_now: Option<&str>) -> bool {
-        if !in_ae {
-            return false;
-        }
-        match self.proof {
-            OwnershipProof::StderrFd => holders.contains(&self.pid),
-            OwnershipProof::ReadyMarker => {
-                !self.started.is_empty() && started_now == Some(self.started.as_str())
-            }
-        }
+        in_ae
+            && !self.started.is_empty()
+            && started_now == Some(self.started.as_str())
+            && (self.proof == OwnershipProof::ReadyMarker || holders == [self.pid])
     }
 }
 
@@ -654,22 +653,53 @@ fn etime_seconds(s: &str) -> Option<u64> {
     Some(days * 86_400 + hms)
 }
 
-/// PIDs holding `path` open, via `lsof -t`. Exit 1 (no matches) is an
-/// empty list; every other outcome is an error so callers fail closed.
-fn pids_holding(path: &Path) -> Result<Vec<u32>, String> {
+/// PIDs with `path` open for writing on stderr. Partial `lsof` results
+/// and diagnostics are errors; exit 1 with no output means no match.
+fn stderr_holders(path: &Path) -> Result<Vec<u32>, String> {
+    if !path
+        .try_exists()
+        .map_err(|e| format!("could not check for the run stderr log: {e}"))?
+    {
+        return Ok(Vec::new());
+    }
     let out = Command::new("lsof")
-        .args(["-t", "--"])
+        .args(["-a", "-d", "2", "-Fpfa", "--"])
         .arg(path)
         .output()
         .map_err(|e| format!("lsof failed to run: {e}"))?;
     match out.status.code() {
-        Some(0) | Some(1) => {}
-        other => return Err(format!("lsof exited with code {other:?}")),
+        Some(0) if out.stderr.is_empty() => {
+            let fields = std::str::from_utf8(&out.stdout)
+                .map_err(|e| format!("lsof returned invalid field output: {e}"))?;
+            Ok(parse_stderr_holders(fields))
+        }
+        Some(1) if out.stdout.is_empty() && out.stderr.is_empty() => Ok(Vec::new()),
+        _ => Err(format!(
+            "lsof did not complete cleanly ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
     }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| l.trim().parse::<u32>().ok())
-        .collect())
+}
+
+fn parse_stderr_holders(fields: &str) -> Vec<u32> {
+    let mut pid = None;
+    let mut stderr = false;
+    let mut holders = Vec::new();
+    for line in fields.lines() {
+        if let Some(value) = line.strip_prefix('p') {
+            pid = value.parse::<u32>().ok().filter(|&p| p > 0);
+            stderr = false;
+        } else if let Some(fd) = line.strip_prefix('f') {
+            stderr = fd == "2";
+        } else if stderr && matches!(line, "aw" | "au") {
+            if let Some(p) = pid {
+                holders.push(p);
+            }
+            stderr = false;
+        }
+    }
+    holders
 }
 
 /// The ownership candidates: processes holding the run's stderr log
@@ -692,7 +722,7 @@ fn fd_owned_candidates(holders: &[u32], ae_main: &[u32]) -> Vec<u32> {
 fn wait_fd_owned(log: &Path, timeout: Duration) -> Result<Option<u32>, String> {
     let start = Instant::now();
     loop {
-        let owned = fd_owned_candidates(&pids_holding(log)?, &ae_pids()?);
+        let owned = fd_owned_candidates(&stderr_holders(log)?, &ae_pids()?);
         match owned.len() {
             1 => return Ok(Some(owned[0])),
             0 if start.elapsed() >= timeout => return Ok(None),
@@ -851,56 +881,53 @@ fn pid_alive(pid: u32) -> bool {
 fn wait_pid_exit(pid: u32, timeout: Duration) -> bool {
     let start = Instant::now();
     while start.elapsed() < timeout {
-        if !pid_alive(pid) {
+        if pid_exited(pid) {
             return true;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    !pid_alive(pid)
+    pid_exited(pid)
 }
 
-/// Sends `SIGTERM` (graceful) or `SIGKILL` (force) to `pid`. Signals
-/// are addressed by pid — never by bundle id or app name — because
-/// every installed AE version shares
-/// `com.adobe.AfterEffects.application`, so a name/bundle-id quit
-/// could hit a different version's instance. The previous
-/// NSRunningApplication JXA path is unusable on current macOS:
-/// `terminate`/`forceTerminate` resolve to a boolean property instead
-/// of callable methods, and `performSelector` crashes osascript.
-fn signal_ae(pid: u32, sig: &str) {
-    let _ = Command::new("kill")
+fn pid_exited(pid: u32) -> bool {
+    !pid_alive(pid) && ae_pids().is_ok_and(|pids| !pids.contains(&pid))
+}
+
+/// Sends a signal to a specific PID. AE versions share a bundle ID,
+/// so a quit addressed by bundle ID could target another instance.
+fn signal_ae(pid: u32, sig: &str) -> bool {
+    Command::new("kill")
         .args([format!("-{sig}"), pid.to_string()])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
-/// Quits the AE instance this run launched. `SIGTERM` is the graceful
-/// path (verified to exit AE cleanly); a modal on a failed run (e.g.
-/// a save prompt) can keep the disposable instance alive, so `SIGKILL`
-/// reclaims it after the grace period — safe here because the instance
-/// holds only the e2e fixture. Ownership is re-verified immediately
-/// before the irreversible `SIGKILL`: the ~20s TERM grace window is
-/// wide enough for a pid to be recycled, and a recycled pid must never
-/// be signalled. Returns whether the pid is gone; never blocks forever.
+/// Requests termination with `SIGTERM`, which does not guarantee a
+/// clean Adobe shutdown. Escalation to `SIGKILL` requires fresh proof.
 fn quit_ae(ae: &OwnedAe) -> bool {
-    let pid = ae.pid;
-    if !pid_alive(pid) {
-        return true;
+    quit_with(
+        || ae.still_owned(),
+        |sig| signal_ae(ae.pid, sig),
+        |timeout| wait_pid_exit(ae.pid, timeout),
+    )
+}
+
+fn quit_with(
+    mut owned: impl FnMut() -> bool,
+    mut signal: impl FnMut(&str) -> bool,
+    mut exited: impl FnMut(Duration) -> bool,
+) -> bool {
+    for (sig, timeout) in [("TERM", QUIT_GRACE), ("KILL", QUIT_FORCE_WAIT)] {
+        if !owned() || !signal(sig) {
+            return false;
+        }
+        if exited(timeout) {
+            return true;
+        }
     }
-    signal_ae(pid, "TERM");
-    if wait_pid_exit(pid, QUIT_GRACE) {
-        return true;
-    }
-    if !ae.still_owned() {
-        eprintln!(
-            "warning: pid {pid} failed ownership re-verification before \
-             SIGKILL; not terminating (foreign or reused process?)"
-        );
-        return false;
-    }
-    signal_ae(pid, "KILL");
-    wait_pid_exit(pid, QUIT_FORCE_WAIT)
+    false
 }
 
 /// Everything a launched e2e AE instance touched, owned by one guard.
@@ -917,30 +944,16 @@ struct E2eSession {
 }
 
 impl E2eSession {
-    /// Runs all cleanup and maps the outcome to an exit code. `failed`
-    /// is the run's own result; `true` here means cleanup also failed.
+    /// Returns failure if the test run or any of its cleanup failed.
     fn finish(mut self, failed: bool) -> ExitCode {
         let mut errors: Vec<String> = Vec::new();
 
-        // Terminate only processes whose ownership re-verifies right
-        // now — same generation, same proof. An unproven or changed
-        // pid is left untouched (0 inputs, 0 terminations on foreign
-        // targets), including on ready-mismatch and timeout paths.
         for ae in std::mem::take(&mut self.ae) {
-            if ae.still_owned() {
-                if !quit_ae(&ae) {
-                    errors.push(format!(
-                        "After Effects (pid {}) did not exit; \
-                         quit it manually before the next `aepic test --e2e`",
-                        ae.pid
-                    ));
-                }
-            } else {
-                eprintln!(
-                    "warning: pid {} failed ownership re-verification; \
-                     not terminating (foreign or reused process?)",
+            if !quit_ae(&ae) {
+                errors.push(format!(
+                    "could not terminate After Effects (pid {}) with verified ownership and exit",
                     ae.pid
-                );
+                ));
             }
         }
 
@@ -953,10 +966,8 @@ impl E2eSession {
             errors.push(e);
         }
 
-        // Diagnostics are needed to triage failures, so a failed run
-        // preserves the run dir under a distinct name instead of
-        // deleting it; a successful run removes it outright.
-        if failed {
+        // Preserve diagnostics if the test or its cleanup has failed.
+        if failed || !errors.is_empty() {
             match preserve_run_dir(&self.run_dir) {
                 Ok(path) => eprintln!("e2e diagnostics preserved at {}", path.display()),
                 Err(e) => errors.push(format!("run dir preservation failed: {e}")),
@@ -1356,7 +1367,7 @@ mod tests {
             Path::new("/dev/null"),
         );
         assert!(ae.with_generation_bound(0).is_none());
-        // StderrFd needs no bound: fd inheritance cannot be forged.
+        // FD proof does not use the marker's time bound.
         let ae = OwnedAe::new(
             999_999_999,
             OwnershipProof::StderrFd,
@@ -1474,16 +1485,17 @@ mod tests {
 
     #[test]
     fn reverify_never_terminates_unproven_or_reused() {
-        // Foreign AE that appeared after the idle check: it is an AE
-        // main process but does not hold this run's stderr fd.
-        let fd = owned(OwnershipProof::StderrFd, "");
-        // pid 601 holds the fd -> terminable; only foreign holders -> not.
-        assert!(fd.reverify(true, &[601], None));
-        assert!(fd.reverify(true, &[601, 700], None));
-        assert!(!fd.reverify(true, &[700], None));
-        assert!(!fd.reverify(true, &[], None));
-        // Not an AE main process at all (pid reused by something else).
-        assert!(!fd.reverify(false, &[601], None));
+        let fd = owned(OwnershipProof::StderrFd, "generation");
+        assert!(fd.reverify(true, &[601], Some("generation")));
+        assert!(!fd.reverify(true, &[601], Some("new generation")));
+        assert!(!fd.reverify(true, &[601], None));
+        assert!(!fd.reverify(true, &[601], Some("")));
+        assert!(!fd.reverify(true, &[601, 700], Some("generation")));
+        assert!(!fd.reverify(true, &[700], Some("generation")));
+        assert!(!fd.reverify(true, &[], Some("generation")));
+        assert!(!fd.reverify(false, &[601], Some("generation")));
+        let unstarted_fd = owned(OwnershipProof::StderrFd, "");
+        assert!(!unstarted_fd.reverify(true, &[601], Some("")));
 
         // ReadyMarker proof: same generation passes, a reused pid with
         // a different start time fails, and a lost start time fails.
@@ -1499,7 +1511,51 @@ mod tests {
         assert!(!unstarted.reverify(true, &[], None));
     }
 
+    #[test]
+    fn quit_requires_proof_and_observed_exit() {
+        let check = |ownership: &[bool],
+                     send_ok: bool,
+                     exits: &[bool],
+                     expected_signals: &[&str],
+                     expected_result: bool| {
+            let mut ownership = ownership.iter().copied();
+            let mut exits = exits.iter().copied();
+            let mut sent = Vec::new();
+            let result = quit_with(
+                || ownership.next().expect("unexpected ownership check"),
+                |sig| {
+                    sent.push(sig.to_owned());
+                    send_ok
+                },
+                |_| exits.next().expect("unexpected exit wait"),
+            );
+            assert_eq!(result, expected_result);
+            assert_eq!(sent, expected_signals);
+            assert!(ownership.next().is_none(), "missing ownership check");
+            assert!(exits.next().is_none(), "missing exit wait");
+        };
+
+        check(&[false], true, &[], &[], false);
+        check(&[true, false], true, &[false], &["TERM"], false);
+        check(&[true], true, &[true], &["TERM"], true);
+        check(&[true, true], true, &[false, true], &["TERM", "KILL"], true);
+        check(&[true], false, &[], &["TERM"], false);
+        check(
+            &[true, true],
+            true,
+            &[false, false],
+            &["TERM", "KILL"],
+            false,
+        );
+    }
+
     // --- fd-based ownership proof -------------------------------------
+
+    #[test]
+    fn parses_only_writable_stderr_holders() {
+        let fields = "p601\nf2\naw\np602\nf3\naw\np603\nf2\nar\np604\nf2\nau\n";
+        assert_eq!(parse_stderr_holders(fields), vec![601, 604]);
+    }
 
     #[test]
     fn fd_owned_candidates_requires_fd_holder() {
