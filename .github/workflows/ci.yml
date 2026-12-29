@@ -29,6 +29,8 @@ jobs:
         run: mise run validate:fast
       - name: Verify Starter input failures without launching AE
         run: node --experimental-vm-modules --test scripts/check/starter-input.test.mjs
+      - name: Check Starter project admission and close results
+        run: bun test scripts/check/starter-session.test.ts
       - name: Integration validation
         run: mise run validate:integration
       - name: Verify CLI handoff to the Starter runner without AE
