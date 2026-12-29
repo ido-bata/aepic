@@ -6,7 +6,7 @@ pub(crate) enum Fixture<P, C> {
     Refused,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Command {
     Diagnostic,
     Begin,
@@ -45,10 +45,9 @@ impl Command {
 impl<P: Eq, C: Eq> Fixture<P, C> {
     pub(crate) fn authorize(
         &self,
-        line: &str,
+        command: Command,
         observe: impl FnOnce() -> Result<(P, Option<C>), String>,
     ) -> Result<(), String> {
-        let command = Command::parse(line);
         match (self, command) {
             (_, Command::Diagnostic) | (Self::Idle, Command::Begin) => return Ok(()),
             (Self::Empty(_), Command::NewProject | Command::NewComp | Command::End)
@@ -71,6 +70,34 @@ impl<P: Eq, C: Eq> Fixture<P, C> {
         Ok(())
     }
 
+    pub(crate) fn begin(self, project: P) -> Result<Self, String> {
+        match self {
+            Self::Idle => Ok(Self::Empty(project)),
+            _ => Err(format!("cannot begin {} E2E fixture", self.stage())),
+        }
+    }
+
+    pub(crate) fn bind(self, project: P, comp: Option<C>) -> Result<Self, String> {
+        match self {
+            Self::Empty(expected) if expected == project => {
+                let comp = comp.ok_or("E2E fixture composition was not observed")?;
+                Ok(Self::Ready(project, comp))
+            }
+            Self::Empty(_) => {
+                Err("E2E fixture project identity changed during comp creation".into())
+            }
+            _ => Err("E2E fixture is not empty".into()),
+        }
+    }
+
+    pub(crate) fn finish(
+        self,
+        observe: impl FnOnce() -> Result<(P, Option<C>), String>,
+    ) -> Result<Self, String> {
+        self.authorize(Command::End, observe)?;
+        Ok(Self::Refused)
+    }
+
     pub(crate) fn stage(&self) -> &'static str {
         match self {
             Self::Idle => "idle",
@@ -90,6 +117,26 @@ impl<P: Eq, C: Eq> Fixture<P, C> {
             Self::Idle | Self::Refused => (None, None),
         }
     }
+}
+
+pub(crate) fn check_target<C: Eq>(
+    expected: &C,
+    current: &C,
+    recent: bool,
+    has_active_item: bool,
+    dom_kind: Option<&str>,
+) -> Result<(), String> {
+    if expected != current {
+        return Err("E2E editing target does not match the fixture composition".into());
+    }
+    if recent {
+        if has_active_item || dom_kind.is_some() {
+            return Err("E2E recent composition requires no active project item".into());
+        }
+    } else if !has_active_item || !matches!(dom_kind, None | Some("comp")) {
+        return Err("E2E editing target conflicts with the active project item".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -146,7 +193,9 @@ mod tests {
                 r#"invoke layers_by_name {"names":["a"]}"#,
             ] {
                 assert!(state
-                    .authorize(line, || panic!("diagnostics do not require identity"))
+                    .authorize(Command::parse(line), || panic!(
+                        "diagnostics do not require identity"
+                    ))
                     .is_ok());
             }
         }
@@ -155,7 +204,7 @@ mod tests {
     #[test]
     fn only_idle_can_begin_and_unbound_states_cannot_dispatch_edits() {
         assert!(State::Idle
-            .authorize("invoke session_begin", || panic!(
+            .authorize(Command::parse("invoke session_begin"), || panic!(
                 "begin captures its identity"
             ))
             .is_ok());
@@ -167,12 +216,16 @@ mod tests {
                 "invoke definitely_not_registered",
                 "state extra",
             ] {
-                assert!(state.authorize(line, || panic!("must not query")).is_err());
+                assert!(state
+                    .authorize(Command::parse(line), || panic!("must not query"))
+                    .is_err());
             }
         }
         for state in [State::Empty(observation(1, 1).0), ready(), State::Refused] {
             assert!(state
-                .authorize("invoke\t session_begin", || panic!("must not rebind"))
+                .authorize(Command::parse("invoke\t session_begin"), || panic!(
+                    "must not rebind"
+                ))
                 .is_err());
         }
     }
@@ -187,15 +240,19 @@ mod tests {
             "invoke session_end",
         ] {
             assert!(empty
-                .authorize(line, || Ok((project.clone(), None)))
+                .authorize(Command::parse(line), || Ok((project.clone(), None)))
                 .is_ok());
             assert!(empty
-                .authorize(line, || Ok((observation(2, 1).0, None)))
+                .authorize(Command::parse(line), || Ok((observation(2, 1).0, None)))
                 .is_err());
-            assert!(empty.authorize(line, || Ok(observation(1, 1))).is_err());
+            assert!(empty
+                .authorize(Command::parse(line), || Ok(observation(1, 1)))
+                .is_err());
         }
         assert!(empty
-            .authorize("invoke create_null", || panic!("must not query"))
+            .authorize(Command::parse("invoke create_null"), || panic!(
+                "must not query"
+            ))
             .is_err());
     }
 
@@ -211,11 +268,13 @@ mod tests {
             "invoke definitely_not_registered",
             "invoke session_end",
         ] {
-            assert!(state.authorize(line, || Ok(observation(1, 1))).is_ok());
+            assert!(state
+                .authorize(Command::parse(line), || Ok(observation(1, 1)))
+                .is_ok());
         }
         for line in ["invoke new_project", "invoke new_comp"] {
             assert!(state
-                .authorize(line, || panic!("must not replace fixture"))
+                .authorize(Command::parse(line), || panic!("must not replace fixture"))
                 .is_err());
         }
     }
@@ -223,22 +282,63 @@ mod tests {
     #[test]
     fn reused_names_and_ids_do_not_authorize_edits_or_close() {
         let state = ready();
-        for line in ["invoke create_null", "invoke session_end"] {
+        for line in [
+            "click 1 2",
+            "key a",
+            "key_os z cmd",
+            "invoke apply_label {\"label\":3}",
+            "invoke session_end",
+        ] {
+            let command = Command::parse(line);
             assert!(state
-                .authorize(line, || Ok(observation(2, 1)))
+                .authorize(command, || Ok(observation(2, 1)))
                 .unwrap_err()
                 .contains("project identity"));
             assert!(state
-                .authorize(line, || Ok(observation(1, 2)))
+                .authorize(command, || Ok(observation(1, 2)))
                 .unwrap_err()
                 .contains("composition identity"));
             assert!(state
-                .authorize(line, || Ok((observation(1, 1).0, None)))
+                .authorize(command, || Ok((observation(1, 1).0, None)))
                 .is_err());
             assert_eq!(
-                state.authorize(line, || Err("query failed".into())),
+                state.authorize(command, || Err("query failed".into())),
                 Err("query failed".into())
             );
         }
+    }
+
+    #[test]
+    fn fixture_lifecycle_binds_once_and_consumes_close() {
+        let (project, comp) = observation(1, 1);
+        let empty = State::Idle.begin(project.clone()).unwrap();
+        assert_eq!(empty.stage(), "empty");
+        assert!(empty.clone().begin(project.clone()).is_err());
+        let (other_project, other_comp) = observation(2, 1);
+        assert!(empty.clone().bind(other_project, other_comp).is_err());
+        assert!(empty.clone().bind(project.clone(), None).is_err());
+        let bound = empty.bind(project, comp).unwrap();
+        assert_eq!(bound.stage(), "ready");
+        assert!(bound.clone().finish(|| Ok(observation(2, 1))).is_err());
+        assert!(bound.clone().finish(|| Ok(observation(1, 2))).is_err());
+        let finished = bound.finish(|| Ok(observation(1, 1))).unwrap();
+        assert_eq!(finished.stage(), "refused");
+        assert!(finished.finish(|| panic!("must not close twice")).is_err());
+    }
+
+    #[test]
+    fn editing_requires_a_matching_active_or_genuinely_recent_comp() {
+        assert!(check_target(&1, &1, false, true, Some("comp")).is_ok());
+        assert!(check_target(&1, &1, false, true, None).is_ok());
+        assert!(check_target(&1, &1, true, false, None).is_ok());
+        for kind in ["footage", "folder", "unknown"] {
+            assert!(check_target(&1, &1, true, true, Some(kind)).is_err());
+            assert!(check_target(&1, &1, true, false, Some(kind)).is_err());
+            assert!(check_target(&1, &1, false, true, Some(kind)).is_err());
+        }
+        assert!(check_target(&1, &1, true, true, None).is_err());
+        assert!(check_target(&1, &1, true, false, Some("comp")).is_err());
+        assert!(check_target(&1, &2, false, true, Some("comp")).is_err());
+        assert!(check_target(&1, &2, true, false, None).is_err());
     }
 }

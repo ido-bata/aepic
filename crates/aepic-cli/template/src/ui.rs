@@ -686,7 +686,7 @@ fn scripts_status(state: &PluginState) -> String {
 #[cfg(feature = "e2e")]
 mod harness {
     use super::*;
-    use crate::fixture::{Command, Fixture};
+    use crate::fixture::{check_target, Command, Fixture};
     use crate::generated::config::{PLUGIN_ID, PLUGIN_VERSION};
     use aepic_core::harness as boundary;
     use aepic_core::plugin::PluginState;
@@ -739,20 +739,27 @@ mod harness {
         }
         let fixture = fixture_snapshot()?;
         let mut observed = false;
-        let result = fixture.authorize(line, || {
+        let result = fixture.authorize(command, || {
             observed = true;
             with_plugin_state(|state| {
                 let ctx = state.context();
                 let (project, comp) = observe_fixture(ctx)?;
                 if command == Command::Edit {
-                    let target = match ctx.editing_target().map_err(|e| e.to_string())? {
-                        EditingTarget::Active(selection) => Some(selection.comp().clone()),
-                        EditingTarget::Recent(comp) => Some(comp),
-                        EditingTarget::None | EditingTarget::Unknown => None,
+                    let expected = comp.as_ref().ok_or("E2E fixture composition was not observed")?;
+                    let (target, recent, has_active_item) = match ctx.editing_target().map_err(|e| e.to_string())? {
+                        EditingTarget::Active(selection) => (selection.comp().clone(), false, true),
+                        EditingTarget::Recent(comp) => (
+                            comp,
+                            true,
+                            boundary::has_active_item(state.ae()).map_err(|e| e.to_string())?,
+                        ),
+                        EditingTarget::None | EditingTarget::Unknown => {
+                            return Err("E2E editing target could not be verified".into());
+                        }
                     };
-                    if target.is_none() || target != comp {
-                        return Err("E2E editing target does not match the fixture composition".into());
-                    }
+                    let dom = scripts::active_item_info(&ScriptContext::new(state.ae()))
+                        .map_err(|e| e.to_string())?;
+                    check_target(expected, &target, recent, has_active_item, dom.as_ref().map(|i| i.r#type.as_str()))?;
                 }
                 Ok((project, comp))
             })
@@ -805,22 +812,22 @@ mod harness {
         boundary::register_invoker("ping", |_| Ok(json!({ "pong": true })));
         boundary::register_invoker("session_begin", |_| {
             fixture_transition(|fixture, ctx, script| {
-                fixture.authorize("invoke session_begin", || observe_fixture(ctx))?;
+                fixture.authorize(Command::Begin, || observe_fixture(ctx))?;
                 if !scripts::session_begin(script).map_err(|e| e.to_string())? {
                     return Err("E2E session did not begin".into());
                 }
                 let (project, _) = observe_empty_fixture(ctx, script)?;
-                Ok((Fixture::Empty(project), json!({ "session": "begun" })))
+                Ok((fixture.begin(project)?, json!({ "session": "begun" })))
             })
         });
         boundary::register_invoker("session_end", |_| {
             fixture_transition(|fixture, ctx, script| {
-                fixture.authorize("invoke session_end", || match &fixture {
-                    Fixture::Empty(_) => observe_empty_fixture(ctx, script),
-                    _ => observe_fixture(ctx),
+                let empty = matches!(&fixture, Fixture::Empty(_));
+                let next = fixture.finish(|| {
+                    if empty { observe_empty_fixture(ctx, script) } else { observe_fixture(ctx) }
                 })?;
                 let closed = scripts::session_end(script).map_err(|e| e.to_string())?;
-                Ok((Fixture::Refused, json!({ "closed": closed })))
+                Ok((next, json!({ "closed": closed })))
             })
         });
         boundary::register_invoker("ae_counts", |_| {
@@ -980,12 +987,12 @@ mod harness {
         });
         boundary::register_invoker("new_project", |_| {
             fixture_transition(|fixture, ctx, script| {
-                fixture.authorize("invoke new_project", || observe_empty_fixture(ctx, script))?;
+                fixture.authorize(Command::NewProject, || observe_empty_fixture(ctx, script))?;
                 let created = scripts::ensure_project(script).map_err(|e| e.to_string())?;
                 if created {
                     return Err("E2E fixture project was replaced".into());
                 }
-                fixture.authorize("invoke new_project", || observe_empty_fixture(ctx, script))?;
+                fixture.authorize(Command::NewProject, || observe_empty_fixture(ctx, script))?;
                 Ok((fixture, json!({ "created_project": created })))
             })
         });
@@ -998,21 +1005,14 @@ mod harness {
             let height = args.get("height").and_then(Value::as_f64).unwrap_or(240.0);
             let duration = args.get("duration").and_then(Value::as_f64).unwrap_or(10.0);
             fixture_transition(|fixture, ctx, script| {
-                fixture.authorize("invoke new_comp", || observe_empty_fixture(ctx, script))?;
-                let Fixture::Empty(expected_project) = fixture else {
-                    return Err("E2E fixture is not empty".into());
-                };
+                fixture.authorize(Command::NewComp, || observe_empty_fixture(ctx, script))?;
                 if !scripts::new_comp(script, name.to_string(), width, height, duration)
                     .map_err(|e| e.to_string())?
                 {
                     return Err("E2E fixture composition was not created".into());
                 }
                 let (project, comp) = observe_fixture(ctx)?;
-                if project != expected_project {
-                    return Err("E2E fixture project identity changed during comp creation".into());
-                }
-                let comp = comp.ok_or("E2E fixture composition was not observed")?;
-                Ok((Fixture::Ready(project, comp), json!({ "created_comp": true, "name": name })))
+                Ok((fixture.bind(project, comp)?, json!({ "created_comp": true, "name": name })))
             })
         });
         boundary::register_invoker("create_null", |args| {

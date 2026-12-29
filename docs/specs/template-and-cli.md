@@ -64,7 +64,7 @@ ae_plugins_dir = "auto"
 - AE ホストは `$TMPDIR/aepic-e2e.lock` で排他利用する。ready 待機は `AE_E2E_READY_TIMEOUT` 秒（既定は実測に基づく有限値）で打ち切り、ready marker 確認後・smoke 開始前に no-op `invoke ping` で AEGP idle hook のコマンド経路を検証する。ping の応答は改行終端の完全な行のみを有効とし（分割書き込み途中は未回答扱い）、smoke への引き渡し前に result file の除去を検証して offset-0 読み取りの汚染を防ぐ。起動各段階（launch・pid 確定・ready・idle 応答）の単調時計経過を stderr に記録し、startup dialog と command path 停止を区別する。
 - プロトコルの注入点は plugin 内 dispatch（CPUI / responder chain）と OS レベル（`CGEventPostToPid`）を区別する。shortcut の実 undo 等、menu equivalent が必要な検証は OS レベル経路を使う。
 
-Starter の E2E は `session_begin` で空のプロジェクトを記録し、`new_comp` で作成したコンポジションを同じプロジェクトの項目一覧から特定する。その後の操作と `session_end` は実行時の `Project` / `Comp` の同一性を照合し、不一致や確認エラーがあれば操作と終了を拒否する。表示名やパスだけでは判定せず、アドレスや項目 ID を永続化しない。AE が同一性の手掛かりをすべて再利用した場合や、同じコンポジション内のユーザー編集は検出できない。実行中はプロジェクトの切り替えや編集を行わない。
+Starter の E2E は `session_begin` で空のプロジェクトを記録し、`new_comp` で作成したコンポジションを同じプロジェクトの項目一覧から特定する。その後の操作と `session_end` は実行時の `Project` / `Comp` の同一性を照合し、不一致や確認エラーがあれば操作と終了を拒否する。フッテージやフォルダーなどコンポジション以外の項目がアクティブな場合は編集を拒否する。直近のコンポジションを編集対象にできるのは、AEGP と ExtendScript の両方でアクティブ項目がない場合に限る。表示名やパスだけでは判定せず、アドレスや項目 ID を永続化しない。AE が同一性の手掛かりをすべて再利用した場合や、同じコンポジション内のユーザー編集は検出できない。実行中はプロジェクトの切り替えや編集を行わない。
 
 ## CLI 導入と依存解決の契約
 

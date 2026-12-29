@@ -196,7 +196,10 @@ forwarding, but not menu key equivalents or OS-level event delivery
 (`key_os` covers that level). `session_begin` refuses to run against a
 project that already has items. The Starter records the open project
 and the comp it creates, then checks their in-process identities
-before editing or closing. `session_end` closes only the verified
+before editing or closing. Editing is refused when footage, a folder,
+or another non-comp item is active. The recent comp is accepted only
+when both AEGP and ExtendScript report no active item.
+`session_end` closes only the verified
 project, without saving. Names and paths alone do not establish
 identity, and the test never persists addresses or item IDs. AE can
 reuse all identity hints, and edits within the same comp are not
