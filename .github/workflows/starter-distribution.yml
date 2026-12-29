@@ -53,6 +53,7 @@ jobs:
         shell: bash
         run: |
           set -eo pipefail
+          export TMPDIR="$STARTER_PROOF"
           CARGO_TARGET_DIR="$STARTER_PROOF/target" cargo test --locked --offline -p aepic-panel --features e2e --lib harness::tests:: | tee "$STARTER_PROOF/harness.log"
           grep -F 'test harness::tests::only_exact_id_and_build_bind_the_trigger ... ok' "$STARTER_PROOF/harness.log"
       - name: Verify generated projects and refuse plugin bundles without the SDK

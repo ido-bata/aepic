@@ -385,7 +385,10 @@ fn ae_launch_command(id: &str, build: &str, trigger: &Path) -> Command {
     let mut command = Command::new("open");
     command.env_remove("AE_E2E_TRIGGER");
     for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("AE_E2E_TRIGGER_V2_") {
+        if name
+            .to_string_lossy()
+            .starts_with(aepic_core::harness::TRIGGER_ENV_PREFIX)
+        {
             command.env_remove(name);
         }
     }

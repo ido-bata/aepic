@@ -38,11 +38,14 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// Prefix for identity-scoped AE launch bindings.
+pub const TRIGGER_ENV_PREFIX: &str = "AE_E2E_TRIGGER_V2_";
+
 /// Scope AE's launch variable to the exact plugin ID and executable fingerprint.
 /// Legacy panels read only the bare variable used by the Node runner.
 pub fn trigger_env_key(id: &str, build: &str) -> String {
     use std::fmt::Write;
-    let mut key = format!("AE_E2E_TRIGGER_V2_{build}_");
+    let mut key = format!("{TRIGGER_ENV_PREFIX}{build}_");
     for byte in id.bytes() {
         write!(&mut key, "{byte:02x}").unwrap();
     }
