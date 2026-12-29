@@ -12,6 +12,8 @@
 
 mod actions;
 mod catalog;
+#[cfg(any(feature = "e2e", test))]
+mod fixture;
 mod logic;
 mod ui;
 
