@@ -544,12 +544,17 @@ mod harness {
             // Correlated cross-API view for e2e failure triage: the
             // ExtendScript DOM's project/active item next to the AEGP
             // project names, MRU comp, and editing-target
-            // classification the panel actually uses, in one response
-            // so the two surfaces cannot skew between calls. Never
-            // fails — diagnostics must survive partial AE state, so
-            // read errors are reported as {"error": ...} instead of
-            // collapsing to null (a mid-switch null and a failed read
-            // must stay distinguishable).
+            // classification the panel actually uses, collected in one
+            // response. The reads are sequential dispatches, NOT a
+            // simultaneous snapshot — AE state may move between them,
+            // so cross-field agreement is approximate evidence only.
+            // Never fails — diagnostics must survive partial AE state,
+            // and every field distinguishes query failure from
+            // no-target from a named-but-different target: errors are
+            // reported as {"error": ...} or {"status": "error", ...}
+            // instead of collapsing to null/[] (a mid-switch null, a
+            // failed read, and an empty project list must stay
+            // distinguishable).
             let es_project = match with_script_ctx(|ctx| scripts::project_name(ctx)) {
                 Ok(v) => v.map(Value::from).unwrap_or(Value::Null),
                 Err(e) => json!({ "error": e }),
@@ -562,32 +567,77 @@ mod harness {
             };
             let aegp = with_plugin_state(|state| {
                 let ctx = state.context().clone();
-                let project_names = ctx
-                    .projects()
-                    .map(|ps| {
-                        ps.iter()
-                            .filter_map(|p| p.name(&ctx).ok())
-                            .collect::<Vec<_>>()
+                // Best-effort name read: Ok -> string, Err -> {"error"}
+                // so a failed name query never impersonates a missing
+                // or differently-named target.
+                let name_of = |r: aepic_core::Result<String>| match r {
+                    Ok(n) => Value::from(n),
+                    Err(e) => json!({ "error": e.to_string() }),
+                };
+                let comp_diag = |comp: &aepic_core::Comp| {
+                    json!({
+                        "name": name_of(comp.name(&ctx)),
+                        "project": name_of(comp.project().name(&ctx)),
                     })
-                    .unwrap_or_default();
-                let active_comp = ctx
-                    .active_comp()
-                    .ok()
-                    .and_then(|c| c.name(&ctx).ok());
-                let editing_target = ctx.editing_target().ok().map(|t| match t {
-                    aepic_core::EditingTarget::Active(sel) => json!({
-                        "kind": "active",
-                        "comp": sel.comp().name(&ctx).ok(),
+                };
+                let err_json = |e: &aepic_core::AeError| {
+                    json!({
+                        "status": "error",
+                        // 0 = Rust-side/local failure (incl. documented
+                        // no-target cases); nonzero = AE-reported A_Err.
+                        "aegp_code": e.code,
+                        "error": e.to_string(),
+                    })
+                };
+                let projects = match ctx.projects() {
+                    Ok(ps) => json!({
+                        "status": "ok",
+                        // Per-project entries keep a name-read failure
+                        // visible instead of dropping the project, and
+                        // the index disambiguates same-name projects.
+                        "items": ps
+                            .iter()
+                            .enumerate()
+                            .map(|(i, p)| {
+                                json!({ "index": i, "name": name_of(p.name(&ctx)) })
+                            })
+                            .collect::<Vec<_>>(),
                     }),
-                    aepic_core::EditingTarget::Recent(c) => json!({
-                        "kind": "recent",
-                        "comp": c.name(&ctx).ok(),
-                    }),
-                    aepic_core::EditingTarget::None => json!({ "kind": "none" }),
-                    aepic_core::EditingTarget::Unknown => json!({ "kind": "unknown" }),
-                });
+                    Err(e) => err_json(&e),
+                };
+                let active_comp = match ctx.active_comp() {
+                    Ok(c) => {
+                        let mut d = comp_diag(&c);
+                        d["status"] = Value::from("ok");
+                        d
+                    }
+                    Err(e) => err_json(&e),
+                };
+                let editing_target = match ctx.editing_target() {
+                    Ok(t) => match t {
+                        aepic_core::EditingTarget::Active(sel) => {
+                            let mut d = comp_diag(sel.comp());
+                            d["status"] = Value::from("ok");
+                            d["kind"] = Value::from("active");
+                            d
+                        }
+                        aepic_core::EditingTarget::Recent(c) => {
+                            let mut d = comp_diag(&c);
+                            d["status"] = Value::from("ok");
+                            d["kind"] = Value::from("recent");
+                            d
+                        }
+                        aepic_core::EditingTarget::None => {
+                            json!({ "status": "ok", "kind": "none" })
+                        }
+                        aepic_core::EditingTarget::Unknown => {
+                            json!({ "status": "ok", "kind": "unknown" })
+                        }
+                    },
+                    Err(e) => err_json(&e),
+                };
                 Ok::<_, String>(json!({
-                    "project_names": project_names,
+                    "projects": projects,
                     "active_comp": active_comp,
                     "editing_target": editing_target,
                 }))
