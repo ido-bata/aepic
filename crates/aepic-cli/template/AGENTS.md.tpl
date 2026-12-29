@@ -152,12 +152,27 @@ aepic build          # assembles the signed bundle without installing it
 Use `--plugins-dir <empty-directory>` to inspect a copy outside MediaCore.
 
 `aepic test --e2e` is a developer command, not a supervised acceptance
-runner. It checks for running AE before and after installation. A later
-refusal can leave the test bundle installed. It leaves App Nap
-preferences unchanged, requests background launch with `open -g`,
-and runs `tests/smoke.mjs`, including OS-level Undo events. It does not
-guarantee focus isolation or quit AE. Only use it in a disposable
-environment with permission for all of these effects.
+runner. It refuses to operate against an already running AE, leaves App
+Nap preferences unchanged, and requests a background launch with `open
+-g`. Use it only in a disposable environment: it runs smoke assertions
+including OS-level Undo, and background launch does not guarantee focus
+isolation.
+
+After the build, the work budget is `AE_E2E_READY_TIMEOUT` (default 120
+seconds) plus 420 seconds; cleanup gets up to another 60 seconds. On
+failure the CLI still attempts to restore the original bundle without
+overwriting a replacement. A timed-out direct CLI child can be reaped
+without proving that AE, XPC, or other descendants have stopped. The
+budgets do not interrupt blocked kernel I/O.
+
+Exit `0` is reserved for proven clean success; the TERM-based real AE
+shutdown path cannot return it. Exit `2` after a run means smoke passed
+and the owned AE process disappeared after TERM, but clean shutdown was
+not verified.
+Exit `1` includes test failure, forced termination, an unconfirmed
+outcome, or failed cleanup. Do not treat `2` as acceptance PASS. After an
+unconfirmed outcome, inspect the retained diagnostics and confirm AE,
+launcher children, and bundle placement are clear before retrying.
 
 `--e2e` builds are for testing only: they enable the file protocol and
 auto-show the panel, and `aepic build` refuses `--release --e2e` and
@@ -171,7 +186,11 @@ path to After Effects as `AE_E2E_TRIGGER_V3_<build>_<hex UTF-8 plugin id>`,
 where `build` is the executable fingerprint. The panel checks for its
 exact ID, build, and run-local `<trigger>.owner` record before polling.
 The CLI creates that record only after verifying the launched AE
-generation. Without a match the panel does not write a ready marker,
+generation. The panel's owner record controls execution and expires at
+the work deadline. Starter separately checks its Node deadline before
+publishing each request. That check requires macOS and Node with libuv
+1.48 or later in major version 1. System sleep may make Node stop sending
+earlier than the panel's uptime cutoff. Without a match the panel does not write a ready marker,
 consume commands, or append results. The binding does not distinguish
 duplicate panels in the same AE process. The unscoped `AE_E2E_TRIGGER`
 is passed only to `tests/smoke.mjs`. Use a matching CLI and rebuild

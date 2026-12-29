@@ -212,13 +212,18 @@ pub fn set_command_guard(guard: CommandGuard) {
     *COMMAND_GUARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(guard);
 }
 
-fn dispatch(line: &str, guard: Option<CommandGuard>, exec: &dyn Fn(&str) -> String) -> String {
+fn dispatch(
+    line: &str,
+    guard: Option<CommandGuard>,
+    authorized: impl FnOnce() -> bool,
+    exec: &dyn Fn(&str) -> String,
+) -> Option<String> {
     if let Some(guard) = guard {
         if let Err(e) = guard(line) {
-            return format!("err {e}");
+            return Some(format!("err {e}"));
         }
     }
-    exec(line)
+    authorized().then(|| exec(line))
 }
 
 /// Installs the command executor (the panel view) used by [`poll`].
@@ -266,9 +271,10 @@ pub fn poll() {
                 // plugin panic must not unwind into AE.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let guard = *COMMAND_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-                    dispatch(command, guard, exec.as_ref())
+                    dispatch(command, guard, || trigger_path().is_some(), exec.as_ref())
                 }))
-                .unwrap_or_else(|_| "err panic in e2e command executor".to_string());
+                .unwrap_or_else(|_| Some("err panic in e2e command executor".to_string()));
+                let Some(result) = result else { break };
                 append_result(&result);
             }
         }
@@ -318,18 +324,30 @@ mod tests {
         }
 
         let calls = std::cell::Cell::new(0);
+        let authorized = std::cell::Cell::new(true);
         let exec = |line: &str| {
             calls.set(calls.get() + 1);
             format!("ok {line}")
         };
         assert_eq!(
-            dispatch("click 1 1", Some(only_state), &exec),
-            "err not authorized"
+            dispatch("click 1 1", Some(only_state), || authorized.get(), &exec).as_deref(),
+            Some("err not authorized")
         );
         assert_eq!(calls.get(), 0);
-        assert_eq!(dispatch("state", Some(only_state), &exec), "ok state");
+        assert_eq!(
+            dispatch("state", Some(only_state), || authorized.get(), &exec).as_deref(),
+            Some("ok state")
+        );
         assert_eq!(calls.get(), 1);
-        assert_eq!(dispatch("click 1 1", None, &exec), "ok click 1 1");
+        assert_eq!(
+            dispatch("click 1 1", None, || authorized.get(), &exec).as_deref(),
+            Some("ok click 1 1")
+        );
+        authorized.set(false);
+        assert_eq!(
+            dispatch("state", Some(only_state), || authorized.get(), &exec),
+            None
+        );
         assert_eq!(calls.get(), 2);
     }
 

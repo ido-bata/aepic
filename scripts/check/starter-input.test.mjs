@@ -264,6 +264,7 @@ async function run(fault) {
       const text = args.join(" ");
       logs.push(text);
       if (text.includes("session_begin  ->")) {
+        if (fault === "deadline before second request") time = 1;
         if (fault === "between requests") result = Buffer.concat([result, Buffer.from(extra)]);
         if (fault === "replaced between requests") inode++;
         if (fault === "disappeared") result = Buffer.alloc(0);
@@ -279,7 +280,12 @@ async function run(fault) {
       fn();
     },
     process: {
-      env: { AE_E2E_TRIGGER: "memory" },
+      platform: "darwin",
+      versions: { uv: fault === "old libuv" ? "1.47.0" : fault === "unknown libuv major" ? "2.0.0" : "1.48.0" },
+      env: { AE_E2E_TRIGGER: "memory",
+        AE_E2E_DEADLINE_NS: fault === "invalid deadline" ? "invalid" :
+          ["deadline before second request", "old libuv", "unknown libuv major"].includes(fault) ? "1000000" : undefined },
+      hrtime: { bigint: () => BigInt(time) * 1_000_000n },
       on(event, callback) { assert.equal(event, "exit"); onExit = callback; },
       exit(code) { exitCode = code; onExit?.(); throw stopped; },
     },
@@ -298,6 +304,10 @@ async function run(fault) {
 
 for (const [fault, expected] of [
   ["initial residue", []],
+  ["deadline before second request", ["invoke session_begin"]],
+  ["invalid deadline", []],
+  ["old libuv", []],
+  ["unknown libuv major", []],
   ["occupied trigger", []],
   ["extra baseline", ["invoke session_begin"]],
   ["trailing fragment", ["invoke session_begin"]],

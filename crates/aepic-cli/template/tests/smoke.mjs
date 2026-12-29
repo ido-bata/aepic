@@ -32,6 +32,7 @@ const smokeStarted = performance.now();
 const trigger = process.env.AE_E2E_TRIGGER;
 if (!trigger) throw new Error('Missing AE_E2E_TRIGGER; run aepic test --e2e');
 const result = trigger + '.result';
+const deadline = process.env.AE_E2E_DEADLINE_NS;
 
 const FIRST_TIMEOUT_MS = 90_000; // AE launch + plugin load + panel open
 const CMD_TIMEOUT_MS = 15_000;
@@ -120,6 +121,15 @@ function responseSize(minimum = offset) {
 function send(line) {
   const prior = responseSize();
   if (offset === 0 ? prior !== undefined : prior !== offset) channelFailure('unexpected response before request');
+  if (deadline !== undefined) {
+    const uv = /^1\.(\d+)\.\d+$/.exec(process.versions?.uv ?? '');
+    if (process.platform !== 'darwin' || !uv || Number(uv[1]) < 48) {
+      channelFailure('E2E deadline requires macOS and Node with libuv 1.48 or later in major version 1');
+    }
+    if (!/^[1-9][0-9]*$/.test(deadline) || process.hrtime.bigint() >= BigInt(deadline)) {
+      channelFailure('E2E work deadline expired or invalid');
+    }
+  }
   try {
     writeFileSync(trigger, line + '\n', { flag: 'wx' });
   } catch (e) {

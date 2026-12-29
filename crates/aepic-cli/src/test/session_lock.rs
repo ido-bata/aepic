@@ -84,7 +84,7 @@ fn validate_lock(entry: &Metadata) -> io::Result<()> {
 }
 
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
-fn acquire_at(root: &Path, run_tmp: &Path) -> io::Result<File> {
+pub(super) fn acquire_at(root: &Path, run_tmp: &Path) -> io::Result<File> {
     #[cfg(target_os = "macos")]
     const OPEN_FLAGS: i32 = 0x100 | 0x4; // O_NOFOLLOW | O_NONBLOCK
     #[cfg(target_os = "linux")]
