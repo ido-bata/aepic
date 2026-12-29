@@ -77,7 +77,7 @@ async function run(fault) {
   const commands = [];
   let faultIndex = -1, selectionReads = 0;
   function inject(value) {
-    faultIndex = commands.length;
+    if (faultIndex < 0) faultIndex = commands.length;
     return value;
   }
   const stopped = new Error("fixture complete");
@@ -240,6 +240,12 @@ for (const fault of ["baseline rejected", "baseline malformed", "baseline occupi
   });
 }
 
+function assertOnlyDiagnosticsAndClose(commands, faultIndex) {
+  assert.ok(faultIndex > 0);
+  const tail = commands.slice(faultIndex);
+  assert.deepEqual(tail.filter(line => !["state", "invoke comp_context"].includes(line)), ["invoke session_end"]);
+}
+
 for (const fault of ["focus", "ignored focus", "lost focus", "recent only", "select all", "clear", "reject", "drop", "malformed",
   "final mismatch", "stale name", "changed comp", "comp rejected", "wrong counts",
   "missing button coordinate", "missing input coordinate", "rounded outside", "null comp result"]) {
@@ -251,9 +257,7 @@ for (const fault of ["focus", "ignored focus", "lost focus", "recent only", "sel
     assert.equal(commands.includes("click 25 5"), false);
     assert.equal(commands.includes("click 45 5"), false);
     if (["select all", "clear", "reject", "malformed"].includes(fault)) {
-      assert.ok(faultIndex > 0);
-      const tail = commands.slice(faultIndex);
-      assert.deepEqual(tail.filter(line => !["state", "invoke comp_context"].includes(line)), ["invoke session_end"]);
+      assertOnlyDiagnosticsAndClose(commands, faultIndex);
     }
     if (fault === "ignored focus") assert.equal(commands.some(line => line.startsWith("key")), false);
     if (fault === "lost focus") assert.equal(commands.includes("key_text 2"), false);
@@ -267,10 +271,8 @@ for (const fault of ["poll error", "missing count", "missing labels", "malformed
   "state error", "changed selection", "selection refused", "lock refused", "wrong count", "refocused"]) {
   test(`${fault}: no input, mutation or restoration after uncertainty`, async () => {
     const { commands, exitCode, faultIndex } = await run(`catalog:${fault}`);
-    assert.ok(faultIndex > 0);
     assert.equal(exitCode, 1);
-    const tail = commands.slice(faultIndex);
-    assert.deepEqual(tail.filter(line => !["state", "invoke comp_context"].includes(line)), ["invoke session_end"]);
+    assertOnlyDiagnosticsAndClose(commands, faultIndex);
   });
 }
 
