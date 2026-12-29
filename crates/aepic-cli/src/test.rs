@@ -49,10 +49,18 @@ Usage: aepic test [--unit | --e2e]
   (no flags)  same as --unit: cargo test, no AE required
   --unit      cargo test (includes the TS pipeline via build.rs)
   --e2e       build+install an e2e plugin, launch AE, run tests/smoke.mjs
+
+Environment:
+  AE_E2E_READY_TIMEOUT  seconds to wait for the e2e plugin ready marker
+                        (default 120; startup dialogs surface as a
+                        timeout, not an extended wait)
 ";
 
 /// How long to wait for AE launch + plugin load + panel creation.
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long to wait for the idle-hook command path to answer a no-op
+/// ping after the ready marker appears.
+const PING_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long to wait for the launched AE main process to appear.
 const AE_PID_TIMEOUT: Duration = Duration::from_secs(60);
 /// Grace period for the launched AE to quit before force-terminating
@@ -157,6 +165,7 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let trigger = run_dir.join(format!("{}.trigger", sanitize_id(&cfg.id)));
+    let result = result_path(&trigger);
     let ready = ready_path(&trigger);
     let log_path = run_dir.join("ae-stderr.log");
 
@@ -182,6 +191,7 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
             &ae_app,
             &bundle_path,
             &trigger,
+            &result,
             &ready,
             &log_path,
         )
@@ -205,6 +215,7 @@ fn run_e2e_session(
     ae_app: &Path,
     bundle_path: &Path,
     trigger: &Path,
+    result: &Path,
     ready: &Path,
     log_path: &Path,
 ) -> bool {
@@ -244,6 +255,11 @@ fn run_e2e_session(
     // `--stderr` captures AE's own diagnostics AND binds ownership —
     // only this launch's process inherits that file descriptor.
     // App Nap is only disabled for an instance we launch ourselves.
+    // Phase timings below distinguish "AE still launching", "a startup
+    // dialog is blocking the idle hook", and "the command path is dead
+    // after the marker appeared" — a real-AE failure mode the single
+    // ready budget could not tell apart.
+    let launched = Instant::now();
     println!("launching {} (background requested)", ae_app.display());
     session.app_nap = disable_app_nap(ae_app);
     let env_arg = format!("AE_E2E_TRIGGER={}", trigger.display());
@@ -279,6 +295,10 @@ fn run_e2e_session(
         session
             .ae
             .push(OwnedAe::new(pid, OwnershipProof::StderrFd, log_path));
+        eprintln!(
+            "e2e: AE pid {pid} proven via stderr fd ({:.1}s after launch)",
+            launched.elapsed().as_secs_f64()
+        );
     }
 
     // Wait for the e2e plugin to signal readiness *with its identity
@@ -293,7 +313,7 @@ fn run_e2e_session(
         &cfg.id,
         Some(expected_build.as_str()),
         fd_pid,
-        READY_TIMEOUT,
+        ready_timeout(),
     ) {
         Ok(pid) => pid,
         Err(e) => {
@@ -338,13 +358,43 @@ fn run_e2e_session(
             ),
         }
     }
+    eprintln!(
+        "e2e: plugin ready ({:.1}s after launch)",
+        launched.elapsed().as_secs_f64()
+    );
 
+    // The ready marker only proves the panel's timer fired. A no-op
+    // ping through the trigger proves the AEGP idle-hook command path
+    // actually drains commands before smoke starts mutating anything.
+    if let Err(e) = wait_pong(trigger, result, PING_TIMEOUT) {
+        eprintln!("error: {e}");
+        return true;
+    }
+    eprintln!(
+        "e2e: idle command path verified ({:.1}s after launch)",
+        launched.elapsed().as_secs_f64()
+    );
+
+    // Hand off to smoke only with a clean result channel: the ping's
+    // `ok` line must be verifiably gone or the first smoke command —
+    // which reads the result file from offset 0 — could consume it as
+    // its own response.
+    if let Err(e) = handoff_to_smoke(result) {
+        eprintln!("error: {e}");
+        return true;
+    }
+    !run_smoke(cfg, trigger)
+}
+
+/// Runs the project's `tests/smoke.mjs` protocol assertions.
+/// Returns `true` on success.
+fn run_smoke(cfg: &ProjectConfig, trigger: &Path) -> bool {
     let script = cfg.dir.join("tests/smoke.mjs");
     if !script.is_file() {
         eprintln!("error: {} not found", script.display());
-        return true;
+        return false;
     }
-    !matches!(
+    matches!(
         Command::new("node")
             .arg(&script)
             .arg(&cfg.dir)
@@ -988,6 +1038,14 @@ fn fresh_run_dir() -> PathBuf {
     unique_tmp_dir("aepic-e2e-run")
 }
 
+/// `<trigger>.result` — the plugin appends one `ok`/`err` line per
+/// command here.
+fn result_path(trigger: &Path) -> PathBuf {
+    let mut p = trigger.as_os_str().to_os_string();
+    p.push(".result");
+    PathBuf::from(p)
+}
+
 /// `<trigger>.ready` — written by the e2e plugin as
 /// `ready <plugin id> <version> <build hash> <host pid>` once its
 /// panel polls.
@@ -1022,6 +1080,108 @@ fn parse_ready(content: &str) -> Option<(&str, &str, &str, u32)> {
     let build = parts.next()?;
     let pid = parts.next()?.parse().ok()?;
     Some((id, version, build, pid))
+}
+
+/// Ready-wait budget: `AE_E2E_READY_TIMEOUT` seconds when set to a
+/// positive integer, else [`READY_TIMEOUT`]. The budget stays finite
+/// either way — a startup dialog surfaces as a timeout with phase
+/// timings, not as a silently extended wait.
+fn ready_timeout() -> Duration {
+    std::env::var("AE_E2E_READY_TIMEOUT")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&s| s > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(READY_TIMEOUT)
+}
+
+/// What the result file currently proves about the ping.
+enum PongScan {
+    /// A newline-terminated `ok` line was observed.
+    Answered,
+    /// A newline-terminated `err` line was observed.
+    Rejected(String),
+    /// No complete response line yet — keep waiting.
+    Pending,
+}
+
+/// Scans the result file for a *complete* response line. A line counts
+/// only when it is terminated by `\n`: the plugin writes each result
+/// with a single `writeln!`, so an unterminated tail is a split write
+/// still in flight, not an answer. Anything after the first complete
+/// `ok`/`err` line is irrelevant — the ping produced exactly one.
+fn scan_pong(content: &str) -> PongScan {
+    for raw in content.split_inclusive('\n') {
+        if !raw.ends_with('\n') {
+            break; // unterminated tail: still being written
+        }
+        let line = raw.trim_end_matches('\n');
+        if line.starts_with("err ") {
+            return PongScan::Rejected(line.to_string());
+        }
+        if line == "ok" || line.starts_with("ok ") {
+            return PongScan::Answered;
+        }
+    }
+    PongScan::Pending
+}
+
+/// Writes `invoke ping` to the trigger and waits for its `ok` result
+/// line. The ready marker only proves the panel's NSTimer fired; this
+/// proves the AEGP idle-hook poll actually drains the command channel
+/// before smoke starts mutating AE state. An `err` line fails
+/// immediately; silence past the deadline means the command path is
+/// dead (startup dialog/modal) even though the marker appeared.
+fn wait_pong(trigger: &Path, result: &Path, timeout: Duration) -> Result<(), String> {
+    std::fs::write(trigger, "invoke ping\n")
+        .map_err(|e| format!("cannot write e2e ping trigger {}: {e}", trigger.display()))?;
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if let Ok(content) = std::fs::read_to_string(result) {
+            match scan_pong(&content) {
+                PongScan::Answered => return Ok(()),
+                PongScan::Rejected(line) => {
+                    return Err(format!("e2e ping rejected: {line}"));
+                }
+                PongScan::Pending => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Err(format!(
+        "e2e plugin marked ready but did not answer a no-op ping within {}s — \
+         the AEGP idle hook is not draining commands (startup dialog or modal blocking?)",
+        timeout.as_secs()
+    ))
+}
+
+/// Removes the ping result so smoke's offset-0 reads cannot consume
+/// it, and *verifies* the channel is clean. A failed or unverifiable
+/// delete would let the first smoke command read the stale `ok` as its
+/// own response — the run fails instead of handing off dirty state.
+fn handoff_to_smoke(result: &Path) -> Result<(), String> {
+    match std::fs::remove_file(result) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "cannot clear ping result {}: {e}",
+                result.display()
+            ));
+        }
+    }
+    match result.try_exists() {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(format!(
+            "ping result {} still exists after cleanup — refusing to \
+             hand a contaminated channel to smoke",
+            result.display()
+        )),
+        Err(e) => Err(format!(
+            "cannot verify ping result cleanup at {}: {e}",
+            result.display()
+        )),
+    }
 }
 
 /// Waits for the ready marker, then verifies it names `expected_id`,
@@ -1422,5 +1582,133 @@ mod tests {
         assert!(dest.join("result.txt").exists());
         assert!(!dir.exists());
         let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    // --- ping boundary + smoke handoff ---------------------------------
+
+    #[test]
+    fn scan_pong_requires_terminated_line() {
+        use PongScan::*;
+        // Complete ok line -> answered.
+        assert!(matches!(scan_pong("ok {\"pong\":true}\n"), Answered));
+        assert!(matches!(scan_pong("ok\n"), Answered));
+        // Extra lines around the answer do not matter.
+        assert!(matches!(scan_pong("noise\nok x\nmore\n"), Answered));
+        // A split write — `ok` without its newline — is NOT an answer.
+        assert!(matches!(scan_pong("ok"), Pending));
+        assert!(matches!(scan_pong("ok {\"pong\":"), Pending));
+        assert!(matches!(scan_pong("ok {\"pong\":true}"), Pending));
+        // A terminated ok followed by an unterminated tail still counts.
+        assert!(matches!(scan_pong("ok\npartial"), Answered));
+        // Complete err line -> rejected with its content.
+        match scan_pong("err no executor\n") {
+            Rejected(line) => assert_eq!(line, "err no executor"),
+            _ => panic!("expected rejection"),
+        }
+        // Unterminated err is still in flight -> pending, not rejected.
+        assert!(matches!(scan_pong("err no exec"), Pending));
+        // Irrelevant complete lines are skipped.
+        assert!(matches!(scan_pong("hello\n"), Pending));
+    }
+
+    #[test]
+    fn wait_pong_rejects_unterminated_ok() {
+        let dir = std::env::temp_dir().join(format!("aepic-pong-partial-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let trigger = dir.join("x.trigger");
+        let result = dir.join("x.trigger.result");
+        // Simulate a split write: `ok` arrived without its newline and
+        // never completes. The ping must time out, not accept it.
+        std::fs::write(&result, "ok {\"pong\":true}").unwrap();
+        let err = wait_pong(&trigger, &result, Duration::from_millis(400)).unwrap_err();
+        assert!(err.contains("did not answer"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wait_pong_completes_split_write() {
+        let dir = std::env::temp_dir().join(format!("aepic-pong-split-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let trigger = dir.join("x.trigger");
+        let result = dir.join("x.trigger.result");
+        // Plugin-side simulation: answer only after the trigger appears,
+        // and write the response in two pieces (split write).
+        let writer_trigger = trigger.clone();
+        let writer_result = result.clone();
+        std::thread::spawn(move || {
+            for _ in 0..100 {
+                if writer_trigger.exists() {
+                    std::fs::write(&writer_result, "ok {\"pong\":").unwrap();
+                    std::thread::sleep(Duration::from_millis(150));
+                    let mut f = std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&writer_result)
+                        .unwrap();
+                    use std::io::Write;
+                    // completes to `ok {"pong":true}\n`
+                    writeln!(f, "true}}").unwrap();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        assert!(wait_pong(&trigger, &result, Duration::from_secs(10)).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ping_then_handoff_leaves_clean_channel() {
+        // End-to-end handoff: trigger -> plugin-style answer -> verified
+        // cleanup -> result channel empty for smoke's offset-0 read.
+        let dir = std::env::temp_dir().join(format!("aepic-handoff-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let trigger = dir.join("x.trigger");
+        let result = result_path(&trigger);
+        let wt = trigger.clone();
+        let wr = result.clone();
+        std::thread::spawn(move || {
+            for _ in 0..200 {
+                if wt.exists() {
+                    std::fs::write(&wr, "ok {\"pong\":true}\n").unwrap();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        wait_pong(&trigger, &result, Duration::from_secs(10)).unwrap();
+        handoff_to_smoke(&result).unwrap();
+        assert!(!result.exists());
+        // smoke's first read sees an absent file, not the ping's ok.
+        assert!(std::fs::read_to_string(&result).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handoff_fails_when_result_cannot_be_removed() {
+        let dir = std::env::temp_dir().join(format!("aepic-handoff-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A directory at the result path cannot be removed as a file.
+        let result = dir.join("x.trigger.result");
+        std::fs::create_dir_all(&result).unwrap();
+        let err = handoff_to_smoke(&result).unwrap_err();
+        assert!(err.contains("cannot clear ping result"), "{err}");
+        // Missing file is a clean handoff (plugin never answered).
+        let missing = dir.join("absent.trigger.result");
+        assert!(handoff_to_smoke(&missing).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ready_timeout_is_finite_on_bad_input() {
+        // Env override parsing is exercised indirectly: invalid values
+        // must fall back to the finite default, never unbounded.
+        std::env::set_var("AE_E2E_READY_TIMEOUT", "not-a-number");
+        assert_eq!(ready_timeout(), READY_TIMEOUT);
+        std::env::set_var("AE_E2E_READY_TIMEOUT", "0");
+        assert_eq!(ready_timeout(), READY_TIMEOUT);
+        std::env::set_var("AE_E2E_READY_TIMEOUT", "45");
+        assert_eq!(ready_timeout(), Duration::from_secs(45));
+        std::env::remove_var("AE_E2E_READY_TIMEOUT");
+        assert_eq!(ready_timeout(), READY_TIMEOUT);
     }
 }
