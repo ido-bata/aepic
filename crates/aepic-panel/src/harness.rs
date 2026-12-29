@@ -200,6 +200,26 @@ thread_local! {
 /// keeps a future second AEGP-context caller from interleaving.
 static POLL_LOCK: Mutex<()> = Mutex::new(());
 
+/// Checks an E2E protocol command on the AEGP idle hook before dispatch.
+/// An error is returned to the runner and the executor is not called.
+pub type CommandGuard = fn(&str) -> Result<(), String>;
+
+static COMMAND_GUARD: Mutex<Option<CommandGuard>> = Mutex::new(None);
+
+/// Installs the guard used by [`poll`]. Without one, commands dispatch normally.
+pub fn set_command_guard(guard: CommandGuard) {
+    *COMMAND_GUARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(guard);
+}
+
+fn dispatch(line: &str, guard: Option<CommandGuard>, exec: &dyn Fn(&str) -> String) -> String {
+    if let Some(guard) = guard {
+        if let Err(e) = guard(line) {
+            return format!("err {e}");
+        }
+    }
+    exec(line)
+}
+
 /// Installs the command executor (the panel view) used by [`poll`].
 pub fn set_executor(exec: Box<dyn Fn(&str) -> String>) {
     EXECUTOR.with(|slot| *slot.borrow_mut() = Some(exec));
@@ -243,9 +263,11 @@ pub fn poll() {
                 }
                 // `poll` is reached from an `extern "C"` callback; a
                 // plugin panic must not unwind into AE.
-                let result =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| exec(command)))
-                        .unwrap_or_else(|_| "err panic in e2e command executor".to_string());
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let guard = *COMMAND_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+                    dispatch(command, guard, exec.as_ref())
+                }))
+                .unwrap_or_else(|_| "err panic in e2e command executor".to_string());
                 append_result(&result);
             }
         }
@@ -282,6 +304,32 @@ mod tests {
         ));
         std::fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn command_guard_controls_executor_dispatch() {
+        fn only_state(line: &str) -> Result<(), String> {
+            if line == "state" {
+                Ok(())
+            } else {
+                Err("not authorized".into())
+            }
+        }
+
+        let calls = std::cell::Cell::new(0);
+        let exec = |line: &str| {
+            calls.set(calls.get() + 1);
+            format!("ok {line}")
+        };
+        assert_eq!(
+            dispatch("click 1 1", Some(only_state), &exec),
+            "err not authorized"
+        );
+        assert_eq!(calls.get(), 0);
+        assert_eq!(dispatch("state", Some(only_state), &exec), "ok state");
+        assert_eq!(calls.get(), 1);
+        assert_eq!(dispatch("click 1 1", None, &exec), "ok click 1 1");
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]

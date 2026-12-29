@@ -75,10 +75,9 @@ export function sessionBegin(): boolean {
 }
 
 /**
- * E2E session cleanup: closes the active project without saving. Safe
- * because `sessionBegin` guarantees every item in it was created by the
- * test; for a previously saved project this discards only the unsaved
- * test additions.
+ * E2E session cleanup: closes the active project without saving.
+ * The caller must verify that the project and any bound comp still
+ * belong to the test fixture before calling this function.
  */
 export function sessionEnd(): boolean {
   var project = app.project;

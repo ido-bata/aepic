@@ -138,6 +138,18 @@ unsafe fn probe_check(what: &str, err: A_Err) -> CoreResult<()> {
     crate::error::check_aerr(what, err)
 }
 
+/// Reports whether AE has an active project item of any kind.
+/// Call from an AEGP context where active-item queries are valid.
+pub fn has_active_item(ae: &Ae) -> CoreResult<bool> {
+    let mut item_h = std::ptr::null_mut();
+    let active = ae
+        .item()
+        .AEGP_GetActiveItem
+        .ok_or_else(|| probe_missing("AEGP_GetActiveItem"))?;
+    unsafe { probe_check("AEGP_GetActiveItem", active(&mut item_h))? };
+    Ok(!item_h.is_null())
+}
+
 fn project_snapshot_json(ae: &Ae, index: i32) -> CoreResult<JsonValue> {
     let mut h: AEGP_ProjectH = std::ptr::null_mut();
     let get = ae
