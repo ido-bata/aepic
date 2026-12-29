@@ -70,7 +70,7 @@ issue #35 により、v0.2.0 から framework crates を crates.io に公開す�
 
 上流の [実行境界](https://github.com/ido-bata/ae-a8n/issues/636) と [公開入口](https://github.com/ido-bata/ae-a8n/issues/675) が専有ディレクトリと操作権限を保証し、対象変化や応答不明時は再送せず停止する。終了・プロトコルファイル回収を確認してから配置を戻す。確認不能なら `CLEANUP_PENDING` として上流で隔離し、再利用しない。設定変更は許可対象外。
 
-開発用 `aepic test --e2e` は代替入口ではない。同名配置の置換後にも起動拒否があり、App Nap 設定の変更と復元を試み、`open -g` と OS 入力を使う。AE の終了や配置の復元は保証しない。
+開発用 `aepic test --e2e` は代替入口ではない。同名配置の置換後にも起動拒否があり、App Nap の設定は変更せず、`open -g` と OS 入力を使う。AE の終了や配置の復元は保証しない。
 
 ### registry 依存構成の freeze 前検証（隔離 local registry）
 
