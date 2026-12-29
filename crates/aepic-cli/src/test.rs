@@ -18,18 +18,14 @@
 //!   the `open --env` environment — a foreign or user-launched
 //!   instance never sees the path and its e2e build stays inert (no
 //!   ready marker, no drain, no result writes);
-//! - ownership is proven before any command is delivered: the ready
-//!   marker must name this project's `plugin.identifier`, the installed
-//!   build hash, *and* the pid of an AE process this run launched —
-//!   proven either by the `--stderr` fd only this launch inherits or
-//!   by the env-bound marker itself; an unprovable target refuses
-//!   delivery;
-//! - cleanup signals the launched instance only while ownership
-//!   re-verifies (same generation, same proof — never a bare pid or
-//!   `kill -0`); failure to verify termination fails the run. App Nap
-//!   is only disabled for an instance we launch and restored afterwards. A
-//!   pre-existing same-named bundle in the shared plugins dir is
-//!   protected and restored, and cleanup failures fail the run;
+//! - ownership requires the sole AE main process holding the run log
+//!   on writable stderr and a matching start time. The ready marker
+//!   must match the project's plugin ID, installed build hash, and
+//!   that process's PID before any command is delivered;
+//! - cleanup checks ownership again before each signal. Forced
+//!   termination or unconfirmed exit fails the run and preserves
+//!   diagnostics. Cleanup also restores App Nap and any pre-existing
+//!   same-named bundle in the shared plugins directory;
 //! - the plugin-side `session_begin` invoker refuses to run against a
 //!   project that already has content, so user work is never modified.
 
@@ -175,7 +171,7 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
     // failure preserves) the run directory, and restores App Nap.
     let mut session = E2eSession {
         run_dir,
-        ae: Vec::new(),
+        ae: None,
         app_nap: None,
         install: None,
     };
@@ -278,80 +274,27 @@ fn run_e2e_session(
         return true;
     }
 
-    // Look for a sole AE main process with this run's log as writable
-    // stderr; a pgrep observation alone does not establish ownership.
-    // A timeout leaves the ready marker as the remaining proof.
-    let fd_pid = match wait_fd_owned(log_path, AE_PID_TIMEOUT) {
-        Ok(pid) => pid,
+    let pid = match wait_fd_owned(log_path, AE_PID_TIMEOUT) {
+        Ok(Some(pid)) => pid,
+        Ok(None) => {
+            eprintln!(
+                "error: cannot prove AE ownership via writable stderr; refusing delivery and termination"
+            );
+            return true;
+        }
         Err(e) => {
             eprintln!("error: {e}");
             return true;
         }
     };
-    if let Some(pid) = fd_pid {
-        session
-            .ae
-            .push(OwnedAe::new(pid, OwnershipProof::StderrFd, log_path));
-        eprintln!(
-            "e2e: AE pid {pid} proven via stderr fd ({:.1}s after launch)",
-            launched.elapsed().as_secs_f64()
-        );
-    }
-
-    // Wait for the e2e plugin to signal readiness *with its identity
-    // and host pid*. A marker from another plugin, an older session,
-    // or a process this run did not launch is rejected instead of
-    // producing a false PASS. The marker's pid is itself an ownership
-    // proof — only the env-carrying instance can see the trigger path
-    // and write it — so when the fd proof was unavailable the marker
-    // still establishes which process may be terminated later.
-    let marker_pid = match wait_ready(
-        ready,
-        &cfg.id,
-        Some(expected_build.as_str()),
-        fd_pid,
-        ready_timeout(),
-    ) {
-        Ok(pid) => pid,
-        Err(e) => {
-            eprintln!("error: {e}");
-            // Look for a late fd proof only if no process was adopted.
-            // A different holder cannot replace an already adopted process.
-            if session.ae.is_empty() {
-                match wait_fd_owned(log_path, Duration::from_secs(15)) {
-                    Ok(Some(pid)) => {
-                        session
-                            .ae
-                            .push(OwnedAe::new(pid, OwnershipProof::StderrFd, log_path))
-                    }
-                    Ok(None) => eprintln!(
-                        "warning: could not prove ownership of the launched AE; \
-                         if it is still running, quit it manually"
-                    ),
-                    Err(e2) => eprintln!("warning: ownership re-check failed: {e2}"),
-                }
-            }
-            return true;
-        }
-    };
-    if fd_pid != Some(marker_pid) {
-        // The marker proves env possession at write time; bound the
-        // pid's generation by the marker's own mtime so a pid reused
-        // after the write cannot be adopted as ours.
-        let bound = std::fs::metadata(ready)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64);
-        match bound.and_then(|b| {
-            OwnedAe::new(marker_pid, OwnershipProof::ReadyMarker, log_path).with_generation_bound(b)
-        }) {
-            Some(ae) => session.ae.push(ae),
-            None => {
-                eprintln!("error: ready-marker pid {marker_pid} failed the generation bound");
-                return true;
-            }
-        }
+    let ae = session.ae.insert(OwnedAe::new(pid, log_path));
+    eprintln!(
+        "e2e: AE pid {pid} observed via stderr fd ({:.1}s after launch)",
+        launched.elapsed().as_secs_f64()
+    );
+    if let Err(e) = wait_ready(ready, &cfg.id, &expected_build, pid, ready_timeout()) {
+        eprintln!("error: {e}");
+        return true;
     }
     eprintln!(
         "e2e: plugin ready ({:.1}s after launch)",
@@ -361,7 +304,7 @@ fn run_e2e_session(
     // The ready marker only proves the panel's timer fired. A no-op
     // ping through the trigger proves the AEGP idle-hook command path
     // actually drains commands before smoke starts mutating anything.
-    if session.ae.len() != 1 || !session.ae[0].still_owned() {
+    if !ae.still_owned() {
         eprintln!("error: could not verify AE ownership before idle ping");
         return true;
     }
@@ -382,7 +325,7 @@ fn run_e2e_session(
         eprintln!("error: {e}");
         return true;
     }
-    if session.ae.len() != 1 || !session.ae[0].still_owned() {
+    if !ae.still_owned() {
         eprintln!("error: could not verify AE ownership before smoke");
         return true;
     }
@@ -513,24 +456,10 @@ fn remove_path(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// How an AE process was proven to belong to this run.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum OwnershipProof {
-    /// The sole AE main process with this run's log open for writing
-    /// on descriptor 2. Can be observed before ready.
-    StderrFd,
-    /// The ready marker named this pid. The marker is env-bound, so it
-    /// can only be written by our launch; used when the fd proof was
-    /// unavailable. Guarded against PID reuse by start time.
-    ReadyMarker,
-}
-
-/// An AE process proven to be this run's instance. Observation
-/// (pgrep/lsof candidates) is kept strictly separate from this
-/// confirmation: nothing is terminated on a candidate alone.
+/// The AE main process observed with this run's log as writable stderr.
+/// Command delivery and signaling require fresh observations.
 struct OwnedAe {
     pid: u32,
-    proof: OwnershipProof,
     /// `ps -o lstart` captured at confirmation; a reused pid reports a
     /// different start time and fails re-verification.
     started: String,
@@ -538,35 +467,11 @@ struct OwnedAe {
 }
 
 impl OwnedAe {
-    fn new(pid: u32, proof: OwnershipProof, log: &Path) -> Self {
+    fn new(pid: u32, log: &Path) -> Self {
         Self {
             pid,
-            proof,
             started: process_started(pid).unwrap_or_default(),
             log: log.to_path_buf(),
-        }
-    }
-
-    /// Applies the generation bound for proofs adopted after the fact.
-    /// `ReadyMarker` is written while the process is alive, so its
-    /// pid must have started no later than the marker file's mtime
-    /// (plus clock skew): a pid reused after the marker was written
-    /// starts later and fails adoption. Residual window: `etime` and
-    /// mtime are both second-granularity, so a pid reused within ~2s
-    /// of the marker write can still pass — irreducible without a
-    /// kernel-level generation token, and commands still cannot reach
-    /// it because delivery is bound to the run's env, not the pid.
-    /// `StderrFd` does not use the marker's time bound; it is
-    /// rechecked against the live descriptor and the captured start time.
-    /// Returns `None` when the bound cannot be proven.
-    fn with_generation_bound(self, bound_epoch: i64) -> Option<Self> {
-        const SKEW_SECS: i64 = 2;
-        if self.proof != OwnershipProof::ReadyMarker {
-            return Some(self);
-        }
-        match process_start_epoch(self.pid) {
-            Some(start) if start <= bound_epoch + SKEW_SECS => Some(self),
-            _ => None,
         }
     }
 
@@ -581,12 +486,7 @@ impl OwnedAe {
         if !in_ae {
             return false;
         }
-        let holders = match self.proof {
-            OwnershipProof::StderrFd => {
-                fd_owned_candidates(&stderr_holders(&self.log).unwrap_or_default(), &mains)
-            }
-            OwnershipProof::ReadyMarker => Vec::new(),
-        };
+        let holders = fd_owned_candidates(&stderr_holders(&self.log).unwrap_or_default(), &mains);
         let started_now = process_started(self.pid);
         self.reverify(in_ae, &holders, started_now.as_deref())
     }
@@ -598,7 +498,7 @@ impl OwnedAe {
         in_ae
             && !self.started.is_empty()
             && started_now == Some(self.started.as_str())
-            && (self.proof == OwnershipProof::ReadyMarker || holders == [self.pid])
+            && holders == [self.pid]
     }
 }
 
@@ -613,44 +513,6 @@ fn process_started(pid: u32) -> Option<String> {
     }
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!s.is_empty()).then_some(s)
-}
-
-/// Approximate start time of `pid` as unix seconds, derived from
-/// `ps -o etime=` (elapsed `[[dd-]hh:]mm:ss`). Used to bound the
-/// ReadyMarker proof: the marker was written while the process was
-/// alive, so a pid whose start postdates the marker's mtime is a
-/// reused pid, not the launch that wrote it.
-fn process_start_epoch(pid: u32) -> Option<i64> {
-    let out = Command::new("ps")
-        .args(["-o", "etime=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let elapsed = etime_seconds(String::from_utf8_lossy(&out.stdout).trim())?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs() as i64;
-    Some(now - elapsed as i64)
-}
-
-/// Parses `ps` etime `[[dd-]hh:]mm:ss` into seconds.
-fn etime_seconds(s: &str) -> Option<u64> {
-    let (days, rest) = match s.split_once('-') {
-        Some((d, r)) => (d.parse::<u64>().ok()?, r),
-        None => (0, s),
-    };
-    let parts: Vec<&str> = rest.split(':').collect();
-    let hms = match parts.as_slice() {
-        [m, s] => m.parse::<u64>().ok()? * 60 + s.parse::<u64>().ok()?,
-        [h, m, s] => {
-            h.parse::<u64>().ok()? * 3600 + m.parse::<u64>().ok()? * 60 + s.parse::<u64>().ok()?
-        }
-        _ => return None,
-    };
-    Some(days * 86_400 + hms)
 }
 
 /// PIDs with `path` open for writing on stderr. Partial `lsof` results
@@ -715,10 +577,8 @@ fn fd_owned_candidates(holders: &[u32], ae_main: &[u32]) -> Vec<u32> {
 }
 
 /// Waits for the AE main process holding this run's `--stderr` log.
-/// Returns `Ok(None)` on timeout — the ready marker remains an
-/// independent ownership proof for the same launch, so a missing fd
-/// observation is not by itself fatal. Multiple candidates are
-/// ambiguous and fail closed.
+/// Returns `Ok(None)` on timeout. Multiple candidates are ambiguous
+/// and fail closed.
 fn wait_fd_owned(log: &Path, timeout: Duration) -> Result<Option<u32>, String> {
     let start = Instant::now();
     loop {
@@ -906,7 +766,7 @@ fn signal_ae(pid: u32, sig: &str) -> bool {
 
 /// Requests termination with `SIGTERM`, which does not guarantee a
 /// clean Adobe shutdown. Escalation to `SIGKILL` requires fresh proof.
-fn quit_ae(ae: &OwnedAe) -> bool {
+fn quit_ae(ae: &OwnedAe) -> QuitOutcome {
     quit_with(
         || ae.still_owned(),
         |sig| signal_ae(ae.pid, sig),
@@ -914,20 +774,30 @@ fn quit_ae(ae: &OwnedAe) -> bool {
     )
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum QuitOutcome {
+    GoneAfterTerm,
+    GoneAfterKill,
+    Unconfirmed,
+}
+
 fn quit_with(
     mut owned: impl FnMut() -> bool,
     mut signal: impl FnMut(&str) -> bool,
     mut exited: impl FnMut(Duration) -> bool,
-) -> bool {
-    for (sig, timeout) in [("TERM", QUIT_GRACE), ("KILL", QUIT_FORCE_WAIT)] {
+) -> QuitOutcome {
+    for (sig, timeout, outcome) in [
+        ("TERM", QUIT_GRACE, QuitOutcome::GoneAfterTerm),
+        ("KILL", QUIT_FORCE_WAIT, QuitOutcome::GoneAfterKill),
+    ] {
         if !owned() || !signal(sig) {
-            return false;
+            return QuitOutcome::Unconfirmed;
         }
         if exited(timeout) {
-            return true;
+            return outcome;
         }
     }
-    false
+    QuitOutcome::Unconfirmed
 }
 
 /// Everything a launched e2e AE instance touched, owned by one guard.
@@ -938,7 +808,7 @@ fn quit_with(
 /// into a failure rather than being warned away.
 struct E2eSession {
     run_dir: PathBuf,
-    ae: Vec<OwnedAe>,
+    ae: Option<OwnedAe>,
     app_nap: Option<AppNapGuard>,
     install: Option<InstallGuard>,
 }
@@ -948,12 +818,20 @@ impl E2eSession {
     fn finish(mut self, failed: bool) -> ExitCode {
         let mut errors: Vec<String> = Vec::new();
 
-        for ae in std::mem::take(&mut self.ae) {
-            if !quit_ae(&ae) {
-                errors.push(format!(
-                    "could not terminate After Effects (pid {}) with verified ownership and exit",
+        if let Some(ae) = self.ae.take() {
+            match quit_ae(&ae) {
+                QuitOutcome::GoneAfterTerm => eprintln!(
+                    "e2e: pid {} disappeared after TERM; clean shutdown not verified",
                     ae.pid
-                ));
+                ),
+                QuitOutcome::GoneAfterKill => errors.push(format!(
+                    "After Effects (pid {}) required forced termination",
+                    ae.pid
+                )),
+                QuitOutcome::Unconfirmed => errors.push(format!(
+                    "could not confirm After Effects (pid {}) exited after an ownership-verified signal",
+                    ae.pid
+                )),
             }
         }
 
@@ -1197,61 +1075,32 @@ fn handoff_to_smoke(result: &Path) -> Result<(), String> {
     }
 }
 
-/// Waits for the ready marker, then verifies it names `expected_id`,
-/// the installed build, *and* — when the fd proof already identified
-/// the host — the pid of the AE process this run launched. A marker
-/// from a different plugin, an older session, or a process we did not
-/// start fails immediately — waiting longer cannot fix a wrong target,
-/// and commands are never delivered to an unproven one. Returns the
-/// marker's host pid: the marker is env-bound, so that pid is itself
-/// proof of ownership for the launch.
+/// Checks that the ready marker names the expected plugin, build, and
+/// already identified host. It does not establish process ownership.
 fn wait_ready(
     path: &Path,
     expected_id: &str,
-    expected_build: Option<&str>,
-    expected_pid: Option<u32>,
+    expected_build: &str,
+    expected_pid: u32,
     timeout: Duration,
-) -> Result<u32, String> {
+) -> Result<(), String> {
     let start = Instant::now();
     while start.elapsed() < timeout {
         if let Ok(content) = std::fs::read_to_string(path) {
             return match parse_ready(&content) {
-                Some((id, _version, build, pid))
-                    if id == expected_id
-                        && expected_build.is_none_or(|want| build == want)
-                        && expected_pid.is_none_or(|want| pid == want) =>
-                {
-                    Ok(pid)
-                }
                 Some((id, _version, _build, _pid)) if id != expected_id => Err(format!(
                     "e2e plugin identity mismatch: expected `{expected_id}`, \
                      ready marker reports `{id}` (wrong plugin or stale build?)"
                 )),
-                Some((_id, _version, build, _pid))
-                    if expected_build.is_some_and(|want| build != want) =>
-                {
-                    Err(format!(
-                        "e2e build mismatch: installed plugin build `{build}` does not \
-                         match the ready marker — AE is likely running a stale \
-                         build; restart AE and retry"
-                    ))
-                }
-                Some((_id, _version, _build, pid))
-                    if expected_pid.is_some_and(|want| pid != want) =>
-                {
-                    Err(format!(
-                        "e2e ownership mismatch: this run launched AE pid {}, \
-                         but the ready marker reports pid {pid} — refusing to \
-                         deliver commands to an unproven target",
-                        expected_pid.unwrap_or(0)
-                    ))
-                }
-                Some((id, _version, build, pid)) => Err(format!(
-                    "e2e ready marker does not match this run: \
-                     expected id `{expected_id}`, build `{expected_build:?}`, \
-                     pid {:?}; marker reports id `{id}`, build `{build}`, pid {pid}",
-                    expected_pid
+                Some((_id, _version, build, _pid)) if build != expected_build => Err(format!(
+                    "e2e build mismatch: expected installed build `{expected_build}`, \
+                     ready marker reports `{build}` — AE is likely running a stale build"
                 )),
+                Some((_id, _version, _build, pid)) if pid != expected_pid => Err(format!(
+                    "e2e ownership mismatch: expected AE pid {expected_pid}, \
+                     but the ready marker reports pid {pid} — refusing to deliver commands"
+                )),
+                Some(_) => Ok(()),
                 None => Err(format!(
                     "e2e ready marker at {} is malformed: {:?}",
                     path.display(),
@@ -1344,39 +1193,6 @@ mod tests {
     }
 
     #[test]
-    fn etime_parses_ps_formats() {
-        assert_eq!(etime_seconds("00:05"), Some(5));
-        assert_eq!(etime_seconds("01:23"), Some(83));
-        assert_eq!(etime_seconds("1:02:03"), Some(3723));
-        assert_eq!(
-            etime_seconds("2-03:04:05"),
-            Some(2 * 86_400 + 3 * 3600 + 4 * 60 + 5)
-        );
-        assert_eq!(etime_seconds(""), None);
-        assert_eq!(etime_seconds("abc"), None);
-        assert_eq!(etime_seconds("1:2:3:4"), None);
-    }
-
-    #[test]
-    fn generation_bound_rejects_unproven_marker_pid() {
-        // A ReadyMarker proof for a pid that no longer exists cannot be
-        // generation-bound — fail closed.
-        let ae = OwnedAe::new(
-            999_999_999,
-            OwnershipProof::ReadyMarker,
-            Path::new("/dev/null"),
-        );
-        assert!(ae.with_generation_bound(0).is_none());
-        // FD proof does not use the marker's time bound.
-        let ae = OwnedAe::new(
-            999_999_999,
-            OwnershipProof::StderrFd,
-            Path::new("/dev/null"),
-        );
-        assert!(ae.with_generation_bound(0).is_some());
-    }
-
-    #[test]
     fn parse_ready_accepts_marker() {
         assert_eq!(
             parse_ready("ready com.example.p 0.1.0 abc123 4242\n"),
@@ -1396,67 +1212,33 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let ready = dir.join("x.ready");
         std::fs::write(&ready, "ready com.other.plugin 0.1.0 h1 111\n").unwrap();
-        let err = wait_ready(
-            &ready,
-            "com.example.p",
-            None,
-            Some(111),
-            Duration::from_secs(1),
-        )
-        .unwrap_err();
+        let err =
+            wait_ready(&ready, "com.example.p", "h1", 111, Duration::from_secs(1)).unwrap_err();
         assert!(err.contains("identity mismatch"), "{err}");
         assert!(err.contains("com.other.plugin"), "{err}");
 
         std::fs::write(&ready, "garbage line\n").unwrap();
-        assert!(wait_ready(
-            &ready,
-            "com.example.p",
-            None,
-            Some(111),
-            Duration::from_secs(1)
-        )
-        .is_err());
+        assert!(wait_ready(&ready, "com.example.p", "h1", 111, Duration::from_secs(1)).is_err());
 
         std::fs::write(&ready, "ready com.example.p 0.1.0 h1 111\n").unwrap();
-        assert!(wait_ready(
-            &ready,
-            "com.example.p",
-            None,
-            Some(111),
-            Duration::from_secs(1)
-        )
-        .is_ok());
+        assert!(wait_ready(&ready, "com.example.p", "h1", 111, Duration::from_secs(1)).is_ok());
 
         // Same plugin id but a different build fingerprint must fail —
         // that is the stale-build case.
         let err = wait_ready(
             &ready,
             "com.example.p",
-            Some("deadbeef"),
-            Some(111),
+            "deadbeef",
+            111,
             Duration::from_secs(1),
         )
         .unwrap_err();
         assert!(err.contains("build mismatch"), "{err}");
-        assert!(wait_ready(
-            &ready,
-            "com.example.p",
-            Some("h1"),
-            Some(111),
-            Duration::from_secs(1)
-        )
-        .is_ok());
 
         // A marker from a different host pid must fail — that is the
         // foreign-AE-instance case.
-        let err = wait_ready(
-            &ready,
-            "com.example.p",
-            Some("h1"),
-            Some(222),
-            Duration::from_secs(1),
-        )
-        .unwrap_err();
+        let err =
+            wait_ready(&ready, "com.example.p", "h1", 222, Duration::from_secs(1)).unwrap_err();
         assert!(err.contains("ownership mismatch"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1474,10 +1256,9 @@ mod tests {
 
     // --- termination-time ownership re-verification --------------------
 
-    fn owned(proof: OwnershipProof, started: &str) -> OwnedAe {
+    fn owned(started: &str) -> OwnedAe {
         OwnedAe {
             pid: 601,
-            proof,
             started: started.to_string(),
             log: PathBuf::from("/nonexistent/run/ae-stderr.log"),
         }
@@ -1485,7 +1266,7 @@ mod tests {
 
     #[test]
     fn reverify_never_terminates_unproven_or_reused() {
-        let fd = owned(OwnershipProof::StderrFd, "generation");
+        let fd = owned("generation");
         assert!(fd.reverify(true, &[601], Some("generation")));
         assert!(!fd.reverify(true, &[601], Some("new generation")));
         assert!(!fd.reverify(true, &[601], None));
@@ -1494,21 +1275,24 @@ mod tests {
         assert!(!fd.reverify(true, &[700], Some("generation")));
         assert!(!fd.reverify(true, &[], Some("generation")));
         assert!(!fd.reverify(false, &[601], Some("generation")));
-        let unstarted_fd = owned(OwnershipProof::StderrFd, "");
+        let unstarted_fd = owned("");
         assert!(!unstarted_fd.reverify(true, &[601], Some("")));
+    }
 
-        // ReadyMarker proof: same generation passes, a reused pid with
-        // a different start time fails, and a lost start time fails.
-        let marker = owned(OwnershipProof::ReadyMarker, "Mon Jan  1 00:00:00 2024");
-        assert!(marker.reverify(true, &[], Some("Mon Jan  1 00:00:00 2024")));
-        assert!(!marker.reverify(true, &[], Some("Tue Jan  2 00:00:00 2024")));
-        assert!(!marker.reverify(true, &[], None));
-        assert!(!marker.reverify(false, &[], Some("Mon Jan  1 00:00:00 2024")));
-        // A marker-owned process whose start time was never captured
-        // can never re-verify.
-        let unstarted = owned(OwnershipProof::ReadyMarker, "");
-        assert!(!unstarted.reverify(true, &[], Some("anything")));
-        assert!(!unstarted.reverify(true, &[], None));
+    #[test]
+    fn quit_does_not_signal_without_stderr_proof() {
+        let ae = owned("generation");
+        let mut sent = Vec::new();
+        let outcome = quit_with(
+            || ae.reverify(true, &[], Some("generation")),
+            |sig| {
+                sent.push(sig.to_owned());
+                true
+            },
+            |_| panic!("must not wait"),
+        );
+        assert_eq!(outcome, QuitOutcome::Unconfirmed);
+        assert!(sent.is_empty());
     }
 
     #[test]
@@ -1517,7 +1301,7 @@ mod tests {
                      send_ok: bool,
                      exits: &[bool],
                      expected_signals: &[&str],
-                     expected_result: bool| {
+                     expected_result: QuitOutcome| {
             let mut ownership = ownership.iter().copied();
             let mut exits = exits.iter().copied();
             let mut sent = Vec::new();
@@ -1535,17 +1319,35 @@ mod tests {
             assert!(exits.next().is_none(), "missing exit wait");
         };
 
-        check(&[false], true, &[], &[], false);
-        check(&[true, false], true, &[false], &["TERM"], false);
-        check(&[true], true, &[true], &["TERM"], true);
-        check(&[true, true], true, &[false, true], &["TERM", "KILL"], true);
-        check(&[true], false, &[], &["TERM"], false);
+        check(&[false], true, &[], &[], QuitOutcome::Unconfirmed);
+        check(
+            &[true, false],
+            true,
+            &[false],
+            &["TERM"],
+            QuitOutcome::Unconfirmed,
+        );
+        check(
+            &[true],
+            true,
+            &[true],
+            &["TERM"],
+            QuitOutcome::GoneAfterTerm,
+        );
+        check(
+            &[true, true],
+            true,
+            &[false, true],
+            &["TERM", "KILL"],
+            QuitOutcome::GoneAfterKill,
+        );
+        check(&[true], false, &[], &["TERM"], QuitOutcome::Unconfirmed);
         check(
             &[true, true],
             true,
             &[false, false],
             &["TERM", "KILL"],
-            false,
+            QuitOutcome::Unconfirmed,
         );
     }
 
