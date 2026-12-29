@@ -210,7 +210,8 @@ mod native {
                     .verify(&retired)
                     .map_err(|e| at("will not delete unverified detached plug-in", &retired, e))?;
                 self.verify_workspace()?;
-                fs::remove_dir_all(&retired)
+                installed
+                    .remove_recorded(&retired)
                     .map_err(|e| at("cannot remove detached E2E plug-in", &retired, e))?;
             }
             self.remove_empty_workspace()
@@ -319,7 +320,8 @@ mod native {
             self.verify_workspace()?;
             dir.verify()
                 .map_err(|e| at("staging directory changed before cleanup", &dir.path, e))?;
-            fs::remove_dir_all(&dir.path)
+            actual
+                .remove_recorded(&dir.path)
                 .map_err(|e| at("cannot remove partial private copy", &dir.path, e))
         }
 
@@ -399,7 +401,7 @@ mod native {
         fn capture(path: &Path) -> io::Result<Self> {
             let root = Directory::open(path)?;
             let mut entries = BTreeMap::new();
-            capture_entry(path, Path::new(""), &mut entries)?;
+            capture_entries(path, Path::new(""), &mut entries)?;
             let meta = root.verify()?;
             if entries.get(Path::new("")).map(|entry| entry.identity)
                 != Some((meta.dev(), meta.ino()))
@@ -419,6 +421,60 @@ mod native {
                 return Err(changed());
             }
             Ok(())
+        }
+
+        fn remove_recorded(&self, path: &Path) -> io::Result<()> {
+            let root = self.root.handle.metadata()?;
+            for (relative, expected) in self.entries.iter().rev() {
+                let current = fs::symlink_metadata(path)?;
+                if !current.is_dir() || !same_node(&root, &current) {
+                    return Err(changed());
+                }
+
+                let mut parent = PathBuf::new();
+                for component in relative.parent().into_iter().flat_map(Path::components) {
+                    parent.push(component);
+                    let meta = fs::symlink_metadata(path.join(&parent))?;
+                    self.verify_recorded_directory(&parent, &meta)?;
+                }
+
+                let target = if relative.as_os_str().is_empty() {
+                    path.to_path_buf()
+                } else {
+                    path.join(relative)
+                };
+                let meta = fs::symlink_metadata(&target)?;
+                match &expected.content {
+                    Content::Directory => {
+                        self.verify_recorded_directory(relative, &meta)?;
+                        fs::remove_dir(target)?;
+                    }
+                    Content::File(_) => {
+                        if !meta.is_file()
+                            || expected.identity != (meta.dev(), meta.ino())
+                            || capture_entry(&target, relative, &meta)? != *expected
+                        {
+                            return Err(changed());
+                        }
+                        fs::remove_file(target)?;
+                    }
+                    Content::Symlink(_) => return Err(changed()),
+                }
+            }
+            Ok(())
+        }
+
+        fn verify_recorded_directory(&self, relative: &Path, meta: &Metadata) -> io::Result<()> {
+            if meta.is_dir()
+                && self.entries.get(relative).is_some_and(|entry| {
+                    entry.identity == (meta.dev(), meta.ino())
+                        && entry.content == Content::Directory
+                })
+            {
+                Ok(())
+            } else {
+                Err(changed())
+            }
         }
 
         fn same_contents(&self, other: &Self) -> bool {
@@ -486,28 +542,38 @@ mod native {
         }
     }
 
-    fn capture_entry(
+    fn capture_entries(
         path: &Path,
         relative: &Path,
         entries: &mut BTreeMap<PathBuf, Entry>,
     ) -> io::Result<()> {
         let meta = fs::symlink_metadata(path)?;
-        let content = if meta.is_dir() {
+        if meta.is_dir() {
             for child in fs::read_dir(path)? {
                 let child = child?;
-                capture_entry(&child.path(), &relative.join(child.file_name()), entries)?;
+                capture_entries(&child.path(), &relative.join(child.file_name()), entries)?;
             }
+        }
+        entries.insert(
+            relative.to_path_buf(),
+            capture_entry(path, relative, &meta)?,
+        );
+        Ok(())
+    }
+
+    fn capture_entry(path: &Path, relative: &Path, meta: &Metadata) -> io::Result<Entry> {
+        let content = if meta.is_dir() {
             Content::Directory
         } else if meta.file_type().is_symlink() {
             Content::Symlink(fs::read_link(path)?)
         } else if meta.is_file() {
             let mut file = File::open(path)?;
-            if !same_observation(&meta, &file.metadata()?) {
+            if !same_observation(meta, &file.metadata()?) {
                 return Err(changed());
             }
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes)?;
-            if !same_observation(&meta, &file.metadata()?) {
+            if !same_observation(meta, &file.metadata()?) {
                 return Err(changed());
             }
             Content::File(bytes)
@@ -517,22 +583,17 @@ mod native {
                 format!("unsupported file type at {}", path.display()),
             ));
         };
-        if !same_observation(&meta, &fs::symlink_metadata(path)?) {
+        if !same_observation(meta, &fs::symlink_metadata(path)?) {
             return Err(changed());
         }
-        entries.insert(
-            relative.to_path_buf(),
-            Entry {
-                identity: (meta.dev(), meta.ino()),
-                mode: meta.mode(),
-                modified: (meta.mtime(), meta.mtime_nsec()),
-                // Renaming the root can change its ctime without changing the bundle.
-                changed: (!relative.as_os_str().is_empty())
-                    .then(|| (meta.ctime(), meta.ctime_nsec())),
-                content,
-            },
-        );
-        Ok(())
+        Ok(Entry {
+            identity: (meta.dev(), meta.ino()),
+            mode: meta.mode(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            // Renaming the root can change its ctime without changing the bundle.
+            changed: (!relative.as_os_str().is_empty()).then(|| (meta.ctime(), meta.ctime_nsec())),
+            content,
+        })
     }
 
     fn same_node(a: &Metadata, b: &Metadata) -> bool {
@@ -687,7 +748,11 @@ mod native {
 
         impl Fixture {
             fn new() -> Self {
-                let root = new_workspace(&std::env::temp_dir()).unwrap();
+                let parent =
+                    Path::new(option_env!("CARGO_MANIFEST_DIR").unwrap_or("crates/aepic-cli"))
+                        .join("../../.tmp");
+                fs::create_dir_all(&parent).unwrap();
+                let root = new_workspace(&parent).unwrap();
                 let plugins = root.path.join("plugins");
                 fs::create_dir(&plugins).unwrap();
                 fs::write(plugins.join("unrelated"), b"keep").unwrap();
@@ -983,6 +1048,55 @@ mod native {
             assert!(Tree::capture(&stage_path).unwrap().matches_copy(&copied));
             assert!(guard.remove_private_copy(&stage, &copied, &source).is_err());
             assert_eq!(fs::read(resource).unwrap(), b"third party");
+        }
+
+        #[test]
+        fn recorded_removal_preserves_late_nested_addition() {
+            let f = Fixture::new();
+            let tree = Tree::capture(&f.source).unwrap();
+            let foreign = f.source.join("Contents/Resources/foreign/nested");
+            fs::create_dir_all(&foreign).unwrap();
+            fs::write(foreign.join("file"), b"keep").unwrap();
+
+            assert!(tree.remove_recorded(&f.source).is_err());
+            assert_eq!(fs::read(foreign.join("file")).unwrap(), b"keep");
+        }
+
+        #[test]
+        fn recorded_removal_preserves_replaced_leaf_with_identical_bytes() {
+            let f = Fixture::new();
+            let tree = Tree::capture(&f.source).unwrap();
+            let resource = f.source.join(RESOURCE);
+            let moved = f.root.path.join("moved-resource");
+            fs::rename(&resource, &moved).unwrap();
+            fs::write(&resource, b"new resource").unwrap();
+            let replacement = fs::symlink_metadata(&resource).unwrap();
+            assert!(!same_node(
+                &replacement,
+                &fs::symlink_metadata(&moved).unwrap()
+            ));
+
+            assert!(tree.remove_recorded(&f.source).is_err());
+            assert!(same_node(
+                &replacement,
+                &fs::symlink_metadata(&resource).unwrap()
+            ));
+            assert_eq!(fs::read(resource).unwrap(), b"new resource");
+        }
+
+        #[test]
+        fn recorded_removal_does_not_follow_replaced_parent() {
+            let f = Fixture::new();
+            let tree = Tree::capture(&f.source).unwrap();
+            let parent = f.source.join("Contents/Resources");
+            let moved = f.root.path.join("moved-resources");
+            fs::rename(&parent, &moved).unwrap();
+            let moved = moved.canonicalize().unwrap();
+            symlink(&moved, &parent).unwrap();
+
+            assert!(tree.remove_recorded(&f.source).is_err());
+            assert_eq!(fs::read_link(parent).unwrap(), moved);
+            assert_eq!(fs::read(moved.join("data")).unwrap(), b"new resource");
         }
 
         #[test]
