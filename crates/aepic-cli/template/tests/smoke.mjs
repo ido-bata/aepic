@@ -26,7 +26,7 @@
 // Run via `aepic test --e2e`, which verifies the build and provides
 // the per-plugin trigger path.
 
-import { writeFileSync, openSync, readSync, closeSync, statSync } from 'node:fs';
+import { writeFileSync, openSync, readSync, closeSync, lstatSync, fstatSync, constants } from 'node:fs';
 
 const smokeStarted = performance.now();
 const trigger = process.env.AE_E2E_TRIGGER;
@@ -39,6 +39,10 @@ const POLL_TIMEOUT_MS = 10_000;
 
 let offset = 0;
 let failures = 0;
+let responseFd;
+process.on('exit', () => {
+  if (responseFd !== undefined) closeSync(responseFd);
+});
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -48,26 +52,21 @@ async function waitLine(timeoutMs) {
   const deadline = performance.now() + timeoutMs;
   let observedSize = offset;
   while (performance.now() < deadline) {
-    const size = channelStat(result)?.size ?? 0;
-    if (size < observedSize) channelFailure('response disappeared or shrank');
+    const size = responseSize(observedSize) ?? 0;
     observedSize = size;
     if (size > offset) {
       let buf, bytes;
       try {
         buf = Buffer.alloc(size - offset);
-        const fd = openSync(result, 'r');
-        try {
-          bytes = readSync(fd, buf, 0, buf.length, offset);
-        } finally {
-          closeSync(fd);
-        }
+        bytes = readSync(responseFd, buf, 0, buf.length, offset);
       } catch (e) {
         channelFailure(`cannot read response: ${e.code}`);
       }
-      const end = buf.subarray(0, bytes).indexOf(10);
+      if (bytes !== buf.length) channelFailure('short response read');
+      const end = buf.indexOf(10);
       if (end >= 0) {
-        if (end + 1 !== buf.length || bytes !== buf.length) channelFailure('expected exactly one complete response line');
-        if (channelStat(result)?.size !== size) channelFailure('response changed during read');
+        if (end + 1 !== buf.length) channelFailure('expected exactly one complete response line');
+        if (responseSize() !== size) channelFailure('response changed during read');
         if (channelStat(trigger) !== undefined) channelFailure('response before request was consumed');
         offset = size;
         return buf.toString('utf8', 0, end).trim();
@@ -85,15 +84,42 @@ function channelFailure(reason) {
 
 function channelStat(path) {
   try {
-    return statSync(path, { throwIfNoEntry: false });
+    return lstatSync(path, { throwIfNoEntry: false, bigint: true });
   } catch (e) {
     channelFailure(`cannot inspect channel: ${e.code}`);
   }
 }
 
+function responseSize(minimum = offset) {
+  const entry = channelStat(result);
+  if (!entry) {
+    if (responseFd !== undefined) channelFailure('response disappeared');
+    return undefined;
+  }
+  if (!entry.isFile()) channelFailure('response is not a regular file');
+  if (entry.size < BigInt(minimum)) channelFailure('response shrank');
+  if ((responseFd === undefined || entry.size > BigInt(offset)) && channelStat(trigger) !== undefined) {
+    channelFailure('response before request was consumed');
+  }
+  let pinned;
+  try {
+    responseFd ??= openSync(result, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    pinned = fstatSync(responseFd, { bigint: true });
+  } catch (e) {
+    channelFailure(`cannot inspect response: ${e.code}`);
+  }
+  if (!pinned.isFile() || pinned.dev !== entry.dev || pinned.ino !== entry.ino) channelFailure('response file changed');
+  if (pinned.size < entry.size) channelFailure('response shrank during inspection');
+  if (pinned.size > BigInt(Number.MAX_SAFE_INTEGER)) channelFailure('response too large');
+  if (pinned.size > entry.size && pinned.size > BigInt(offset) && channelStat(trigger) !== undefined) {
+    channelFailure('response before request was consumed');
+  }
+  return Number(pinned.size);
+}
+
 function send(line) {
-  const prior = channelStat(result);
-  if (offset === 0 ? prior !== undefined : prior?.size !== offset) channelFailure('unexpected response before request');
+  const prior = responseSize();
+  if (offset === 0 ? prior !== undefined : prior !== offset) channelFailure('unexpected response before request');
   try {
     writeFileSync(trigger, line + '\n', { flag: 'wx' });
   } catch (e) {
