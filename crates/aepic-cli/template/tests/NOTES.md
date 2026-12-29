@@ -13,3 +13,16 @@ Add assertions by appending `cmd(...)` calls — `expectOk(...)` checks
 the `ok`/`err` envelope but does not unwrap the payload (parse it out
 of the result line yourself). Keep assertions non-intrusive (no focus
 stealing).
+
+The name-input test requires an active comp, not just a recently used
+one. The panel must report input focus before clearing, throughout
+typing, and before clicking Create. If input cannot be verified, the
+driver runs only diagnostics, the state check, and session cleanup.
+Layer label checks require successful layer setup and Undo; catalog and
+negative-path checks run only if no earlier assertions failed.
+
+Catalog checks read each widget's current value and rectangle before
+sending a single click. They expect the checkbox to toggle, the counter
+to increment by one, and reset to clear that same incremented count.
+The before and after snapshots show the observed state change; a click
+acknowledgment alone does not prove which widget handled it.

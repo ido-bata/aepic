@@ -7,16 +7,79 @@ import { createContext, SourceTextModule, SyntheticModule } from "node:vm";
 const source = readFileSync(new URL("../../crates/aepic-cli/template/tests/smoke.mjs", import.meta.url), "utf8");
 const rects = Object.fromEntries([
   "name_input", "create_button", "nav_components", "catalog_checkbox",
-  "catalog_button", "catalog_reset", "nav_labels", "label_7",
+  "catalog_button", "catalog_reset", "nav_labels", "label_7", "label_0",
 ].map((key, i) => [key, { x: i * 20, y: 0, w: 10, h: 10 }]));
+
+function layerHost() {
+  let layers = [], selection = [];
+  const history = [];
+  function create(name) {
+    history.push(structuredClone(layers));
+    layers.unshift({ name, label: 0, locked: false });
+    return { created: name };
+  }
+  function selected() {
+    return layers.filter(layer => selection.includes(layer.name));
+  }
+  function apply(label) {
+    if (!Number.isInteger(label) || label < 0 || label > 16) return "err invalid label slot";
+    if (!selected().length) return "err no layers selected";
+    history.push(structuredClone(layers));
+    const editable = selected().filter(layer => !layer.locked);
+    for (const layer of editable) layer.label = label;
+    return { applied: editable.length, skipped_locked: selected().length - editable.length };
+  }
+  function reply(line) {
+    if (line === "invoke comp_layer_count") return { layers: layers.length };
+    if (line === "invoke comp_info") return { name: "E2E Comp", width: 320, height: 240, layerCount: layers.length };
+    if (line === "invoke layer_labels") return { labels: layers.map(l => `${l.name}=${l.label}`).join(";") };
+    if (line === "invoke comp_layer_names" || line.startsWith("invoke layers_by_name ")) {
+      return { names: layers.map(l => l.name).join(";") };
+    }
+    if (line === "key tab") return "ok";
+    if (line === "key_os z cmd") {
+      assert.ok(history.length);
+      layers = history.pop();
+      return "ok";
+    }
+    if (line === "click 145 5" || line === "click 165 5") {
+      apply(line === "click 145 5" ? 7 : 0);
+      return "ok";
+    }
+    const match = /^invoke (create_null|select_layers|apply_label|set_layer_locked) (.+)$/.exec(line);
+    if (!match) return;
+    const args = JSON.parse(match[2]);
+    switch (match[1]) {
+      case "create_null": return create(args.name);
+      case "select_layers":
+        selection = args.names;
+        return { selected: selected().length };
+      case "apply_label": return apply(args.label);
+      case "set_layer_locked":
+        layers.find(l => l.name === args.name).locked = args.locked;
+        return { name: args.name, locked: args.locked };
+    }
+  }
+  return { reply, selected, create };
+}
 
 async function run(fault) {
   const widgets = structuredClone(rects);
   if (fault === "missing button coordinate") delete widgets.create_button.x;
   if (fault === "missing input coordinate") delete widgets.name_input.y;
+  if (fault === "rounded outside") widgets.name_input.w = 1;
   let time = 0, count = 0, name = "", fullReads = 0, clicks = 0;
-  let checked = false, view = "labels", result = Buffer.alloc(0);
+  const catalogCase = fault.startsWith("catalog:");
+  const host = layerHost();
+  let checked = catalogCase, view = "labels", result = Buffer.alloc(0);
+  if (catalogCase) clicks = 3;
+  const logs = [];
   const commands = [];
+  let faultIndex = -1, selectionReads = 0;
+  function inject(value) {
+    faultIndex = commands.length;
+    return value;
+  }
   const stopped = new Error("fixture complete");
   let exitCode;
 
@@ -34,19 +97,65 @@ async function run(fault) {
       if (fault === "null comp result") return null;
       return fault === "comp rejected" ? "err rejected" : { created_comp: true };
     }
+    if (catalogCase) {
+      if (faultIndex < 0) {
+        if (fault === "catalog:missing count" && line === "invoke comp_layer_count" && commands.includes("click 25 5")) {
+          return inject({});
+        }
+        if (fault === "catalog:missing labels" && line === "invoke layer_labels" && commands.includes("click 145 5")) {
+          return inject({});
+        }
+        if (line === "invoke layer_labels" && commands.includes("click 145 5")) {
+          if (fault === "catalog:malformed labels") return inject({ labels: "garbage" });
+          if (fault === "catalog:changed control") return inject({ labels: "Control=7;Second=7;e2e-null=7" });
+          if (fault === "catalog:prior labels") return inject({ labels: "Control=6;Second=4;e2e-null=2" });
+        }
+        if (fault === "catalog:contradictory counts" && line === 'invoke apply_label {"label":2}') {
+          return inject({ applied: 1, skipped_locked: 1 });
+        }
+        if (fault === "catalog:poll error" && line === "invoke comp_layer_count" && commands.includes("click 25 5")) {
+          return inject("err read failed");
+        }
+        if (fault === "catalog:selection refused" && line === 'invoke select_layers {"names":["Control"]}' &&
+            commands.includes("click 165 5")) return inject("err no selection");
+        if (fault === "catalog:lock refused" && line.startsWith("invoke set_layer_locked ")) return inject("err lock failed");
+        if (fault === "catalog:wrong count" && line === 'invoke apply_label {"label":9}') {
+          return inject({ applied: 2, skipped_locked: 0 });
+        }
+      }
+      if (fault === "catalog:null creation" && line.startsWith("invoke create_null ")) return null;
+      if (fault === "catalog:wrong comp" && line === "invoke comp_info") return { name: "Probe" };
+      if (fault === "catalog:tab refused" && line === "key tab") return "err refused";
+      if (fault === "catalog:undo refused" && line === "key_os z cmd") return "err refused";
+      const response = host.reply(line);
+      if (response !== undefined) return response;
+    }
     if (line === "invoke comp_layer_count") return { layers: 0 };
     if (line === "invoke comp_context") return {};
     if (line === "invoke session_end") return { closed: true };
     if (line === "invoke definitely_not_registered") return "err missing";
     if (line === "state") {
+      if (fault === "catalog:pending" && faultIndex < 0) {
+        return inject({ view: "labels", target: "pending", comp: null, active_item: false });
+      }
+      if (fault === "catalog:state error" && faultIndex < 0) return inject("err unavailable");
       if (name === "e2e-null") fullReads++;
       const stale = fault === "final mismatch" && fullReads === 2 ||
         fault === "stale name" && commands.includes("invoke comp_layer_count");
       const changed = fault === "changed comp" && commands.includes("invoke comp_layer_count");
-      return {
-        comp: changed ? "Other" : "E2E Comp", view, rects: widgets,
+      const focused = commands.includes("click 5 5") && fault !== "ignored focus" &&
+        !(fault === "lost focus" && name === "e");
+      const staleView = fault === "catalog:wrong view" && commands.includes("click 65 5");
+      const state = {
+        name_input_focused: focused,
+        active_item: fault !== "recent only", selection: "ready", layers: host.selected(),
+        comp: changed ? "Other" : "E2E Comp", view: staleView ? "labels" : view, rects: widgets,
         layer_name: stale ? "other" : name, catalog: { checked, clicks },
       };
+      if (fault === "catalog:changed selection" && state.layers.length === 2 && ++selectionReads === 2) {
+        return inject({ ...state, layers: state.layers.slice(1) });
+      }
+      return state;
     }
     if (line === "click 5 5") return fault === "focus" ? "err rejected" : "ok";
     if (line === "key a cmd") return fault === "select all" ? "err rejected" : "ok";
@@ -57,9 +166,16 @@ async function run(fault) {
       return line === "key 2" && fault === "malformed" ? "okay" : "ok";
     }
     if (line === "click 25 5" && fault === "control") throw stopped;
+    if (line === "click 25 5" && fault === "create refused") return "err fixture refusal";
+    if (line === "click 25 5" && catalogCase) {
+      host.create(name);
+      return "ok";
+    }
     if (line === "click 45 5") view = "components";
-    else if (line === "click 65 5") checked = true;
-    else if (line === "click 85 5") clicks++;
+    else if (line === "click 65 5") {
+      if (fault !== "catalog:ignored checkbox") checked = !checked;
+    }
+    else if (line === "click 85 5") clicks += fault === "catalog:double" ? 2 : 1;
     else if (line === "click 105 5") clicks = 0;
     else if (line === "click 125 5") view = "labels";
     else assert.fail(`unexpected command: ${line}`);
@@ -77,7 +193,9 @@ async function run(fault) {
     readSync: (_, buf, offset, size, pos) => result.copy(buf, offset, pos, pos + size),
   };
   const context = createContext({
-    Buffer, Date: { now: () => time }, console: { log() {} },
+    Buffer, performance: { now: () => time },
+    Date: { now() { throw new Error("wall clock used for elapsed time"); } },
+    console: { log: (...args) => logs.push(args.join(" ")) },
     setTimeout(fn, ms) { time += ms; fn(); },
     process: {
       env: { AE_E2E_TRIGGER: "memory" },
@@ -92,7 +210,7 @@ async function run(fault) {
     }, { context });
   });
   await assert.rejects(script.evaluate(), (error) => error === stopped);
-  return { commands, exitCode };
+  return { commands, exitCode, logs, faultIndex };
 }
 
 test("verified input reaches the create button", async () => {
@@ -110,17 +228,77 @@ for (const fault of ["baseline rejected", "baseline malformed", "baseline occupi
   });
 }
 
-for (const fault of ["focus", "select all", "clear", "reject", "drop", "malformed",
+for (const fault of ["focus", "ignored focus", "lost focus", "recent only", "select all", "clear", "reject", "drop", "malformed",
   "final mismatch", "stale name", "changed comp", "comp rejected", "wrong counts",
-  "missing button coordinate", "missing input coordinate", "null comp result"]) {
+  "missing button coordinate", "missing input coordinate", "rounded outside", "null comp result"]) {
   test(`${fault}: diagnose and close without dependent writes`, async () => {
     const { commands, exitCode } = await run(fault);
     assert.equal(exitCode, 1);
     assert.ok(commands.includes("invoke comp_context"));
     assert.equal(commands.at(-1), "invoke session_end");
     assert.equal(commands.includes("click 25 5"), false);
-    if (["comp rejected", "wrong counts", "null comp result"].includes(fault)) {
+    assert.equal(commands.includes("click 45 5"), false);
+    if (fault === "ignored focus") assert.equal(commands.some(line => line.startsWith("key ")), false);
+    if (fault === "lost focus") assert.equal(commands.includes("key 2"), false);
+    if (["comp rejected", "wrong counts", "null comp result", "recent only", "rounded outside"].includes(fault)) {
       assert.equal(commands.some(line => /^(click|key) /.test(line)), false);
     }
+  });
+}
+
+for (const fault of ["poll error", "missing count", "missing labels", "malformed labels", "changed control", "contradictory counts",
+  "state error", "changed selection", "selection refused", "lock refused", "wrong count"]) {
+  test(`${fault}: no input, mutation or restoration after uncertainty`, async () => {
+    const { commands, exitCode, faultIndex } = await run(`catalog:${fault}`);
+    assert.ok(faultIndex > 0);
+    assert.equal(exitCode, 1);
+    const tail = commands.slice(faultIndex);
+    assert.deepEqual(tail.filter(line => !["state", "invoke comp_context"].includes(line)), ["invoke session_end"]);
+  });
+}
+
+test("only the exact previous label set can be retried before Undo", async () => {
+  const { commands, exitCode, faultIndex } = await run("catalog:prior labels");
+  assert.ok(faultIndex > 0);
+  assert.equal(commands[faultIndex], "invoke layer_labels");
+  assert.equal(exitCode, 0);
+});
+
+test("a refused create click stops later inputs", async () => {
+  const { commands, exitCode } = await run("create refused");
+  assert.equal(exitCode, 1);
+  assert.equal(commands.filter(line => /^(click|key)/.test(line)).at(-1), "click 25 5");
+});
+
+for (const fault of ["null creation", "wrong comp", "tab refused", "undo refused"]) {
+  test(`${fault}: stop before labels and catalog`, async () => {
+    const { commands, exitCode } = await run(`catalog:${fault}`);
+    assert.equal(exitCode, 1);
+    assert.equal(commands.includes("key_os z cmd"), fault === "undo refused");
+    assert.equal(commands.some(line => line.startsWith("invoke apply_label ")), false);
+    assert.equal(commands.includes("click 45 5"), false);
+    assert.equal(commands.at(-1), "invoke session_end");
+  });
+}
+
+test("wait for a resolved target, then observe true to false and 3 to 4 to 0", async () => {
+  const { commands, logs, exitCode, faultIndex } = await run("catalog:pending");
+  assert.ok(faultIndex > 0);
+  assert.equal(commands[faultIndex], "state");
+  const failures = logs.filter(line => line.startsWith("FAIL"));
+  assert.equal(exitCode, 0, failures.join("\n"));
+  assert.equal(logs.filter(line => /^e2e: fixture ready \(\d+\.\dms after smoke start\)$/.test(line)).length, 1);
+  assert.deepEqual(commands.filter(line => line.startsWith("click ")).slice(4),
+    ["click 45 5", "click 65 5", "click 85 5", "click 105 5", "click 125 5"]);
+});
+
+for (const fault of ["catalog:ignored checkbox", "catalog:wrong view", "catalog:double"]) {
+  test(`${fault}: no dependent catalog actions`, async () => {
+    const { commands, logs } = await run(fault);
+    assert.ok(logs.some(line => line.startsWith("FAIL")));
+    assert.ok(commands.includes("click 65 5"));
+    assert.equal(commands.includes("click 85 5"), fault === "catalog:double");
+    assert.equal(commands.includes("click 105 5"), false);
+    assert.equal(commands.at(-1), "invoke session_end");
   });
 }

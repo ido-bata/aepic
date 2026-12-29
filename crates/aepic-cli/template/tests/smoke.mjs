@@ -27,6 +27,7 @@
 
 import { writeFileSync, existsSync, openSync, readSync, closeSync, statSync } from 'node:fs';
 
+const smokeStarted = performance.now();
 const trigger = process.env.AE_E2E_TRIGGER;
 if (!trigger) throw new Error('Missing AE_E2E_TRIGGER; run aepic test --e2e');
 const result = trigger + '.result';
@@ -43,8 +44,8 @@ function sleep(ms) {
 }
 
 async function waitLine(timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
     if (existsSync(result)) {
       const size = statSync(result).size;
       if (size > offset) {
@@ -68,6 +69,7 @@ async function waitLine(timeoutMs) {
 }
 
 async function cmd(line, timeoutMs = CMD_TIMEOUT_MS) {
+  if (failures > 0 && line !== 'state' && line !== 'invoke session_end' && line !== 'invoke ae_counts') return null;
   writeFileSync(trigger, line + '\n');
   const res = await waitLine(timeoutMs);
   if (res === null) {
@@ -95,7 +97,7 @@ function expectOk(res, label) {
 }
 
 function payload(res) {
-  return res.startsWith('ok ') ? res.slice(3) : null;
+  return res?.startsWith('ok ') ? res.slice(3) : null;
 }
 
 // Diagnostic variant of `cmd`: replies have no request ID, so a
@@ -132,7 +134,11 @@ async function dumpContext(label) {
   console.log(
     `      context(${label}): ${res} | ` +
       `state comp=${s?.comp} layer_name=${JSON.stringify(s?.layer_name)} ` +
-      `view=${s?.view} catalog_clicks=${s?.catalog?.clicks} ` +
+      `view=${s?.view} active_item=${s?.active_item} name_input_focused=${s?.name_input_focused} ` +
+      `catalog_checked=${s?.catalog?.checked} catalog_clicks=${s?.catalog?.clicks} ` +
+      `name_input=${JSON.stringify(s?.rects?.name_input)} ` +
+      `create_button=${JSON.stringify(s?.rects?.create_button)} ` +
+      `checkbox=${JSON.stringify(s?.rects?.catalog_checkbox)} ` +
       `button=${JSON.stringify(s?.rects?.catalog_button)} ` +
       `reset=${JSON.stringify(s?.rects?.catalog_reset)}`
   );
@@ -140,19 +146,27 @@ async function dumpContext(label) {
 
 async function state() {
   const res = await cmd('state');
-  if (!expectOk(res, 'state')) return null;
-  try {
-    return JSON.parse(payload(res));
-  } catch {
-    console.log('FAIL  state payload is not JSON');
+  if (res === null) {
+    console.log('FAIL  state reply missing');
     failures++;
     return null;
   }
+  if (!expectOk(res, 'state')) return null;
+  try {
+    const parsed = JSON.parse(payload(res));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+        (parsed.view === 'labels' || parsed.view === 'components')) return parsed;
+  } catch {
+    // The payload must be a JSON object.
+  }
+  console.log(`FAIL  invalid state payload: ${payload(res)}`);
+  failures++;
+  return null;
 }
 
-async function invoke(name, args) {
+async function invoke(name, args, timeoutMs = CMD_TIMEOUT_MS) {
   const line = args === undefined ? `invoke ${name}` : `invoke ${name} ${JSON.stringify(args)}`;
-  const res = await cmd(line);
+  const res = await cmd(line, timeoutMs);
   if (!expectOk(res, `invoke ${name}`)) return null;
   try {
     return JSON.parse(payload(res));
@@ -164,25 +178,36 @@ async function invoke(name, args) {
 }
 
 function validRect(r) {
-  return [r?.x, r?.y, r?.w, r?.h].every(Number.isFinite) &&
-    r.w > 0 && r.h > 0 &&
-    Number.isFinite(r.x + r.w / 2) && Number.isFinite(r.y + r.h / 2);
+  if (![r?.x, r?.y, r?.w, r?.h].every(Number.isFinite) || r.w <= 0 || r.h <= 0) return false;
+  const { x, y } = center(r);
+  const right = r.x + r.w;
+  const bottom = r.y + r.h;
+  return [x, y, right, bottom].every(Number.isFinite) &&
+    r.x <= x && x < right && r.y <= y && y < bottom;
 }
 
 function center(rect) {
   return { x: Math.round(rect.x + rect.w / 2), y: Math.round(rect.y + rect.h / 2) };
 }
 
-// Polls an invoker until `pred` holds or the timeout expires.
-async function pollInvoke(name, pred, args, timeoutMs = POLL_TIMEOUT_MS) {
-  const deadline = Date.now() + timeoutMs;
-  let last = null;
-  while (Date.now() < deadline) {
-    last = await invoke(name, args);
-    if (last !== null && pred(last)) return last;
+// Only the known prior value may be a stale observation.
+async function observeTransition(name, before, expected) {
+  if (failures > 0) return null;
+  const field = name === 'comp_layer_count' ? 'layers' : 'labels';
+  const deadline = performance.now() + POLL_TIMEOUT_MS;
+  while (performance.now() < deadline) {
+    const last = await invoke(name);
+    if (last?.[field] === expected) return last;
+    if (last?.[field] !== before) {
+      if (failures === 0) {
+        console.log(`FAIL  ${name} unexpected transition: ${JSON.stringify(last)}`);
+        failures++;
+      }
+      return null;
+    }
     await sleep(400);
   }
-  console.log(`FAIL  ${name} did not satisfy predicate (last: ${JSON.stringify(last)})`);
+  console.log(`FAIL  ${name} stayed at ${before}, expected ${expected}`);
   failures++;
   return null;
 }
@@ -191,8 +216,9 @@ async function pollInvoke(name, pred, args, timeoutMs = POLL_TIMEOUT_MS) {
 
 // session_begin: refuses to touch a project that already has content.
 {
-  const res = await cmd('invoke session_begin', FIRST_TIMEOUT_MS);
-  if (!expectOk(res, 'invoke session_begin') || JSON.parse(payload(res))?.session !== 'begun') {
+  const started = await invoke('session_begin', undefined, FIRST_TIMEOUT_MS);
+  if (started?.session !== 'begun') {
+    if (failures === 0) console.log(`FAIL  session_begin payload: ${JSON.stringify(started)}`);
     process.exit(1);
   }
   console.log('PASS  session_begin (safe fixture)');
@@ -227,6 +253,7 @@ let fixtureReady = false;
     counts.comps === baseCounts.comps + 1
   ) {
     fixtureReady = res?.created_comp === true;
+    if (fixtureReady) console.log(`e2e: fixture ready (${(performance.now() - smokeStarted).toFixed(1)}ms after smoke start)`);
     console.log(`PASS  ae_counts observed new comp -> ${JSON.stringify(counts)}`);
   } else {
     console.log(`FAIL  ae_counts after new_comp: ${JSON.stringify(counts)} (expected items=${baseCounts.items + 1}, comps=${baseCounts.comps + 1})`);
@@ -238,21 +265,39 @@ let fixtureReady = false;
 
 const layerName = 'e2e-null';
 
+function activeLabelView(s) {
+  return s?.comp === 'E2E Comp' && s.active_item === true && s.view === 'labels';
+}
+
 function nameInputReady(s) {
-  return s?.comp === 'E2E Comp' && s.view === 'labels' && validRect(s.rects?.name_input);
+  return activeLabelView(s) && validRect(s.rects?.name_input);
+}
+
+function focusedNameInput(s) {
+  return nameInputReady(s) && s.name_input_focused === true;
+}
+
+function requireNameInputFocus(s, step) {
+  if (s === null) return false;
+  if (focusedNameInput(s)) return true;
+  console.log(`FAIL  ${step}: name input focus not verified (comp=${s?.comp}, view=${s?.view}, focused=${s?.name_input_focused})`);
+  failures++;
+  return false;
 }
 
 async function prepareNameInput(rect) {
   const { x, y } = center(rect);
-  for (const line of [`click ${x} ${y}`, 'key a cmd', 'key backspace']) {
+  console.log(`      name_input: view=labels rect=${JSON.stringify(rect)} center=(${x}, ${y})`);
+  if (!expectOk(await cmd(`click ${x} ${y}`), 'name input click')) return false;
+  for (const line of ['key a cmd', 'key backspace']) {
+    if (!requireNameInputFocus(await state(), `before ${line}`)) return false;
     if (!expectOk(await cmd(line), line)) return false;
   }
-  const deadline = Date.now() + POLL_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    const current = await diagState();
-    if (current?.comp === 'E2E Comp' && current.view === 'labels' && current.layer_name === '') {
-      return true;
-    }
+  const deadline = performance.now() + POLL_TIMEOUT_MS;
+  while (performance.now() < deadline) {
+    const current = await state();
+    if (!requireNameInputFocus(current, 'after name clear')) return false;
+    if (current.layer_name === '') return true;
     await sleep(150);
   }
   console.log('FAIL  could not verify cleared layer name');
@@ -260,27 +305,41 @@ async function prepareNameInput(rect) {
   return false;
 }
 
-// `aeInputOk` gates every AE-mutating case that depends on the typed
-// name input. When key verification fails, the destination of the
-// earlier keystrokes is unproven — dependent writes are suppressed
-// (zero writes) and only read-only diagnostics plus AE-independent
-// cases run afterwards.
+// Unproven input suppresses the remaining test actions; only
+// diagnostics, post-input health, and session cleanup still run.
 let aeInputOk = false;
 
 // Wait for published widget rects (empty on the first rendered frame).
 let snap = null;
-if (fixtureReady) {
-  const deadline = Date.now() + CMD_TIMEOUT_MS;
-  while (Date.now() < deadline) {
+if (fixtureReady && failures === 0) {
+  const deadline = performance.now() + CMD_TIMEOUT_MS;
+  while (performance.now() < deadline) {
     snap = await state();
+    if (snap === null) break;
+    // A new comp can precede the panel's first poll. No input is allowed yet.
+    if (snap.view === 'labels' && snap.comp === null && snap.active_item === false &&
+        (snap.target === 'pending' || snap.target === 'none')) {
+      await sleep(150);
+      continue;
+    }
+    if (!activeLabelView(snap)) {
+      console.log(`FAIL  unexpected name input target (comp=${snap.comp}, view=${snap.view}, active_item=${snap.active_item})`);
+      failures++;
+      break;
+    }
     if (nameInputReady(snap)) break;
+    if (snap.rects && Object.hasOwn(snap.rects, 'name_input')) {
+      console.log(`FAIL  invalid name_input rect: ${JSON.stringify(snap.rects.name_input)}`);
+      failures++;
+      break;
+    }
     await sleep(300);
   }
 }
-if (fixtureReady && !nameInputReady(snap)) {
+if (fixtureReady && failures === 0 && !nameInputReady(snap)) {
   console.log('FAIL  state never published widget rects');
   failures++;
-} else if (fixtureReady) {
+} else if (fixtureReady && failures === 0) {
   console.log(`PASS  state publishes widget rects -> ${JSON.stringify(snap.rects)}`);
 
   let typed = await prepareNameInput(snap.rects.name_input);
@@ -299,20 +358,23 @@ if (fixtureReady && !nameInputReady(snap)) {
       break;
     }
     const expected = layerName.slice(0, i + 1);
-    const deadline = Date.now() + POLL_TIMEOUT_MS;
+    const deadline = performance.now() + POLL_TIMEOUT_MS;
     let applied = false;
-    while (Date.now() < deadline) {
-      // diagState: a transient `err` while AE is mid-switch must not
-      // count as a failure — the divergence check below reports it.
-      const s = await diagState();
-      if (s?.layer_name === expected) {
+    let last = null;
+    while (performance.now() < deadline) {
+      last = await state();
+      if (!requireNameInputFocus(last, `after key '${ch}' (index ${i})`)) {
+        typed = false;
+        break;
+      }
+      if (last.layer_name === expected) {
         applied = true;
         break;
       }
       await sleep(150);
     }
+    if (!typed) break;
     if (!applied) {
-      const last = await state();
       console.log(
         `FAIL  key '${ch}' (index ${i}): layer_name never became "${expected}" ` +
           `(last: ${JSON.stringify(last?.layer_name)})`
@@ -322,13 +384,17 @@ if (fixtureReady && !nameInputReady(snap)) {
       break;
     }
   }
-  const after = await state();
-  aeInputOk = typed && after?.layer_name === layerName;
-  if (aeInputOk) {
-    console.log(`PASS  typed layer name via key path -> "${after.layer_name}"`);
-  } else if (typed) {
-    console.log(`FAIL  layer_name after typing: ${JSON.stringify(after?.layer_name)} (expected "${layerName}")`);
-    failures++;
+  if (typed) {
+    const after = await state();
+    if (requireNameInputFocus(after, 'after typing')) {
+      aeInputOk = after.layer_name === layerName;
+      if (aeInputOk) {
+        console.log(`PASS  typed layer name via key path -> "${after.layer_name}"`);
+      } else {
+        console.log(`FAIL  layer_name after typing: ${JSON.stringify(after.layer_name)} (expected "${layerName}")`);
+        failures++;
+      }
+    }
   }
 }
 
@@ -336,15 +402,14 @@ if (fixtureReady && !nameInputReady(snap)) {
 
 async function runLayerCases() {
   // ExtendScript confirms the layer independently of the AEGP API.
-  const btn = center(snap.rects.create_button);
+  const rect = snap.rects.create_button;
+  const btn = center(rect);
+  console.log(`      create_button: view=${snap.view} rect=${JSON.stringify(rect)} center=(${btn.x}, ${btn.y})`);
   if (!expectOk(await cmd(`click ${btn.x} ${btn.y}`), 'create click')) {
     await dumpContext('create_click');
     return;
   }
-  const created = await pollInvoke(
-    'comp_layer_count',
-    (v) => v.layers === layersBefore.layers + 1
-  );
+  const created = await observeTransition('comp_layer_count', 0, 1);
   if (created === null) {
     await dumpContext('create_observation');
     return;
@@ -361,14 +426,19 @@ async function runLayerCases() {
   // Same operation through the named-invoker route.
   {
     const res = await invoke('create_null', { name: 'E2E Invoker' });
-    if (res !== null && res.created === 'E2E Invoker') {
-      console.log('PASS  create_null invoker typed result');
+    if (res?.created !== 'E2E Invoker') {
+      console.log(`FAIL  create_null did not confirm creation: ${JSON.stringify(res)}`);
+      failures++;
+      await dumpContext('create_null');
+      return;
     }
-    const layers = await pollInvoke(
-      'comp_layer_count',
-      (v) => layersBefore !== null && v.layers === layersBefore.layers + 2
-    );
-    if (layers !== null) console.log('PASS  invoker-created layer observed in AE');
+    console.log('PASS  create_null invoker typed result');
+    const layers = await observeTransition('comp_layer_count', 1, 2);
+    if (layers === null) {
+      await dumpContext('invoker_create_observation');
+      return;
+    }
+    console.log('PASS  invoker-created layer observed in AE');
   }
 
   // Typed bridge with richer I/O: nested nullable object return and an
@@ -380,14 +450,14 @@ async function runLayerCases() {
       info.name === 'E2E Comp' &&
       info.width === 320 &&
       info.height === 240 &&
-      typeof info.layerCount === 'number' &&
-      info.layerCount >= 2
+      info.layerCount === layersBefore.layers + 2
     ) {
       console.log(`PASS  comp_info nested object (${info.name} ${info.width}x${info.height}, ${info.layerCount} layers)`);
     } else {
       console.log(`FAIL  comp_info payload: ${JSON.stringify(info)}`);
       failures++;
       await dumpContext('comp_info');
+      return;
     }
     const byName = await invoke('layers_by_name', { names: ['e2e-null', 'E2E Invoker'] });
     // Results come back in comp stack order (top layer first): 'E2E
@@ -397,6 +467,8 @@ async function runLayerCases() {
     } else {
       console.log(`FAIL  layers_by_name payload: ${JSON.stringify(byName)}`);
       failures++;
+      await dumpContext('layers_by_name');
+      return;
     }
   }
 
@@ -407,15 +479,20 @@ async function runLayerCases() {
   // AE's event stream where Cmd+Z resolves to the real Undo command.
   // Verified by independent DOM observation of the layer count.
   {
-    await cmd('key tab');
-    const target = layersBefore !== null ? layersBefore.layers + 1 : null;
-    if (target !== null) {
-      await cmd('key_os z cmd');
-      const undone = await pollInvoke('comp_layer_count', (v) => v.layers === target);
-      if (undone !== null) {
-        console.log('PASS  cmd+z undid the AEGP layer creation (real AE undo)');
-      }
+    if (!expectOk(await cmd('key tab'), 'key tab')) {
+      await dumpContext('undo_tab');
+      return;
     }
+    if (!expectOk(await cmd('key_os z cmd'), 'key_os z cmd')) {
+      await dumpContext('undo_key');
+      return;
+    }
+    const undone = await observeTransition('comp_layer_count', 2, 1);
+    if (undone === null) {
+      await dumpContext('undo_count');
+      return;
+    }
+    console.log('PASS  cmd+z undid the AEGP layer creation (real AE undo)');
   }
 
   // --- layer labels: UI apply + independent AE-side readback ------------------
@@ -429,39 +506,61 @@ async function runLayerCases() {
       const bad = await cmd(`invoke apply_label ${JSON.stringify({ label })}`);
       if (bad?.startsWith('err ') && bad.includes('invalid label slot')) {
         console.log(`PASS  rejected invalid slot ${label}`);
-      } else { console.log(`FAIL  invalid slot ${label}: ${bad}`); failures++; }
+      } else {
+        console.log(`FAIL  invalid slot ${label}: ${bad}`);
+        failures++;
+        return;
+      }
     }
 
-    await invoke('select_layers', { names: [] });
+    const cleared = await invoke('select_layers', { names: [] });
+    if (cleared?.selected !== 0) {
+      console.log(`FAIL  could not clear selection: ${JSON.stringify(cleared)}`);
+      failures++;
+      return;
+    }
     const none = await cmd('invoke apply_label {"label":3}');
     if (none?.startsWith('err ') && none.includes('no layers selected')) console.log('PASS  apply_label rejects empty selection');
-    else { console.log(`FAIL  apply_label empty selection: ${none}`); failures++; }
+    else {
+      console.log(`FAIL  apply_label empty selection: ${none}`);
+      failures++;
+      return;
+    }
   }
 
   // Use distinct initial labels so partial undo cannot pass. The third
   // layer is an unselected control, observed through the ExtendScript DOM.
   async function checkLabelBatch() {
-    await invoke('create_null', { name: 'Second' });
-    await invoke('create_null', { name: 'Control' });
+    for (const name of ['Second', 'Control']) {
+      if ((await invoke('create_null', { name }))?.created !== name) {
+        throw new Error(`cannot create ${name}`);
+      }
+    }
     for (const [name, label] of [['e2e-null', 2], ['Second', 4], ['Control', 6]]) {
       const selected = await invoke('select_layers', { names: [name] });
       if (selected?.selected !== 1) throw new Error(`cannot select ${name}`);
       const result = await invoke('apply_label', { label });
-      if (result?.applied !== 1) throw new Error(`cannot initialize ${name}`);
+      if (result?.applied !== 1 || result.skipped_locked !== 0) throw new Error(`cannot initialize ${name}`);
     }
     const before = 'Control=6;Second=4;e2e-null=2';
     if ((await invoke('layer_labels'))?.labels !== before) throw new Error('wrong label fixture');
     const names = ['Second', 'e2e-null'];
     if ((await invoke('select_layers', { names }))?.selected !== 2) throw new Error('wrong selection');
 
+    function matchesSelection(s, expected) {
+      return activeLabelView(s) && s.selection === 'ready' &&
+        Array.isArray(s.layers) && s.layers.length === names.length &&
+        names.every((name, i) => s.layers.some(l =>
+          l?.name === name && l.label === expected[i] && l.locked === false
+        ));
+    }
+
     async function waitSelection(expected) {
-      const deadline = Date.now() + POLL_TIMEOUT_MS;
-      while (Date.now() < deadline) {
+      const deadline = performance.now() + POLL_TIMEOUT_MS;
+      while (performance.now() < deadline) {
         const s = await state();
-        if (s?.view === 'labels' && s.layers?.length === names.length &&
-            names.every((name, i) => s.layers.some(l => l.name === name && l.label === expected[i] && !l.locked))) {
-          return s;
-        }
+        if (!activeLabelView(s)) throw new Error('active label target no longer verified');
+        if (matchesSelection(s, expected)) return;
         await sleep(300);
       }
       throw new Error(`panel did not reflect selection labels ${expected}`);
@@ -469,15 +568,18 @@ async function runLayerCases() {
 
     await waitSelection([4, 2]);
     for (const slot of [7, 0]) {
-      const chip = (await state())?.rects?.[`label_${slot}`];
+      const s = await state();
+      if (!matchesSelection(s, [4, 2])) throw new Error(`selection changed before clicking slot ${slot}`);
+      const chip = s.rects?.[`label_${slot}`];
       if (!validRect(chip)) throw new Error(`missing or invalid chip rect ${slot}`);
       const { x, y } = center(chip);
-      if (!expectOk(await cmd(`click ${x} ${y}`), 'label click')) return;
+      console.log(`      label_${slot}: rect=${JSON.stringify(chip)} center=(${x}, ${y})`);
+      if (!expectOk(await cmd(`click ${x} ${y}`), 'label click')) throw new Error(`slot ${slot} click failed`);
       const expected = `Control=6;Second=${slot};e2e-null=${slot}`;
-      if (!await pollInvoke('layer_labels', v => v.labels === expected)) return;
+      if (!await observeTransition('layer_labels', before, expected)) throw new Error(`slot ${slot} did not apply`);
       await waitSelection([slot, slot]);
-      if (!expectOk(await cmd('key_os z cmd'), 'Undo')) return;
-      if (!await pollInvoke('layer_labels', v => v.labels === before)) return;
+      if (!expectOk(await cmd('key_os z cmd'), 'Undo')) throw new Error(`slot ${slot} Undo failed`);
+      if (!await observeTransition('layer_labels', expected, before)) throw new Error(`slot ${slot} did not revert`);
       await waitSelection([4, 2]);
       console.log(`PASS  slot ${slot}: both labels changed and reverted in one Undo; control unchanged`);
     }
@@ -487,7 +589,9 @@ async function runLayerCases() {
     await checkLabelBatch();
   } catch (error) {
     console.log(`FAIL  label batch: ${error.message}`);
-    failures++;
+    if (failures === 0) failures++;
+    await dumpContext('label_batch');
+    return;
   }
 
   // --- label request counts across editable / mixed / locked selections -----
@@ -498,78 +602,72 @@ async function runLayerCases() {
   // their labels.
   async function checkLabelCounts() {
     const mixedNames = ['Second', 'e2e-null'];
-    const restore = async () => {
-      for (const [name, label] of [['Second', 4], ['e2e-null', 2]]) {
-        await invoke('set_layer_locked', { name, locked: false });
-        await invoke('select_layers', { names: [name] });
-        await invoke('apply_label', { label });
+    async function select(names) {
+      const result = await invoke('select_layers', { names });
+      if (result?.selected !== names.length) {
+        throw new Error(`selection ${JSON.stringify(names)} not confirmed: ${JSON.stringify(result)}`);
       }
-      await invoke('select_layers', { names: [] });
-    };
-    try {
-      // Editable single selection: exactly one request reaches AE and
-      // nothing is skipped. Control is restored to label 6 afterwards.
-      await invoke('select_layers', { names: ['Control'] });
-      const editable = await invoke('apply_label', { label: 8 });
-      if (editable?.applied !== 1 || editable?.skipped_locked !== 0) {
-        console.log(`FAIL  editable counts: ${JSON.stringify(editable)}`);
-        failures++;
-      } else {
-        console.log('PASS  editable selection: applied=1 skipped_locked=0');
-      }
-      await invoke('apply_label', { label: 6 });
-
-      // Mixed selection: Second locked, e2e-null editable. Exactly one
-      // label request must reach AE; Second's label must not move.
-      await invoke('set_layer_locked', { name: 'Second', locked: true });
-      await invoke('select_layers', { names: mixedNames });
-      const mixed = await invoke('apply_label', { label: 9 });
-      if (mixed?.applied !== 1 || mixed?.skipped_locked !== 1) {
-        console.log(`FAIL  mixed counts: ${JSON.stringify(mixed)}`);
-        failures++;
-      } else {
-        console.log('PASS  mixed selection: applied=1 skipped_locked=1');
-      }
-      if ((await invoke('layer_labels'))?.labels !== 'Control=6;Second=4;e2e-null=9') {
-        console.log('FAIL  mixed selection changed a locked or wrong layer');
-        failures++;
-      } else {
-        console.log('PASS  mixed selection: locked layer kept its label');
-      }
-
-      // All locked: zero label requests reach AE.
-      await invoke('set_layer_locked', { name: 'e2e-null', locked: true });
-      const locked = await invoke('apply_label', { label: 10 });
-      if (locked?.applied !== 0 || locked?.skipped_locked !== 2) {
-        console.log(`FAIL  all-locked counts: ${JSON.stringify(locked)}`);
-        failures++;
-      } else {
-        console.log('PASS  all-locked selection: applied=0 skipped_locked=2');
-      }
-      if ((await invoke('layer_labels'))?.labels !== 'Control=6;Second=4;e2e-null=9') {
-        console.log('FAIL  all-locked selection changed a label');
-        failures++;
-      } else {
-        console.log('PASS  all-locked selection: no label changed');
-      }
-    } finally {
-      await restore();
     }
+    async function lock(name, locked) {
+      const result = await invoke('set_layer_locked', { name, locked });
+      if (result?.name !== name || result.locked !== locked) {
+        throw new Error(`locked=${locked} for ${name} not confirmed: ${JSON.stringify(result)}`);
+      }
+    }
+    async function apply(label, applied, skipped) {
+      const result = await invoke('apply_label', { label });
+      if (result?.applied !== applied || result.skipped_locked !== skipped) {
+        throw new Error(`label ${label}: expected applied=${applied} skipped_locked=${skipped}, got ${JSON.stringify(result)}`);
+      }
+    }
+    async function expectLabels(expected) {
+      const result = await invoke('layer_labels');
+      if (result?.labels !== expected) {
+        throw new Error(`expected labels "${expected}", got ${JSON.stringify(result)}`);
+      }
+    }
+
+    await select(['Control']);
+    await apply(8, 1, 0);
+    await expectLabels('Control=8;Second=4;e2e-null=2');
+    console.log('PASS  editable selection: applied=1 skipped_locked=0');
+    await apply(6, 1, 0);
+    await expectLabels('Control=6;Second=4;e2e-null=2');
+
+    await lock('Second', true);
+    await select(mixedNames);
+    await apply(9, 1, 1);
+    await expectLabels('Control=6;Second=4;e2e-null=9');
+    console.log('PASS  mixed selection: applied=1 skipped_locked=1; locked layer kept its label');
+
+    await lock('e2e-null', true);
+    await apply(10, 0, 2);
+    await expectLabels('Control=6;Second=4;e2e-null=9');
+    console.log('PASS  all-locked selection: applied=0 skipped_locked=2; no label changed');
+
+    for (const [name, label] of [['Second', 4], ['e2e-null', 2]]) {
+      await lock(name, false);
+      await select([name]);
+      await apply(label, 1, 0);
+    }
+    await expectLabels('Control=6;Second=4;e2e-null=2');
+    await select([]);
   }
 
   try {
     await checkLabelCounts();
   } catch (error) {
     console.log(`FAIL  label counts: ${error.message}`);
-    failures++;
+    if (failures === 0) failures++;
+    await dumpContext('label_counts');
+    return;
   }
 }
 
 const layersBefore = aeInputOk ? await invoke('comp_layer_count') : null;
 if (aeInputOk) snap = await state();
 if (aeInputOk && (
-  snap?.view !== 'labels' ||
-  snap.comp !== 'E2E Comp' ||
+  !focusedNameInput(snap) ||
   snap.layer_name !== layerName ||
   !validRect(snap.rects?.create_button) ||
   layersBefore?.layers !== 0
@@ -592,116 +690,124 @@ if (!aeInputOk) {
 // click a checkbox and a button and read the widget state back from the
 // `state` snapshot. No AE objects are touched by this section.
 
-if (fixtureReady) {
-  const waitView = async (name) => {
-    const deadline = Date.now() + POLL_TIMEOUT_MS;
-    while (Date.now() < deadline) {
+if (aeInputOk && failures === 0) {
+  async function catalogFailure(key, detail) {
+    console.log(`FAIL  ${key}: ${detail}`);
+    failures++;
+    await dumpContext(key);
+  }
+
+  async function waitView(from, name, rectKey) {
+    const deadline = performance.now() + POLL_TIMEOUT_MS;
+    while (performance.now() < deadline) {
       const s = await state();
-      if (s?.view === name) return s;
-      await sleep(300);
+      if (s === null) {
+        await dumpContext(name);
+        return false;
+      }
+      if (s.view === name && (!rectKey || validRect(s.rects?.[rectKey]))) return true;
+      if (s.view !== from && s.view !== name) {
+        await catalogFailure(name, `unexpected view after navigation: ${s.view}`);
+        return false;
+      }
+      await sleep(150);
     }
-    return null;
-  };
-  const clickRect = async (key) => {
-    const deadline = Date.now() + POLL_TIMEOUT_MS;
-    while (Date.now() < deadline) {
+    await catalogFailure(name, rectKey ? `view or ${rectKey} rect not verified` : 'view not verified');
+    return false;
+  }
+
+  async function clickNav(key, from) {
+    const deadline = performance.now() + POLL_TIMEOUT_MS;
+    while (performance.now() < deadline) {
       const s = await state();
+      if (s === null) {
+        await dumpContext(key);
+        return false;
+      }
+      if (s.view !== from) {
+        await catalogFailure(key, `expected ${from} view, got ${s.view}`);
+        return false;
+      }
       const r = s?.rects?.[key];
       if (validRect(r)) {
         const c = center(r);
-        return expectOk(await cmd(`click ${c.x} ${c.y}`), key);
+        console.log(`      ${key}: view=${s.view} rect=${JSON.stringify(r)} center=(${c.x}, ${c.y})`);
+        if (expectOk(await cmd(`click ${c.x} ${c.y}`), key)) return true;
+        await dumpContext(key);
+        return false;
       }
-      await sleep(300);
+      await sleep(150);
     }
+    await catalogFailure(key, 'valid navigation rect never appeared');
     return false;
-  };
-
-  const snap = await state();
-  if (snap?.view !== 'labels') {
-    console.log(`FAIL  expected labels view, got ${snap?.view}`);
-    failures++;
-  } else {
-    console.log('PASS  default view is labels');
   }
 
-  if (await clickRect('nav_components')) {
-    const s = await waitView('components');
-    if (s !== null) {
-      console.log('PASS  nav switches to components catalog');
-      // Fresh catalog rects must be published for this view.
-      if ((await state())?.rects?.catalog_checkbox?.w > 0) {
-        console.log('PASS  catalog widget rects published');
-      } else {
-        console.log('FAIL  catalog_checkbox rect missing');
-        failures++;
-      }
-
-      // Click the demo checkbox; widget state flips in the snapshot.
-      if (await clickRect('catalog_checkbox')) {
-        const deadline = Date.now() + POLL_TIMEOUT_MS;
-        let ok = false;
-        while (Date.now() < deadline) {
-          const s2 = await state();
-          if (s2?.catalog?.checked === true) { ok = true; break; }
-          await sleep(300);
-        }
-        if (ok) console.log('PASS  catalog checkbox toggles via UI click');
-        else { console.log('FAIL  checkbox state never flipped'); failures++; }
-      } else {
-        console.log('FAIL  catalog_checkbox rect never appeared');
-        failures++;
-      }
-
-      // Click the counter button; clicks increments.
-      if (await clickRect('catalog_button')) {
-        const deadline = Date.now() + POLL_TIMEOUT_MS;
-        let ok = false;
-        while (Date.now() < deadline) {
-          const s2 = await state();
-          if (s2?.catalog?.clicks === 1) { ok = true; break; }
-          await sleep(300);
-        }
-        if (!ok) {
-          console.log('FAIL  expected exactly one catalog click');
-          failures++;
-          await dumpContext('catalog_click');
-        } else if (await clickRect('catalog_reset') && (await state())?.catalog?.clicks === 0) {
-          console.log('PASS  catalog counter increments and resets');
-        } else {
-          console.log('FAIL  catalog reset did not clear the counter');
-          failures++;
-        }
-      } else {
-        console.log('FAIL  catalog_button rect never appeared');
-        failures++;
-      }
-
-      // Back to the label tool; label rects must be fresh again.
-      if (await clickRect('nav_labels')) {
-        const s = await waitView('labels');
-        if (s !== null && s.rects?.label_7?.w > 0) {
-          console.log('PASS  nav returns to labels view');
-        } else {
-          console.log('FAIL  labels view did not restore label rects');
-          failures++;
-        }
-      } else {
-        console.log('FAIL  nav_labels rect never appeared');
-        failures++;
-      }
-    } else {
-      console.log('FAIL  view never became components');
-      failures++;
+  async function changeWidget(key, field, expectedAfter) {
+    const s = await state();
+    if (s === null) {
+      await dumpContext(key);
+      return;
     }
-  } else {
-    console.log('FAIL  nav_components rect never appeared');
-    failures++;
+    const rect = s?.rects?.[key];
+    const before = s?.catalog?.[field];
+    const validValue = field === 'checked'
+      ? (value) => typeof value === 'boolean'
+      : (value) => Number.isSafeInteger(value) && value >= 0;
+    if (s?.view !== 'components' || !validRect(rect) || !validValue(before)) {
+      await catalogFailure(key, `invalid baseline: view=${s?.view} rect=${JSON.stringify(rect)} ${field}=${JSON.stringify(before)}`);
+      return;
+    }
+    const expected = expectedAfter(before);
+    if (!validValue(expected)) {
+      await catalogFailure(key, `cannot transition from ${field}=${JSON.stringify(before)}`);
+      return;
+    }
+    const { x, y } = center(rect);
+    console.log(`      ${key}: view=${s.view} rect=${JSON.stringify(rect)} center=(${x}, ${y}) ${field} before=${before} expected=${expected}`);
+    if (!expectOk(await cmd(`click ${x} ${y}`), key)) {
+      await dumpContext(key);
+      return;
+    }
+    const deadline = performance.now() + POLL_TIMEOUT_MS;
+    while (performance.now() < deadline) {
+      const after = await state();
+      if (after === null) {
+        await dumpContext(key);
+        return;
+      }
+      const observed = after?.catalog?.[field];
+      const afterRect = JSON.stringify(after?.rects?.[key]);
+      if (after?.view !== 'components' || (observed !== before && observed !== expected)) {
+        await catalogFailure(key, `unexpected state: view=${after?.view} rect=${afterRect} ${field} before=${before} after=${JSON.stringify(observed)} expected=${expected}`);
+        return;
+      }
+      if (observed === expected) {
+        console.log(`PASS  ${key}: observed ${field} ${before} -> ${observed} (view=${after.view}, rect=${afterRect})`);
+        return observed;
+      }
+      await sleep(150);
+    }
+    await catalogFailure(key, `${field} stayed at ${before}; expected ${expected}`);
   }
+
+  async function runCatalogCases() {
+    if (!await clickNav('nav_components', 'labels') || !await waitView('labels', 'components')) return;
+    console.log('PASS  nav switches to components catalog');
+    if (await changeWidget('catalog_checkbox', 'checked', (v) => !v) === undefined) return;
+    const incremented = await changeWidget('catalog_button', 'clicks', (v) => v + 1);
+    if (incremented === undefined) return;
+    if (await changeWidget('catalog_reset', 'clicks', (v) => v === incremented ? 0 : undefined) === undefined) return;
+    if (await clickNav('nav_labels', 'components') && await waitView('components', 'labels', 'label_7')) {
+      console.log('PASS  nav returns to labels view');
+    }
+  }
+
+  await runCatalogCases();
 }
 
 // --- negative path ----------------------------------------------------------
 
-{
+if (aeInputOk && failures === 0) {
   const errRes = await cmd('invoke definitely_not_registered');
   if (errRes?.startsWith('err ')) console.log('PASS  error path'); else { failures++; }
 }
@@ -709,8 +815,7 @@ if (fixtureReady) {
 // --- post-input health + session cleanup -------------------------------------
 
 {
-  const post = await cmd('state');
-  if (expectOk(post, 'state (post-input)')) console.log('PASS  state post-input');
+  if (await state() !== null) console.log('PASS  state post-input');
 }
 
 {
