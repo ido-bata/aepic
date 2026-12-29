@@ -320,6 +320,8 @@ pub struct PanelApp {
     /// `name_input`, ...).
     #[cfg(feature = "e2e")]
     widget_rects: Vec<(String, Rect)>,
+    #[cfg(feature = "e2e")]
+    name_input_focused: bool,
 }
 
 impl PanelApp {
@@ -342,6 +344,8 @@ impl PanelApp {
             poller,
             #[cfg(feature = "e2e")]
             widget_rects: Vec::new(),
+            #[cfg(feature = "e2e")]
+            name_input_focused: false,
         }
     }
 
@@ -573,6 +577,7 @@ impl PanelApp {
             }
             #[cfg(feature = "e2e")]
             {
+                self.name_input_focused = name_input.focused();
                 self.widget_rects.push((
                     "name_input".to_string(),
                     name_input.rect(),
@@ -601,7 +606,10 @@ impl App for PanelApp {
         self.ae = self.poller.snapshot();
 
         #[cfg(feature = "e2e")]
-        self.widget_rects.clear();
+        {
+            self.widget_rects.clear();
+            self.name_input_focused = false;
+        }
 
         ui.column().w_fill().px(12).pt(8).children(|ui| {
             self.render_nav(ui);
@@ -622,6 +630,7 @@ impl App for PanelApp {
         harness::publish(
             &self.status,
             &self.layer_name,
+            self.name_input_focused,
             self.view,
             &self.ae,
             &self.widget_rects,
@@ -1153,6 +1162,7 @@ mod harness {
     pub fn publish(
         status: &str,
         layer_name: &str,
+        name_input_focused: bool,
         view: View,
         ae: &AeSnapshot,
         widget_rects: &[(String, cpui::Rect)],
@@ -1203,6 +1213,7 @@ mod harness {
             *slot = Some(json!({
                 "status": status,
                 "layer_name": layer_name,
+                "name_input_focused": name_input_focused,
                 "view": view.name(),
                 "target": ae.target.tag(),
                 "comp": comp_name,
