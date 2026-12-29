@@ -99,6 +99,15 @@ async function run(fault) {
     }
     if (catalogCase) {
       if (faultIndex < 0) {
+        if (fault === "catalog:missing count" && line === "invoke comp_layer_count" && commands.includes("click 25 5")) {
+          return inject({});
+        }
+        if (fault === "catalog:missing labels" && line === "invoke layer_labels" && commands.includes("click 145 5")) {
+          return inject({});
+        }
+        if (fault === "catalog:contradictory counts" && line === 'invoke apply_label {"label":2}') {
+          return inject({ applied: 1, skipped_locked: 1 });
+        }
         if (fault === "catalog:poll error" && line === "invoke comp_layer_count" && commands.includes("click 25 5")) {
           return inject("err read failed");
         }
@@ -230,7 +239,8 @@ for (const fault of ["focus", "ignored focus", "lost focus", "recent only", "sel
   });
 }
 
-for (const fault of ["poll error", "state error", "changed selection", "selection refused", "lock refused", "wrong count"]) {
+for (const fault of ["poll error", "missing count", "missing labels", "contradictory counts",
+  "state error", "changed selection", "selection refused", "lock refused", "wrong count"]) {
   test(`${fault}: no input, mutation or restoration after uncertainty`, async () => {
     const { commands, exitCode, faultIndex } = await run(`catalog:${fault}`);
     assert.ok(faultIndex > 0);

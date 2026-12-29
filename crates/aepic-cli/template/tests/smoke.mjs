@@ -196,9 +196,12 @@ async function pollInvoke(name, pred, args, timeoutMs = POLL_TIMEOUT_MS) {
   let last = null;
   while (Date.now() < deadline) {
     last = await invoke(name, args);
-    if (last === null) {
+    const valid = name === 'comp_layer_count'
+      ? Number.isSafeInteger(last?.layers) && last.layers >= 0
+      : name === 'layer_labels' && typeof last?.labels === 'string';
+    if (!valid) {
       if (failures === 0) {
-        console.log(`FAIL  ${name} returned null`);
+        console.log(`FAIL  ${name} invalid observation: ${JSON.stringify(last)}`);
         failures++;
       }
       return null;
@@ -544,7 +547,7 @@ async function runLayerCases() {
       const selected = await invoke('select_layers', { names: [name] });
       if (selected?.selected !== 1) throw new Error(`cannot select ${name}`);
       const result = await invoke('apply_label', { label });
-      if (result?.applied !== 1) throw new Error(`cannot initialize ${name}`);
+      if (result?.applied !== 1 || result.skipped_locked !== 0) throw new Error(`cannot initialize ${name}`);
     }
     const before = 'Control=6;Second=4;e2e-null=2';
     if ((await invoke('layer_labels'))?.labels !== before) throw new Error('wrong label fixture');
