@@ -527,7 +527,7 @@ fn process_executable(pid: u32) -> Option<PathBuf> {
         .args(["-ww", "-p", &pid.to_string(), "-o", "comm="])
         .output()
         .ok()?;
-    if !out.status.success() || !out.stderr.is_empty() {
+    if !out.status.success() || !out.stdout.ends_with(b"\n") || !out.stderr.is_empty() {
         return None;
     }
     let name = std::str::from_utf8(&out.stdout).ok()?.trim();
@@ -540,7 +540,7 @@ fn process_started(pid: u32) -> Option<String> {
         .args(["-o", "lstart=", "-p", &pid.to_string()])
         .output()
         .ok()?;
-    if !out.status.success() {
+    if !out.status.success() || !out.stdout.ends_with(b"\n") || !out.stderr.is_empty() {
         return None;
     }
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -792,6 +792,9 @@ fn pid_present(pid: u32) -> Option<bool> {
 }
 
 fn pid_in_snapshot(pid: u32, snapshot: &str) -> Option<bool> {
+    if !snapshot.ends_with('\n') {
+        return None;
+    }
     let mut found = false;
     let mut includes_self = false;
     for line in snapshot.lines() {
@@ -1319,7 +1322,7 @@ mod tests {
 
     // --- termination-time ownership re-verification --------------------
 
-    fn owned(started: &str) -> AeCandidate {
+    fn candidate_without_generation(started: &str) -> AeCandidate {
         AeCandidate {
             pid: 601,
             generation: None,
@@ -1331,12 +1334,15 @@ mod tests {
 
     #[test]
     fn quit_requires_captured_generation() {
-        assert_eq!(quit_ae(&owned("generation")), QuitOutcome::Unconfirmed);
+        assert_eq!(
+            quit_ae(&candidate_without_generation("generation")),
+            QuitOutcome::Unconfirmed
+        );
     }
 
     #[test]
     fn requires_exact_executable_path() {
-        let ae = owned("generation");
+        let ae = candidate_without_generation("generation");
         assert!(ae.matches_executable(Some(Path::new(
             "/Applications/AE.app/Contents/MacOS/After Effects"
         ))));
@@ -1358,12 +1364,13 @@ mod tests {
         assert_eq!(pid_in_snapshot(other_pid, &snapshot), Some(false));
         assert_eq!(pid_in_snapshot(other_pid, &format!("{other_pid}\n")), None);
         assert_eq!(pid_in_snapshot(own_pid, &format!("{snapshot}bad\n")), None);
+        assert_eq!(pid_in_snapshot(2345, &format!("{own_pid}\n234")), None);
         assert_eq!(pid_in_snapshot(own_pid, ""), None);
     }
 
     #[test]
     fn reverify_never_terminates_unproven_or_reused() {
-        let fd = owned("generation");
+        let fd = candidate_without_generation("generation");
         assert!(fd.reverify(true, &[601], Some("generation")));
         assert!(!fd.reverify(true, &[601], Some("new generation")));
         assert!(!fd.reverify(true, &[601], None));
@@ -1372,13 +1379,13 @@ mod tests {
         assert!(!fd.reverify(true, &[700], Some("generation")));
         assert!(!fd.reverify(true, &[], Some("generation")));
         assert!(!fd.reverify(false, &[601], Some("generation")));
-        let unstarted_fd = owned("");
+        let unstarted_fd = candidate_without_generation("");
         assert!(!unstarted_fd.reverify(true, &[601], Some("")));
     }
 
     #[test]
     fn quit_does_not_signal_without_stderr_proof() {
-        let ae = owned("generation");
+        let ae = candidate_without_generation("generation");
         let mut sent = Vec::new();
         let outcome = quit_with(
             || ae.reverify(true, &[], Some("generation")),
