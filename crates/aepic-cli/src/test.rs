@@ -19,11 +19,12 @@
 //!   (no ready marker, no drain, no result writes). The unscoped
 //!   `AE_E2E_TRIGGER` is passed only to the Node smoke runner;
 //! - ownership requires a sole writable stderr holder for the run log,
-//!   the launched executable's exact path, and a matching start time.
+//!   the launched executable's exact path, and a matching start time
+//!   and macOS audit token.
 //!   The ready marker must also match the plugin ID, installed build
 //!   hash, and that process's PID before command delivery;
-//! - cleanup checks ownership again before each signal and requires
-//!   a valid PID snapshot to confirm exit. Forced termination or
+//! - cleanup checks ownership before each token-bound signal and
+//!   requires a valid PID snapshot to confirm exit. Forced termination or
 //!   unconfirmed exit fails the run and preserves diagnostics.
 //!   Cleanup also restores App Nap and any pre-existing
 //!   same-named bundle in the shared plugins directory;
@@ -38,6 +39,7 @@ use std::time::{Duration, Instant};
 
 use aepic_build::bundle;
 
+use crate::process_generation::Generation;
 use crate::project::ProjectConfig;
 
 const USAGE: &str = "\
@@ -280,7 +282,7 @@ fn run_e2e_session(
             return true;
         }
     };
-    let ae = session.ae.insert(OwnedAe::new(pid, log_path, ae_app));
+    let ae = session.ae.insert(AeCandidate::new(pid, log_path, ae_app));
     eprintln!(
         "e2e: AE candidate pid {pid} observed via stderr fd ({:.1}s after launch)",
         launched.elapsed().as_secs_f64()
@@ -471,10 +473,11 @@ fn remove_path(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The AE main process observed with this run's log as writable stderr.
+/// An AE candidate observed with this run's log as writable stderr.
 /// Command delivery and signaling require fresh observations.
-struct OwnedAe {
+struct AeCandidate {
     pid: u32,
+    generation: Option<Generation>,
     expected_exe: PathBuf,
     /// `ps -o lstart` captured at confirmation; a reused pid reports a
     /// different start time and fails re-verification.
@@ -482,19 +485,22 @@ struct OwnedAe {
     log: PathBuf,
 }
 
-impl OwnedAe {
+impl AeCandidate {
     fn new(pid: u32, log: &Path, ae_app: &Path) -> Self {
         Self {
             pid,
+            generation: Generation::capture(pid),
             expected_exe: ae_app.join("Contents/MacOS/After Effects"),
             started: process_started(pid).unwrap_or_default(),
             log: log.to_path_buf(),
         }
     }
 
-    /// Rechecks the stderr holder, executable path, and process start
-    /// time before command delivery or signaling.
+    /// Rechecks ownership before command delivery or signaling.
     fn still_owned(&self) -> bool {
+        let Some(generation) = self.generation else {
+            return false;
+        };
         let Ok(mains) = ae_pids() else {
             return false;
         };
@@ -508,6 +514,7 @@ impl OwnedAe {
         }
         let started_now = process_started(self.pid);
         self.reverify(in_ae, &holders, started_now.as_deref())
+            && Generation::capture(self.pid) == Some(generation)
     }
 
     fn matches_executable(&self, actual: Option<&Path>) -> bool {
@@ -568,7 +575,7 @@ fn stderr_holders(path: &Path) -> Result<Vec<u32>, String> {
         Some(0) if out.stderr.is_empty() => {
             let fields = std::str::from_utf8(&out.stdout)
                 .map_err(|e| format!("lsof returned invalid field output: {e}"))?;
-            Ok(parse_stderr_holders(fields))
+            parse_stderr_holders(fields)
         }
         Some(1) if out.stdout.is_empty() && out.stderr.is_empty() => Ok(Vec::new()),
         _ => Err(format!(
@@ -579,24 +586,35 @@ fn stderr_holders(path: &Path) -> Result<Vec<u32>, String> {
     }
 }
 
-fn parse_stderr_holders(fields: &str) -> Vec<u32> {
-    let mut pid = None;
-    let mut stderr = false;
+fn parse_stderr_holders(fields: &str) -> Result<Vec<u32>, String> {
+    let bad = || "incomplete or invalid lsof descriptor record".to_string();
+    if !fields.is_empty() && !fields.ends_with('\n') {
+        return Err(bad());
+    }
+    let mut lines = fields.lines();
     let mut holders = Vec::new();
-    for line in fields.lines() {
-        if let Some(value) = line.strip_prefix('p') {
-            pid = value.parse::<u32>().ok().filter(|&p| p > 0);
-            stderr = false;
-        } else if let Some(fd) = line.strip_prefix('f') {
-            stderr = fd == "2";
-        } else if stderr && matches!(line, "aw" | "au") {
-            if let Some(p) = pid {
-                holders.push(p);
+    while let Some(header) = lines.next() {
+        let pid = header
+            .strip_prefix('p')
+            .and_then(|p| p.parse::<u32>().ok())
+            .filter(|&p| p > 0)
+            .ok_or_else(bad)?;
+        let fd = lines
+            .next()
+            .and_then(|f| f.strip_prefix('f'))
+            .and_then(|v| v.parse::<u32>().ok())
+            .ok_or_else(bad)?;
+        match lines.next() {
+            Some("aw" | "au") => {
+                if fd == 2 {
+                    holders.push(pid);
+                }
             }
-            stderr = false;
+            Some("ar") => {}
+            _ => return Err(bad()),
         }
     }
-    holders
+    Ok(holders)
 }
 
 /// Intersects writable stderr holders with coarse AE candidates.
@@ -742,14 +760,29 @@ fn ae_pids() -> Result<Vec<u32>, String> {
         .args(["-f", r"/Contents/MacOS/After Effects( |$)"])
         .output()
         .map_err(|e| format!("pgrep failed to run: {e}"))?;
-    match out.status.code() {
-        Some(0) | Some(1) => {}
-        other => return Err(format!("pgrep exited with code {other:?}")),
+    parse_ae_pids(out.status.code(), &out.stdout, &out.stderr)
+}
+
+fn parse_ae_pids(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Result<Vec<u32>, String> {
+    if code == Some(1) && stdout.is_empty() && stderr.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(String::from_utf8_lossy(&out.stdout)
+    if code != Some(0) || !stderr.is_empty() || !stdout.ends_with(b"\n") {
+        return Err(format!(
+            "pgrep did not return a complete PID list (code {code:?})"
+        ));
+    }
+    std::str::from_utf8(stdout)
+        .map_err(|e| format!("pgrep returned invalid PID output: {e}"))?
         .lines()
-        .filter_map(|l| l.trim().parse::<u32>().ok())
-        .collect())
+        .map(|line| {
+            line.trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|&pid| pid > 0)
+                .ok_or_else(|| "pgrep returned an invalid PID record".to_string())
+        })
+        .collect()
 }
 
 /// Whether any process matches the coarse AE command-line pattern.
@@ -794,23 +827,22 @@ fn pid_exited(pid: u32) -> bool {
     pid_present(pid) == Some(false)
 }
 
-/// Sends a signal to a specific PID. AE versions share a bundle ID,
-/// so a quit addressed by bundle ID could target another instance.
-fn signal_ae(pid: u32, sig: &str) -> bool {
-    Command::new("kill")
-        .args([format!("-{sig}"), pid.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+fn signal_ae(ae: &AeCandidate, sig: &str) -> bool {
+    let number = match sig {
+        "TERM" => 15,
+        "KILL" => 9,
+        _ => return false,
+    };
+    ae.generation
+        .is_some_and(|generation| generation.signal(number))
 }
 
 /// Requests termination with `SIGTERM`, which does not guarantee a
 /// clean Adobe shutdown. Escalation to `SIGKILL` requires fresh proof.
-fn quit_ae(ae: &OwnedAe) -> QuitOutcome {
+fn quit_ae(ae: &AeCandidate) -> QuitOutcome {
     quit_with(
         || ae.still_owned(),
-        |sig| signal_ae(ae.pid, sig),
+        |sig| signal_ae(ae, sig),
         |timeout| wait_pid_exit(ae.pid, timeout),
     )
 }
@@ -849,7 +881,7 @@ fn quit_with(
 /// into a failure rather than being warned away.
 struct E2eSession {
     run_dir: PathBuf,
-    ae: Option<OwnedAe>,
+    ae: Option<AeCandidate>,
     app_nap: Option<AppNapGuard>,
     install: Option<InstallGuard>,
 }
@@ -1309,13 +1341,19 @@ mod tests {
 
     // --- termination-time ownership re-verification --------------------
 
-    fn owned(started: &str) -> OwnedAe {
-        OwnedAe {
+    fn owned(started: &str) -> AeCandidate {
+        AeCandidate {
             pid: 601,
+            generation: None,
             expected_exe: PathBuf::from("/Applications/AE.app/Contents/MacOS/After Effects"),
             started: started.to_string(),
             log: PathBuf::from("/nonexistent/run/ae-stderr.log"),
         }
+    }
+
+    #[test]
+    fn quit_requires_captured_generation() {
+        assert_eq!(quit_ae(&owned("generation")), QuitOutcome::Unconfirmed);
     }
 
     #[test]
@@ -1437,7 +1475,29 @@ mod tests {
     #[test]
     fn parses_only_writable_stderr_holders() {
         let fields = "p601\nf2\naw\np602\nf3\naw\np603\nf2\nar\np604\nf2\nau\n";
-        assert_eq!(parse_stderr_holders(fields), vec![601, 604]);
+        assert_eq!(parse_stderr_holders(fields).unwrap(), vec![601, 604]);
+    }
+
+    #[test]
+    fn rejects_incomplete_stderr_holder_lists() {
+        assert!(parse_stderr_holders("p601\nf2\naw\np602\nf2\n").is_err());
+        assert!(parse_stderr_holders("p601\nf2\naw\npbad\nf2\naw\n").is_err());
+        assert!(parse_stderr_holders("p601\nf2\naw").is_err());
+    }
+
+    #[test]
+    fn pgrep_requires_complete_pid_list() {
+        assert_eq!(
+            parse_ae_pids(Some(0), b"601\n602\n", b"").unwrap(),
+            vec![601, 602]
+        );
+        assert!(parse_ae_pids(Some(1), b"", b"").unwrap().is_empty());
+        assert!(parse_ae_pids(Some(0), b"601\n", b"warning").is_err());
+        assert!(parse_ae_pids(Some(1), b"", b"warning").is_err());
+        assert!(parse_ae_pids(Some(1), b"601\n", b"").is_err());
+        assert!(parse_ae_pids(Some(0), b"", b"").is_err());
+        assert!(parse_ae_pids(Some(0), b"601\nbad\n", b"").is_err());
+        assert!(parse_ae_pids(Some(0), b"601\n602", b"").is_err());
     }
 
     #[test]
