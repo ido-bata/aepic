@@ -132,8 +132,11 @@ async function dumpContext(label) {
   console.log(
     `      context(${label}): ${res} | ` +
       `state comp=${s?.comp} layer_name=${JSON.stringify(s?.layer_name)} ` +
-      `view=${s?.view} name_input_focused=${s?.name_input_focused} ` +
+      `view=${s?.view} active_item=${s?.active_item} name_input_focused=${s?.name_input_focused} ` +
       `catalog_checked=${s?.catalog?.checked} catalog_clicks=${s?.catalog?.clicks} ` +
+      `name_input=${JSON.stringify(s?.rects?.name_input)} ` +
+      `create_button=${JSON.stringify(s?.rects?.create_button)} ` +
+      `checkbox=${JSON.stringify(s?.rects?.catalog_checkbox)} ` +
       `button=${JSON.stringify(s?.rects?.catalog_button)} ` +
       `reset=${JSON.stringify(s?.rects?.catalog_reset)}`
   );
@@ -240,7 +243,8 @@ let fixtureReady = false;
 const layerName = 'e2e-null';
 
 function nameInputReady(s) {
-  return s?.comp === 'E2E Comp' && s.view === 'labels' && validRect(s.rects?.name_input);
+  return s?.comp === 'E2E Comp' && s.active_item === true &&
+    s.view === 'labels' && validRect(s.rects?.name_input);
 }
 
 function focusedNameInput(s) {
@@ -256,6 +260,7 @@ function requireNameInputFocus(s, step) {
 
 async function prepareNameInput(rect) {
   const { x, y } = center(rect);
+  console.log(`      name_input: view=labels rect=${JSON.stringify(rect)} center=(${x}, ${y})`);
   if (!expectOk(await cmd(`click ${x} ${y}`), 'name input click')) return false;
   for (const line of ['key a cmd', 'key backspace']) {
     if (!requireNameInputFocus(await diagState(), `before ${line}`)) return false;
@@ -353,7 +358,9 @@ if (fixtureReady && !nameInputReady(snap)) {
 
 async function runLayerCases() {
   // ExtendScript confirms the layer independently of the AEGP API.
-  const btn = center(snap.rects.create_button);
+  const rect = snap.rects.create_button;
+  const btn = center(rect);
+  console.log(`      create_button: view=${snap.view} rect=${JSON.stringify(rect)} center=(${btn.x}, ${btn.y})`);
   if (!expectOk(await cmd(`click ${btn.x} ${btn.y}`), 'create click')) {
     await dumpContext('create_click');
     return;
@@ -378,14 +385,22 @@ async function runLayerCases() {
   // Same operation through the named-invoker route.
   {
     const res = await invoke('create_null', { name: 'E2E Invoker' });
-    if (res !== null && res.created === 'E2E Invoker') {
-      console.log('PASS  create_null invoker typed result');
+    if (res?.created !== 'E2E Invoker') {
+      console.log(`FAIL  create_null did not confirm creation: ${JSON.stringify(res)}`);
+      failures++;
+      await dumpContext('create_null');
+      return;
     }
+    console.log('PASS  create_null invoker typed result');
     const layers = await pollInvoke(
       'comp_layer_count',
       (v) => layersBefore !== null && v.layers === layersBefore.layers + 2
     );
-    if (layers !== null) console.log('PASS  invoker-created layer observed in AE');
+    if (layers === null) {
+      await dumpContext('invoker_create_observation');
+      return;
+    }
+    console.log('PASS  invoker-created layer observed in AE');
   }
 
   // Typed bridge with richer I/O: nested nullable object return and an
@@ -397,14 +412,14 @@ async function runLayerCases() {
       info.name === 'E2E Comp' &&
       info.width === 320 &&
       info.height === 240 &&
-      typeof info.layerCount === 'number' &&
-      info.layerCount >= 2
+      info.layerCount === layersBefore.layers + 2
     ) {
       console.log(`PASS  comp_info nested object (${info.name} ${info.width}x${info.height}, ${info.layerCount} layers)`);
     } else {
       console.log(`FAIL  comp_info payload: ${JSON.stringify(info)}`);
       failures++;
       await dumpContext('comp_info');
+      return;
     }
     const byName = await invoke('layers_by_name', { names: ['e2e-null', 'E2E Invoker'] });
     // Results come back in comp stack order (top layer first): 'E2E
@@ -414,6 +429,8 @@ async function runLayerCases() {
     } else {
       console.log(`FAIL  layers_by_name payload: ${JSON.stringify(byName)}`);
       failures++;
+      await dumpContext('layers_by_name');
+      return;
     }
   }
 
@@ -424,15 +441,20 @@ async function runLayerCases() {
   // AE's event stream where Cmd+Z resolves to the real Undo command.
   // Verified by independent DOM observation of the layer count.
   {
-    await cmd('key tab');
-    const target = layersBefore !== null ? layersBefore.layers + 1 : null;
-    if (target !== null) {
-      await cmd('key_os z cmd');
-      const undone = await pollInvoke('comp_layer_count', (v) => v.layers === target);
-      if (undone !== null) {
-        console.log('PASS  cmd+z undid the AEGP layer creation (real AE undo)');
-      }
+    if (!expectOk(await cmd('key tab'), 'key tab')) {
+      await dumpContext('undo_tab');
+      return;
     }
+    if (!expectOk(await cmd('key_os z cmd'), 'key_os z cmd')) {
+      await dumpContext('undo_key');
+      return;
+    }
+    const undone = await pollInvoke('comp_layer_count', (v) => v.layers === layersBefore.layers + 1);
+    if (undone === null) {
+      await dumpContext('undo_count');
+      return;
+    }
+    console.log('PASS  cmd+z undid the AEGP layer creation (real AE undo)');
   }
 
   // --- layer labels: UI apply + independent AE-side readback ------------------
@@ -446,20 +468,36 @@ async function runLayerCases() {
       const bad = await cmd(`invoke apply_label ${JSON.stringify({ label })}`);
       if (bad?.startsWith('err ') && bad.includes('invalid label slot')) {
         console.log(`PASS  rejected invalid slot ${label}`);
-      } else { console.log(`FAIL  invalid slot ${label}: ${bad}`); failures++; }
+      } else {
+        console.log(`FAIL  invalid slot ${label}: ${bad}`);
+        failures++;
+        return;
+      }
     }
 
-    await invoke('select_layers', { names: [] });
+    const cleared = await invoke('select_layers', { names: [] });
+    if (cleared?.selected !== 0) {
+      console.log(`FAIL  could not clear selection: ${JSON.stringify(cleared)}`);
+      failures++;
+      return;
+    }
     const none = await cmd('invoke apply_label {"label":3}');
     if (none?.startsWith('err ') && none.includes('no layers selected')) console.log('PASS  apply_label rejects empty selection');
-    else { console.log(`FAIL  apply_label empty selection: ${none}`); failures++; }
+    else {
+      console.log(`FAIL  apply_label empty selection: ${none}`);
+      failures++;
+      return;
+    }
   }
 
   // Use distinct initial labels so partial undo cannot pass. The third
   // layer is an unselected control, observed through the ExtendScript DOM.
   async function checkLabelBatch() {
-    await invoke('create_null', { name: 'Second' });
-    await invoke('create_null', { name: 'Control' });
+    for (const name of ['Second', 'Control']) {
+      if ((await invoke('create_null', { name }))?.created !== name) {
+        throw new Error(`cannot create ${name}`);
+      }
+    }
     for (const [name, label] of [['e2e-null', 2], ['Second', 4], ['Control', 6]]) {
       const selected = await invoke('select_layers', { names: [name] });
       if (selected?.selected !== 1) throw new Error(`cannot select ${name}`);
@@ -500,12 +538,14 @@ async function runLayerCases() {
     }
   }
 
+  const failuresBeforeBatch = failures;
   try {
     await checkLabelBatch();
   } catch (error) {
     console.log(`FAIL  label batch: ${error.message}`);
     failures++;
   }
+  if (failures !== failuresBeforeBatch) return;
 
   // --- label request counts across editable / mixed / locked selections -----
   //
@@ -608,7 +648,7 @@ if (!aeInputOk) {
 // click a checkbox and a button and read the widget state back from the
 // `state` snapshot. No AE objects are touched by this section.
 
-if (aeInputOk) {
+if (aeInputOk && failures === 0) {
   async function catalogFailure(key, detail) {
     console.log(`FAIL  ${key}: ${detail}`);
     failures++;
@@ -637,6 +677,7 @@ if (aeInputOk) {
       const r = s?.rects?.[key];
       if (validRect(r)) {
         const c = center(r);
+        console.log(`      ${key}: view=${s.view} rect=${JSON.stringify(r)} center=(${c.x}, ${c.y})`);
         if (expectOk(await cmd(`click ${c.x} ${c.y}`), key)) return true;
         await dumpContext(key);
         return false;
@@ -664,7 +705,7 @@ if (aeInputOk) {
       return;
     }
     const { x, y } = center(rect);
-    console.log(`      ${key}: rect=${JSON.stringify(rect)} center=(${x}, ${y}) ${field} before=${before} expected=${expected}`);
+    console.log(`      ${key}: view=${s.view} rect=${JSON.stringify(rect)} center=(${x}, ${y}) ${field} before=${before} expected=${expected}`);
     if (!expectOk(await cmd(`click ${x} ${y}`), key)) {
       await dumpContext(key);
       return;
@@ -673,12 +714,13 @@ if (aeInputOk) {
     while (Date.now() < deadline) {
       const after = await diagState();
       const observed = after?.catalog?.[field];
+      const afterRect = JSON.stringify(after?.rects?.[key]);
       if (after?.view !== 'components' || (observed !== before && observed !== expected)) {
-        await catalogFailure(key, `unexpected state: view=${after?.view} ${field} before=${before} after=${JSON.stringify(observed)} expected=${expected}`);
+        await catalogFailure(key, `unexpected state: view=${after?.view} rect=${afterRect} ${field} before=${before} after=${JSON.stringify(observed)} expected=${expected}`);
         return;
       }
       if (observed === expected) {
-        console.log(`PASS  ${key}: observed ${field} ${before} -> ${observed}`);
+        console.log(`PASS  ${key}: observed ${field} ${before} -> ${observed} (view=${after.view}, rect=${afterRect})`);
         return observed;
       }
       await sleep(150);
@@ -703,7 +745,7 @@ if (aeInputOk) {
 
 // --- negative path ----------------------------------------------------------
 
-if (aeInputOk) {
+if (aeInputOk && failures === 0) {
   const errRes = await cmd('invoke definitely_not_registered');
   if (errRes?.startsWith('err ')) console.log('PASS  error path'); else { failures++; }
 }

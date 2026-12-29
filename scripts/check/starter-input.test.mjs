@@ -7,8 +7,61 @@ import { createContext, SourceTextModule, SyntheticModule } from "node:vm";
 const source = readFileSync(new URL("../../crates/aepic-cli/template/tests/smoke.mjs", import.meta.url), "utf8");
 const rects = Object.fromEntries([
   "name_input", "create_button", "nav_components", "catalog_checkbox",
-  "catalog_button", "catalog_reset", "nav_labels", "label_7",
+  "catalog_button", "catalog_reset", "nav_labels", "label_7", "label_0",
 ].map((key, i) => [key, { x: i * 20, y: 0, w: 10, h: 10 }]));
+
+function layerHost() {
+  let layers = [], selection = [];
+  const history = [];
+  function create(name) {
+    history.push(structuredClone(layers));
+    layers.unshift({ name, label: 0, locked: false });
+    return { created: name };
+  }
+  function selected() {
+    return layers.filter(layer => selection.includes(layer.name));
+  }
+  function apply(label) {
+    if (!Number.isInteger(label) || label < 0 || label > 16) return "err invalid label slot";
+    if (!selected().length) return "err no layers selected";
+    history.push(structuredClone(layers));
+    const editable = selected().filter(layer => !layer.locked);
+    for (const layer of editable) layer.label = label;
+    return { applied: editable.length, skipped_locked: selected().length - editable.length };
+  }
+  function reply(line) {
+    if (line === "invoke comp_layer_count") return { layers: layers.length };
+    if (line === "invoke comp_info") return { name: "E2E Comp", width: 320, height: 240, layerCount: layers.length };
+    if (line === "invoke layer_labels") return { labels: layers.map(l => `${l.name}=${l.label}`).join(";") };
+    if (line === "invoke comp_layer_names" || line.startsWith("invoke layers_by_name ")) {
+      return { names: layers.map(l => l.name).join(";") };
+    }
+    if (line === "key tab") return "ok";
+    if (line === "key_os z cmd") {
+      assert.ok(history.length);
+      layers = history.pop();
+      return "ok";
+    }
+    if (line === "click 145 5" || line === "click 165 5") {
+      apply(line === "click 145 5" ? 7 : 0);
+      return "ok";
+    }
+    const match = /^invoke (create_null|select_layers|apply_label|set_layer_locked) (.+)$/.exec(line);
+    if (!match) return;
+    const args = JSON.parse(match[2]);
+    switch (match[1]) {
+      case "create_null": return create(args.name);
+      case "select_layers":
+        selection = args.names;
+        return { selected: selected().length };
+      case "apply_label": return apply(args.label);
+      case "set_layer_locked":
+        layers.find(l => l.name === args.name).locked = args.locked;
+        return { locked: args.locked };
+    }
+  }
+  return { reply, selected, create };
+}
 
 async function run(fault) {
   const widgets = structuredClone(rects);
@@ -16,6 +69,7 @@ async function run(fault) {
   if (fault === "missing input coordinate") delete widgets.name_input.y;
   let time = 0, count = 0, name = "", fullReads = 0, clicks = 0;
   const catalogCase = fault.startsWith("catalog:");
+  const host = layerHost();
   let checked = catalogCase, view = "labels", result = Buffer.alloc(0);
   if (catalogCase) clicks = 3;
   const logs = [];
@@ -37,6 +91,14 @@ async function run(fault) {
       if (fault === "null comp result") return null;
       return fault === "comp rejected" ? "err rejected" : { created_comp: true };
     }
+    if (catalogCase) {
+      if (fault === "catalog:null creation" && line.startsWith("invoke create_null ")) return null;
+      if (fault === "catalog:wrong comp" && line === "invoke comp_info") return { name: "Probe" };
+      if (fault === "catalog:tab refused" && line === "key tab") return "err refused";
+      if (fault === "catalog:undo refused" && line === "key_os z cmd") return "err refused";
+      const response = host.reply(line);
+      if (response !== undefined) return response;
+    }
     if (line === "invoke comp_layer_count") return { layers: 0 };
     if (line === "invoke comp_context") return {};
     if (line === "invoke session_end") return { closed: true };
@@ -51,6 +113,7 @@ async function run(fault) {
       const staleView = fault === "catalog:wrong view" && commands.includes("click 65 5");
       return {
         name_input_focused: focused,
+        active_item: fault !== "recent only", layers: host.selected(),
         comp: changed ? "Other" : "E2E Comp", view: staleView ? "labels" : view, rects: widgets,
         layer_name: stale ? "other" : name, catalog: { checked, clicks },
       };
@@ -64,8 +127,11 @@ async function run(fault) {
       return line === "key 2" && fault === "malformed" ? "okay" : "ok";
     }
     if (line === "click 25 5" && fault === "control") throw stopped;
-    // Isolate the catalog without emulating layer creation or Undo.
-    if (line === "click 25 5" && catalogCase) return "err fixture refusal";
+    if (line === "click 25 5" && fault === "create refused") return "err fixture refusal";
+    if (line === "click 25 5" && catalogCase) {
+      host.create(name);
+      return "ok";
+    }
     if (line === "click 45 5") view = "components";
     else if (line === "click 65 5") {
       if (fault !== "catalog:ignored checkbox") checked = !checked;
@@ -121,7 +187,7 @@ for (const fault of ["baseline rejected", "baseline malformed", "baseline occupi
   });
 }
 
-for (const fault of ["focus", "ignored focus", "lost focus", "select all", "clear", "reject", "drop", "malformed",
+for (const fault of ["focus", "ignored focus", "lost focus", "recent only", "select all", "clear", "reject", "drop", "malformed",
   "final mismatch", "stale name", "changed comp", "comp rejected", "wrong counts",
   "missing button coordinate", "missing input coordinate", "null comp result"]) {
   test(`${fault}: diagnose and close without dependent writes`, async () => {
@@ -133,26 +199,41 @@ for (const fault of ["focus", "ignored focus", "lost focus", "select all", "clea
     assert.equal(commands.includes("click 45 5"), false);
     if (fault === "ignored focus") assert.equal(commands.some(line => line.startsWith("key ")), false);
     if (fault === "lost focus") assert.equal(commands.includes("key 2"), false);
-    if (["comp rejected", "wrong counts", "null comp result"].includes(fault)) {
+    if (["comp rejected", "wrong counts", "null comp result", "recent only"].includes(fault)) {
       assert.equal(commands.some(line => /^(click|key) /.test(line)), false);
     }
   });
 }
 
+test("a refused create click stops later inputs", async () => {
+  const { commands, exitCode } = await run("create refused");
+  assert.equal(exitCode, 1);
+  assert.equal(commands.filter(line => /^(click|key)/.test(line)).at(-1), "click 25 5");
+});
+
+for (const fault of ["null creation", "wrong comp", "tab refused", "undo refused"]) {
+  test(`${fault}: stop before labels and catalog`, async () => {
+    const { commands, exitCode } = await run(`catalog:${fault}`);
+    assert.equal(exitCode, 1);
+    assert.equal(commands.includes("key_os z cmd"), fault === "undo refused");
+    assert.equal(commands.some(line => line.startsWith("invoke apply_label ")), false);
+    assert.equal(commands.includes("click 45 5"), false);
+    assert.equal(commands.at(-1), "invoke session_end");
+  });
+}
+
 test("catalog observes true to false and 3 to 4 to 0", async () => {
   const { commands, logs, exitCode } = await run("catalog:resumed");
-  assert.equal(exitCode, 1);
   const failures = logs.filter(line => line.startsWith("FAIL"));
-  assert.equal(failures.length, 1, failures.join("\n"));
-  assert.match(failures[0], /fixture refusal/);
-  assert.deepEqual(commands.filter(line => line.startsWith("click ")).slice(2),
+  assert.equal(exitCode, 0, failures.join("\n"));
+  assert.deepEqual(commands.filter(line => line.startsWith("click ")).slice(4),
     ["click 45 5", "click 65 5", "click 85 5", "click 105 5", "click 125 5"]);
 });
 
 for (const fault of ["catalog:ignored checkbox", "catalog:wrong view", "catalog:double"]) {
   test(`${fault}: no dependent catalog actions`, async () => {
     const { commands, logs } = await run(fault);
-    assert.ok(logs.filter(line => line.startsWith("FAIL")).length >= 2);
+    assert.ok(logs.some(line => line.startsWith("FAIL")));
     assert.ok(commands.includes("click 65 5"));
     assert.equal(commands.includes("click 85 5"), fault === "catalog:double");
     assert.equal(commands.includes("click 105 5"), false);

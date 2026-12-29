@@ -12,10 +12,12 @@ the `ok`/`err` envelope but does not unwrap the payload (parse it out
 of the result line yourself). Keep assertions non-intrusive (no focus
 stealing).
 
-The name-input test requires the panel to report focus before clearing,
-throughout typing, and before clicking Create. If input cannot be
-verified, the driver skips the remaining test actions and runs only
-diagnostics, the state check, and session cleanup.
+The name-input test requires an active comp, not just a recently used
+one. The panel must report input focus before clearing, throughout
+typing, and before clicking Create. If input cannot be verified, the
+driver runs only diagnostics, the state check, and session cleanup.
+Layer label checks require successful layer setup and Undo; catalog and
+negative-path checks run only if no earlier assertions failed.
 
 Catalog checks read each widget's current value and rectangle before
 sending a single click. They expect the checkbox to toggle, the counter
