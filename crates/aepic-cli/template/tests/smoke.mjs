@@ -80,9 +80,13 @@ async function cmd(line, timeoutMs = CMD_TIMEOUT_MS) {
   return res;
 }
 
+function isOk(res) {
+  return res === 'ok' || res?.startsWith('ok ');
+}
+
 function expectOk(res, label) {
   if (res === null) return false;
-  if (res !== 'ok' && !res.startsWith('ok ')) {
+  if (!isOk(res)) {
     console.log(`FAIL  ${label}: expected ok, got ${res}`);
     failures++;
     return false;
@@ -159,6 +163,12 @@ async function invoke(name, args) {
   }
 }
 
+function validRect(r) {
+  return [r?.x, r?.y, r?.w, r?.h].every(Number.isFinite) &&
+    r.w > 0 && r.h > 0 &&
+    Number.isFinite(r.x + r.w / 2) && Number.isFinite(r.y + r.h / 2);
+}
+
 function center(rect) {
   return { x: Math.round(rect.x + rect.w / 2), y: Math.round(rect.y + rect.h / 2) };
 }
@@ -190,23 +200,25 @@ async function pollInvoke(name, pred, args, timeoutMs = POLL_TIMEOUT_MS) {
 
 // Baseline AE-side observation before any test mutation.
 const baseCounts = await invoke('ae_counts');
-if (baseCounts === null) {
-  console.log('FAIL  cannot observe AE state; aborting');
+if (baseCounts?.items !== 0 || baseCounts.comps !== 0) {
+  console.log(`FAIL  AE project baseline is not proven empty; aborting (${JSON.stringify(baseCounts)})`);
+  await dumpContext('unsafe_baseline');
+  console.log('SKIP  session_end: refusing to close an unverified project');
   process.exit(1);
 }
 console.log(`PASS  ae_counts baseline -> ${JSON.stringify(baseCounts)}`);
 
 // --- route C: typed TS result + real AE state ------------------------------
 
+let fixtureReady = false;
+
 // new_comp: typed stub result, then independent DOM observation.
 {
   const res = await invoke('new_comp', { name: 'E2E Comp', width: 320, height: 240, duration: 10 });
-  if (res !== null) {
-    if (res.created_comp === true) console.log('PASS  new_comp typed result');
-    else {
-      console.log(`FAIL  new_comp payload: ${JSON.stringify(res)}`);
-      failures++;
-    }
+  if (res?.created_comp === true) console.log('PASS  new_comp typed result');
+  else if (res !== null || failures === 0) {
+    console.log(`FAIL  new_comp payload: ${JSON.stringify(res)}`);
+    failures++;
   }
   const counts = await invoke('ae_counts');
   if (
@@ -214,6 +226,7 @@ console.log(`PASS  ae_counts baseline -> ${JSON.stringify(baseCounts)}`);
     counts.items === baseCounts.items + 1 &&
     counts.comps === baseCounts.comps + 1
   ) {
+    fixtureReady = res?.created_comp === true;
     console.log(`PASS  ae_counts observed new comp -> ${JSON.stringify(counts)}`);
   } else {
     console.log(`FAIL  ae_counts after new_comp: ${JSON.stringify(counts)} (expected items=${baseCounts.items + 1}, comps=${baseCounts.comps + 1})`);
@@ -222,6 +235,30 @@ console.log(`PASS  ae_counts baseline -> ${JSON.stringify(baseCounts)}`);
 }
 
 // --- route A: UI input state changes ----------------------------------------
+
+const layerName = 'e2e-null';
+
+function nameInputReady(s) {
+  return s?.comp === 'E2E Comp' && s.view === 'labels' && validRect(s.rects?.name_input);
+}
+
+async function prepareNameInput(rect) {
+  const { x, y } = center(rect);
+  for (const line of [`click ${x} ${y}`, 'key a cmd', 'key backspace']) {
+    if (!expectOk(await cmd(line), line)) return false;
+  }
+  const deadline = Date.now() + POLL_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const current = await diagState();
+    if (current?.comp === 'E2E Comp' && current.view === 'labels' && current.layer_name === '') {
+      return true;
+    }
+    await sleep(150);
+  }
+  console.log('FAIL  could not verify cleared layer name');
+  failures++;
+  return false;
+}
 
 // `aeInputOk` gates every AE-mutating case that depends on the typed
 // name input. When key verification fails, the destination of the
@@ -232,48 +269,30 @@ let aeInputOk = false;
 
 // Wait for published widget rects (empty on the first rendered frame).
 let snap = null;
-{
+if (fixtureReady) {
   const deadline = Date.now() + CMD_TIMEOUT_MS;
   while (Date.now() < deadline) {
     snap = await state();
-    const r = snap?.rects?.name_input;
-    if (snap?.comp === 'E2E Comp' && r?.w > 0 && r.h > 0) break;
+    if (nameInputReady(snap)) break;
     await sleep(300);
   }
 }
-if (snap?.comp !== 'E2E Comp' || !(snap.rects?.name_input?.w > 0)) {
+if (fixtureReady && !nameInputReady(snap)) {
   console.log('FAIL  state never published widget rects');
   failures++;
-} else {
+} else if (fixtureReady) {
   console.log(`PASS  state publishes widget rects -> ${JSON.stringify(snap.rects)}`);
 
-  // Click the name input to focus it, clear any persisted value (panel
-  // state survives across AE sessions), then type a layer name one key
-  // at a time — each `key` command is one keyDown through the real path.
-  const inputRect = center(snap.rects.name_input);
-  await cmd(`click ${inputRect.x} ${inputRect.y}`);
-  // Clear any persisted value (panel state survives across AE
-  // sessions): select-all + delete, then verify via `state`.
-  await cmd('key a cmd');
-  await cmd('key backspace');
-  const residue = (await state())?.layer_name ?? '';
-  if (residue.length > 0) {
-    await cmd('key end');
-    for (let i = 0; i < residue.length + 2; i++) {
-      await cmd('key backspace');
-    }
-  }
-  const layerName = 'e2e-null';
+  let typed = await prepareNameInput(snap.rects.name_input);
   // Ack ≠ applied: after every `key` command, poll `state` until
   // layer_name shows the expected prefix. The first divergence is
   // reported with its index — a dropped char, a focus loss, or a
   // stale snapshot stay distinguishable instead of collapsing into
   // one opaque FAIL.
-  let typed = true;
-  for (let i = 0; i < layerName.length; i++) {
+  for (let i = 0; typed && i < layerName.length; i++) {
     const ch = layerName[i];
     const res = await cmd(`key ${ch}`);
-    if (res === null || !res.startsWith('ok')) {
+    if (!isOk(res)) {
       console.log(`FAIL  key '${ch}' (index ${i}): ${res}`);
       failures++;
       typed = false;
@@ -315,39 +334,29 @@ if (snap?.comp !== 'E2E Comp' || !(snap.rects?.name_input?.w > 0)) {
 
 // --- route B: AEGP op + independent AE-side observation --------------------
 
-// Click "Create Null Layer": CPUI action -> AEGP -> real layer. The
-// ExtendScript DOM (not the AEGP API under test) confirms the layer.
-const layersBefore = await invoke('comp_layer_count');
-snap = await state();
-if (!aeInputOk) {
-  // Input verification failed: the destination of the earlier
-  // keystrokes is unproven, so every mutation below — the create
-  // click, invoker creates, undo, and label writes — is a dependent
-  // write and is suppressed. Read-only diagnostics still run.
-  console.log('SKIP  route B + label sections: key-input verification failed — dependent AE writes suppressed');
-  await dumpContext('input_failure');
-} else {
-  if (snap?.rects?.create_button?.w > 0 && layersBefore !== null && layersBefore.layers >= 0) {
-    const btn = center(snap.rects.create_button);
-    await cmd(`click ${btn.x} ${btn.y}`);
-    const created = await pollInvoke(
-      'comp_layer_count',
-      (v) => v.layers === layersBefore.layers + 1
-    );
-    if (created !== null) {
-      const names = await invoke('comp_layer_names');
-      if (names !== null && names.names.split(';').includes('e2e-null')) {
-        console.log(`PASS  create_null via UI click -> layer observed in AE (${names.names})`);
-      } else {
-        console.log(`FAIL  layer names after create: ${JSON.stringify(names)}`);
-        failures++;
-        await dumpContext('layer_names');
-      }
-    }
-  } else {
-    console.log('FAIL  comp_layer_count baseline unavailable');
-    failures++;
+async function runLayerCases() {
+  // ExtendScript confirms the layer independently of the AEGP API.
+  const btn = center(snap.rects.create_button);
+  if (!expectOk(await cmd(`click ${btn.x} ${btn.y}`), 'create click')) {
+    await dumpContext('create_click');
+    return;
   }
+  const created = await pollInvoke(
+    'comp_layer_count',
+    (v) => v.layers === layersBefore.layers + 1
+  );
+  if (created === null) {
+    await dumpContext('create_observation');
+    return;
+  }
+  const names = await invoke('comp_layer_names');
+  if (typeof names?.names !== 'string' || !names.names.split(';').includes(layerName)) {
+    console.log(`FAIL  layer names after create: ${JSON.stringify(names)}`);
+    failures++;
+    await dumpContext('layer_names');
+    return;
+  }
+  console.log(`PASS  create_null via UI click -> layer observed in AE (${names.names})`);
 
   // Same operation through the named-invoker route.
   {
@@ -461,7 +470,7 @@ if (!aeInputOk) {
     await waitSelection([4, 2]);
     for (const slot of [7, 0]) {
       const chip = (await state())?.rects?.[`label_${slot}`];
-      if (!(chip?.w > 0 && chip.h > 0)) throw new Error(`missing chip ${slot}`);
+      if (!validRect(chip)) throw new Error(`missing or invalid chip rect ${slot}`);
       const { x, y } = center(chip);
       if (!expectOk(await cmd(`click ${x} ${y}`), 'label click')) return;
       const expected = `Control=6;Second=${slot};e2e-null=${slot}`;
@@ -556,6 +565,26 @@ if (!aeInputOk) {
   }
 }
 
+const layersBefore = aeInputOk ? await invoke('comp_layer_count') : null;
+if (aeInputOk) snap = await state();
+if (aeInputOk && (
+  snap?.view !== 'labels' ||
+  snap.comp !== 'E2E Comp' ||
+  snap.layer_name !== layerName ||
+  !validRect(snap.rects?.create_button) ||
+  layersBefore?.layers !== 0
+)) {
+  console.log('FAIL  create target or input changed before click');
+  failures++;
+  aeInputOk = false;
+}
+if (!aeInputOk) {
+  console.log('SKIP  route B + label sections: input or target verification failed — dependent AE writes suppressed');
+  await dumpContext('input_failure');
+} else {
+  await runLayerCases();
+}
+
 // --- components catalog ----------------------------------------------------
 //
 // The catalog is a second top-level view behind the segmented nav. We
@@ -563,7 +592,7 @@ if (!aeInputOk) {
 // click a checkbox and a button and read the widget state back from the
 // `state` snapshot. No AE objects are touched by this section.
 
-{
+if (fixtureReady) {
   const waitView = async (name) => {
     const deadline = Date.now() + POLL_TIMEOUT_MS;
     while (Date.now() < deadline) {
@@ -578,7 +607,7 @@ if (!aeInputOk) {
     while (Date.now() < deadline) {
       const s = await state();
       const r = s?.rects?.[key];
-      if (r?.w > 0 && r.h > 0) {
+      if (validRect(r)) {
         const c = center(r);
         return expectOk(await cmd(`click ${c.x} ${c.y}`), key);
       }
