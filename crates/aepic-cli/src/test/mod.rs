@@ -28,7 +28,7 @@
 //! - cleanup checks ownership before each token-bound signal and
 //!   requires a valid PID snapshot to confirm exit. Forced termination or
 //!   unconfirmed exit fails the run and preserves diagnostics.
-//!   Cleanup also restores App Nap and any pre-existing
+//!   Cleanup also restores any pre-existing
 //!   same-named bundle in the shared plugins directory;
 //! - the plugin-side `session_begin` invoker refuses to run against a
 //!   project that already has content, so user work is never modified.
@@ -174,18 +174,17 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
     // Everything the run touched is owned by this guard: on every exit
     // path it re-verifies and quits only the AE processes proven to be
     // this run's, restores the shared plugin placement, removes (or on
-    // failure preserves) the run directory, and restores App Nap.
+    // failure preserves) the run directory.
     let mut session = E2eSession {
         run_dir,
         ae: None,
-        app_nap: None,
         install: None,
     };
 
     // A panic inside the session (plugin install, process spawn edge)
     // must not skip cleanup: unwind still runs `finish` so the plugin
-    // placement, App Nap, proven AE processes, and run dir are
-    // restored before the panic propagates.
+    // placement, proven AE processes, and run directory are handled
+    // before the panic propagates.
     let failed = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run_e2e_session(
             &mut session,
@@ -257,14 +256,12 @@ fn run_e2e_session(
     // guarantee no focus steal). `--env` grants the run channel;
     // `--stderr` captures AE's own diagnostics AND binds ownership —
     // only this launch's process inherits that file descriptor.
-    // App Nap is only disabled for an instance we launch ourselves.
     // Phase timings below distinguish "AE still launching", "a startup
     // dialog is blocking the idle hook", and "the command path is dead
     // after the marker appeared" — a real-AE failure mode the single
     // ready budget could not tell apart.
     let launched = Instant::now();
     println!("launching {} (background requested)", ae_app.display());
-    session.app_nap = disable_app_nap(ae_app);
     let ok = ae_launch_command(&cfg.id, &expected_build, trigger)
         .arg("--stderr")
         .arg(log_path)
@@ -601,77 +598,6 @@ fn find_after_effects() -> Option<PathBuf> {
     found.into_iter().max()
 }
 
-/// Previous `NSAppSleepDisabled` value, restored by [`restore_app_nap`].
-/// `None` inner = the key was unset before we wrote it.
-struct AppNapGuard {
-    bundle_id: String,
-    previous: Option<String>,
-}
-
-/// Disables App Nap for `app` so the panel's protocol timer keeps
-/// firing while AE sits hidden in the background (`open -g`). Returns
-/// a guard restoring the prior preference; `None` when the bundle id
-/// cannot be determined (nothing was changed).
-fn disable_app_nap(app: &Path) -> Option<AppNapGuard> {
-    let info = app.join("Contents/Info.plist");
-    let info = info.to_str()?;
-    let out = Command::new("/usr/libexec/PlistBuddy")
-        .args(["-c", "Print :CFBundleIdentifier", info])
-        .output()
-        .ok()?;
-    let bundle_id = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if bundle_id.is_empty() {
-        return None;
-    }
-    let previous = Command::new("defaults")
-        .args(["read", &bundle_id, "NSAppSleepDisabled"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-    let _ = Command::new("defaults")
-        .args(["write", &bundle_id, "NSAppSleepDisabled", "-bool", "YES"])
-        .status();
-    Some(AppNapGuard {
-        bundle_id,
-        previous,
-    })
-}
-
-fn restore_app_nap(guard: Option<AppNapGuard>) -> Result<(), String> {
-    let Some(guard) = guard else { return Ok(()) };
-    let result = match guard.previous.as_deref() {
-        // `defaults read` prints booleans as 1/0; restore as -bool so
-        // the preference type is preserved.
-        Some(value) => {
-            let on = matches!(value, "1" | "true" | "YES" | "yes");
-            Command::new("defaults")
-                .args([
-                    "write",
-                    &guard.bundle_id,
-                    "NSAppSleepDisabled",
-                    "-bool",
-                    if on { "YES" } else { "NO" },
-                ])
-                .status()
-        }
-        None => Command::new("defaults")
-            .args(["delete", &guard.bundle_id, "NSAppSleepDisabled"])
-            .status(),
-    };
-    match result {
-        Ok(s) if s.success() => Ok(()),
-        Ok(s) => Err(format!(
-            "restoring App Nap for {} failed (exit {s})",
-            guard.bundle_id
-        )),
-        Err(e) => Err(format!(
-            "restoring App Nap for {} failed: {e}",
-            guard.bundle_id
-        )),
-    }
-}
-
 /// Coarse AE candidates for idle refusal and stderr-holder ambiguity.
 /// `pgrep -f` searches the full command line, so a match alone does not
 /// identify an executable. Exit 0 means matches; 1 means no matches.
@@ -800,12 +726,11 @@ fn quit_with(
 /// `finish` runs on every exit path — smoke success, smoke failure,
 /// ready timeout, launch failure — and returns the run's exit code:
 /// cleanup failures (AE that would not quit, plugin placement that
-/// could not be restored, App Nap, run dir) turn even a smoke pass
+/// could not be restored, run dir) turn even a smoke pass
 /// into a failure rather than being warned away.
 struct E2eSession {
     run_dir: PathBuf,
     ae: Option<AeCandidate>,
-    app_nap: Option<AppNapGuard>,
     install: Option<InstallGuard>,
 }
 
@@ -835,9 +760,6 @@ impl E2eSession {
             if let Err(e) = guard.restore() {
                 errors.push(format!("plugin placement restore failed: {e}"));
             }
-        }
-        if let Err(e) = restore_app_nap(self.app_nap.take()) {
-            errors.push(e);
         }
 
         // Preserve diagnostics if the test or its cleanup has failed.
@@ -1310,7 +1232,6 @@ mod tests {
             let session = E2eSession {
                 run_dir: run_dir.clone(),
                 ae: None,
-                app_nap: None,
                 install: Some(install),
             };
             let expected = if failed {

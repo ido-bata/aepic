@@ -147,8 +147,8 @@ Use `--plugins-dir <empty-directory>` to inspect a copy outside MediaCore.
 
 `aepic test --e2e` is a developer command, not a supervised acceptance
 runner. It checks for running AE before and after installation. A later
-refusal can leave the test bundle installed. It attempts to change and
-restore App Nap settings, requests background launch with `open -g`,
+refusal can leave the test bundle installed. It leaves App Nap
+preferences unchanged, requests background launch with `open -g`,
 and runs `tests/smoke.mjs`, including OS-level Undo events. It does not
 guarantee focus isolation or quit AE. Only use it in a disposable
 environment with permission for all of these effects.
