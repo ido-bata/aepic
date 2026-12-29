@@ -294,11 +294,10 @@ fn run_e2e_session(
             // unproven instance is left running rather than risk a
             // foreign termination.
             match wait_fd_owned(log_path, Duration::from_secs(15)) {
-                Ok(Some(pid)) => {
-                    session
-                        .ae
-                        .push(OwnedAe::new(pid, OwnershipProof::StderrFd, log_path))
-                }
+                Ok(Some(pid)) if !session.ae.iter().any(|a| a.pid == pid) => session
+                    .ae
+                    .push(OwnedAe::new(pid, OwnershipProof::StderrFd, log_path)),
+                Ok(Some(_)) => {} // already tracked from the first proof
                 Ok(None) => eprintln!(
                     "warning: could not prove ownership of the launched AE; \
                      if it is still running, quit it manually"
