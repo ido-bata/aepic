@@ -15,13 +15,21 @@ pub struct LabelApplyReport {
     pub skipped_locked: usize,
 }
 
-/// Creates a null layer named `name` (or the default when blank) in the
-/// most recently used comp, as a single undoable step.
-pub fn create_null_layer(state: &PluginState, name: &str) -> Result<()> {
+/// Creates a null layer in the observed active comp as one undoable step.
+/// Uses the default name when blank. Returns `Ok(None)` without creating
+/// a layer if the active comp or selection no longer matches.
+pub fn create_null_to_observed(
+    state: &PluginState,
+    selection: &LayerSelection,
+    name: &str,
+) -> Result<Option<()>> {
     let name = crate::logic::layer_name_or_default(name).to_string();
     let ctx = state.context().clone();
+    let shown = selection.clone();
     ctx.with_undo_group("Create Null Layer", move |ctx| {
-        ctx.active_comp()?.create_null(ctx, &name).map(|_| ())
+        shown.with_current(ctx, move |main, current| {
+            current.comp().create_null(main, &name).map(|_| ())
+        })
     })
 }
 

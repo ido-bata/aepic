@@ -56,6 +56,8 @@ ae_plugins_dir = "auto"
 
 `build.rs` は `aepic.toml` を検証して `src/generated/config.rs` を生成する。`aepic.toml` を変更して `cargo build` / `aepic build` すれば identity・panel 設定・bundle metadata がまとめて更新される。
 
+Starter の「Create Null Layer」は、コンポジションがアクティブで、レイヤー選択を取得できた場合だけ有効になる。未選択や全選択レイヤーがロック中の場合でも作成できるが、作成直前の再確認でコンポジションや選択が変わっていれば何も作成しない。直近のコンポジションが表示されていても、アクティブでなければ作成先にはしない。
+
 ## E2E / 配布境界の契約（v0.1.0）
 
 - `aepic build --e2e` と `aepic build --release` は排他。e2e feature を付けない build（`--release` を含む配布形態）は `aepic_build::bundle::check_release_boundary` が成果物バイナリに e2e プロトコルの文字列（trigger path・環境変数名）が残っていないことを検査し、混入時は build を失敗させる。

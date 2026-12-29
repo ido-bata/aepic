@@ -3,7 +3,7 @@
 //! The panel is a small layer-label tool plus the three integration
 //! routes every aepic project starts with:
 //! - Route A (CPUI state): the text input and status line below.
-//! - Route B (AEGP direct): `actions::create_null_layer` /
+//! - Route B (AEGP direct): `actions::create_null_to_observed` /
 //!   `actions::apply_label_to_observed`.
 //! - Route C (TS bridge): `generated::scripts` functions.
 //!
@@ -147,14 +147,12 @@ impl AeSnapshot {
     /// read successfully and contains at least one unlocked layer.
     /// Unknown targets and stale observations never enable edits.
     fn editable(&self) -> bool {
-        matches!(self.target, TargetState::Comp { active_item: true, .. })
-            && matches!(self.selection, SelectionState::Ready)
-            && self.layers.iter().any(|row| !row.locked)
+        self.can_create() && self.layers.iter().any(|row| !row.locked)
     }
 
-    /// A comp exists for comp-scoped actions such as creating a layer.
-    fn has_comp(&self) -> bool {
-        matches!(self.target, TargetState::Comp { .. })
+    fn can_create(&self) -> bool {
+        matches!(self.target, TargetState::Comp { active_item: true, .. })
+            && matches!(self.selection, SelectionState::Ready)
     }
 }
 
@@ -553,19 +551,19 @@ impl PanelApp {
                 .text_input(&mut self.layer_name)
                 .placeholder("Null layer name")
                 .response();
-            // Creating a layer needs a resolved comp, so the button is
-            // disabled until the poll reports one.
-            let has_comp = self.ae.has_comp();
+            let observed = self.ae.observed.as_ref().filter(|_| self.ae.can_create());
             let create_button = ui
                 .button("Create Null Layer")
                 .icon(IconName::Plus)
                 .primary()
-                .disabled(!has_comp)
+                .disabled(observed.is_none())
                 .response();
-            if create_button.clicked() && has_comp {
-                self.status = actions::create_null_layer(self.state(), &self.layer_name)
-                    .map(|_| format!("Created '{}'", logic::layer_name_or_default(&self.layer_name)))
-                    .unwrap_or_else(|e| format!("Failed: {e}"));
+            if let (true, Some(shown)) = (create_button.clicked(), observed) {
+                self.status = match actions::create_null_to_observed(self.state(), shown, &self.layer_name) {
+                    Ok(Some(())) => format!("Created '{}'", logic::layer_name_or_default(&self.layer_name)),
+                    Ok(None) => "Selection changed before the edit; nothing was created".to_string(),
+                    Err(e) => format!("Failed: {e}"),
+                };
                 self.poller.kick();
             }
             let script_button = ghost_button(ui, "Show AE version", None, false);
@@ -1045,9 +1043,19 @@ mod harness {
                 .and_then(Value::as_str)
                 .unwrap_or("E2E Null");
             with_plugin_state(|state| {
-                actions::create_null_layer(state, name)
-                    .map(|_| json!({ "created": name }))
-                    .map_err(|e| e.to_string())
+                let EditingTarget::Active(selection) = state.context().editing_target().map_err(|e| e.to_string())? else {
+                    return Err("no active composition".into());
+                };
+                let Fixture::Ready(_, expected) = fixture_snapshot()? else {
+                    return Err("fixture not ready".into());
+                };
+                if selection.comp() != &expected {
+                    return Err("fixture composition changed".into());
+                }
+                actions::create_null_to_observed(state, &selection, name)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "selection changed before creation".to_string())?;
+                Ok(json!({ "created": name }))
             })
         });
         boundary::register_invoker("apply_label", |args| {
@@ -1315,27 +1323,34 @@ mod tests {
         ] {
             let s = snapshot(target.clone(), SelectionState::Ready, vec![row(false)]);
             assert!(!s.editable(), "{target:?} must not edit");
-            assert!(!s.has_comp(), "{target:?} has no comp");
+            assert!(!s.can_create(), "{target:?} must not create");
         }
         // A resolved but non-active comp is shown, never edited.
         let s = snapshot(comp(false), SelectionState::Ready, vec![row(false)]);
-        assert!(s.has_comp());
+        assert!(!s.can_create());
         assert!(!s.editable());
         // Active comp + ready selection + an unlocked layer edits.
-        assert!(snapshot(comp(true), SelectionState::Ready, vec![row(false)]).editable());
-        // Genuine empty selection and all-locked selections do not.
-        assert!(!snapshot(comp(true), SelectionState::Ready, vec![]).editable());
-        assert!(
-            !snapshot(comp(true), SelectionState::Ready, vec![row(true), row(true)]).editable()
-        );
-        // Rows without a ready selection must not enable edits.
+        let s = snapshot(comp(true), SelectionState::Ready, vec![row(false)]);
+        assert!(s.can_create());
+        assert!(s.editable());
+    }
+
+    #[test]
+    fn creation_requires_ready_selection_but_no_unlocked_layer() {
+        for layers in [vec![], vec![row(true), row(true)]] {
+            let s = snapshot(comp(true), SelectionState::Ready, layers);
+            assert!(s.can_create());
+            assert!(!s.editable());
+        }
         for selection in [
             SelectionState::Unknown,
             SelectionState::Failed {
                 cause: "read failed".to_string(),
             },
         ] {
-            assert!(!snapshot(comp(true), selection, vec![row(false)]).editable());
+            let s = snapshot(comp(true), selection, vec![row(false)]);
+            assert!(!s.can_create());
+            assert!(!s.editable());
         }
     }
 
@@ -1350,7 +1365,7 @@ mod tests {
             SelectionState::Ready,
             vec![row(false)],
         );
-        assert!(s.has_comp());
+        assert!(s.can_create());
         assert!(s.editable());
     }
 
@@ -1367,7 +1382,7 @@ mod tests {
             vec![],
         );
         assert!(!failed.editable());
-        assert!(!failed.has_comp());
+        assert!(!failed.can_create());
         let recovered = snapshot(comp(true), SelectionState::Ready, vec![row(false)]);
         assert!(recovered.editable());
     }
