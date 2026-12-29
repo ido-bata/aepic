@@ -14,7 +14,7 @@
 //!   fails closed on any `pgrep` error;
 //! - the protocol channel is run-scoped
 //!   (`$TMPDIR/aepic-e2e-run-<run>/<plugin>.trigger`) and is granted
-//!   to the AE launch via `AE_E2E_TRIGGER_V2_<build>_<hex UTF-8 plugin id>`
+//!   to the AE launch via `AE_E2E_TRIGGER_V3_<build>_<hex UTF-8 plugin id>`
 //!   in `open --env`. The CLI grants the channel to the verified AE
 //!   generation via a run-local `.owner` record and revokes it before
 //!   cleanup. Panels without their matching binding stay inert
@@ -362,10 +362,7 @@ fn ae_launch_command(id: &str, build: &str, trigger: &Path) -> Command {
     let mut command = Command::new("open");
     command.env_remove("AE_E2E_TRIGGER");
     for (name, _) in std::env::vars_os() {
-        if name
-            .to_string_lossy()
-            .starts_with(aepic_core::harness::TRIGGER_ENV_PREFIX)
-        {
+        if name.to_string_lossy().starts_with("AE_E2E_TRIGGER_") {
             command.env_remove(name);
         }
     }
@@ -1214,7 +1211,7 @@ mod tests {
         assert!(command.get_args().eq([
             "-g",
             "--env",
-            "AE_E2E_TRIGGER_V2_0123456789abcdef_612f62=/run dir/a_b.trigger",
+            "AE_E2E_TRIGGER_V3_0123456789abcdef_612f62=/run dir/a_b.trigger",
         ]));
         assert!(command
             .get_envs()

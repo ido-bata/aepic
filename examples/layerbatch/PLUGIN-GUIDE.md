@@ -67,7 +67,7 @@ verifies release binaries carry no test-boundary strings. Never ship an
 ## E2E file protocol (e2e builds only)
 
 `aepic test --e2e` passes a run-scoped trigger path to After Effects as
-`AE_E2E_TRIGGER_V2_<build>_<hex UTF-8 plugin id>`, where `build` is the
+`AE_E2E_TRIGGER_V3_<build>_<hex UTF-8 plugin id>`, where `build` is the
 executable fingerprint. The panel requires a matching plugin ID and
 build and the run-local `<trigger>.owner` record that proves the CLI
 verified the current AE generation. This does not distinguish duplicate

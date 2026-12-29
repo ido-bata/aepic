@@ -120,7 +120,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    const KEY: &str = "AE_E2E_TRIGGER_V2_build_61";
+    const KEY: &str = "AE_E2E_TRIGGER_V3_build_61";
     const TOKEN: [u32; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
 
     struct Fixture(PathBuf);
@@ -180,7 +180,7 @@ mod tests {
         let mut foreign = TOKEN;
         foreign[7] += 1;
         assert!(!permits(&trigger, KEY, foreign));
-        assert!(!permits(&trigger, "AE_E2E_TRIGGER_V2_build_62", TOKEN));
+        assert!(!permits(&trigger, "AE_E2E_TRIGGER_V3_build_62", TOKEN));
         fs::copy(grant_path(&trigger), grant_path(&other)).unwrap();
         assert!(!permits(&other, KEY, TOKEN));
         owner.revoke().unwrap();
