@@ -45,7 +45,9 @@ use crate::placement::InstallGuard;
 use crate::process_generation::Generation;
 use crate::project::ProjectConfig;
 
+mod ready;
 mod session_lock;
+use ready::wait_ready;
 
 const USAGE: &str = "\
 Usage: aepic test [--unit | --e2e]
@@ -964,20 +966,6 @@ fn sanitize_id(id: &str) -> String {
     aepic_core::harness::sanitize_trigger_id(id)
 }
 
-/// Parses a ready-marker line:
-/// `ready <plugin id> <version> <build hash> <host pid>`.
-fn parse_ready(content: &str) -> Option<(&str, &str, &str, u32)> {
-    let mut parts = content.split_whitespace();
-    if parts.next()? != "ready" {
-        return None;
-    }
-    let id = parts.next()?;
-    let version = parts.next()?;
-    let build = parts.next()?;
-    let pid = parts.next()?.parse().ok()?;
-    Some((id, version, build, pid))
-}
-
 /// Ready-wait budget: `AE_E2E_READY_TIMEOUT` seconds when set to a
 /// positive integer, else [`READY_TIMEOUT`]. The budget stays finite
 /// either way — a startup dialog surfaces as a timeout with phase
@@ -989,48 +977,6 @@ fn ready_timeout() -> Duration {
         .filter(|&s| s > 0)
         .map(Duration::from_secs)
         .unwrap_or(READY_TIMEOUT)
-}
-
-/// Checks that the ready marker names the expected plugin, build, and
-/// already identified host. It does not establish process ownership.
-fn wait_ready(
-    path: &Path,
-    expected_id: &str,
-    expected_build: &str,
-    expected_pid: u32,
-    timeout: Duration,
-) -> Result<(), String> {
-    let start = Instant::now();
-    while start.elapsed() < timeout {
-        if let Ok(content) = std::fs::read_to_string(path) {
-            return match parse_ready(&content) {
-                Some((id, _version, _build, _pid)) if id != expected_id => Err(format!(
-                    "e2e plugin identity mismatch: expected `{expected_id}`, \
-                     ready marker reports `{id}` (wrong plugin or stale build?)"
-                )),
-                Some((_id, _version, build, _pid)) if build != expected_build => Err(format!(
-                    "e2e build mismatch: expected installed build `{expected_build}`, \
-                     ready marker reports `{build}` — AE is likely running a stale build"
-                )),
-                Some((_id, _version, _build, pid)) if pid != expected_pid => Err(format!(
-                    "e2e ownership mismatch: expected AE pid {expected_pid}, \
-                     but the ready marker reports pid {pid} — refusing to deliver commands"
-                )),
-                Some(_) => Ok(()),
-                None => Err(format!(
-                    "e2e ready marker at {} is malformed: {:?}",
-                    path.display(),
-                    content.trim()
-                )),
-            };
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    Err(format!(
-        "e2e plugin did not become ready within {}s\n       \
-         AE may still be launching, showing a startup dialog, or running a non-e2e build",
-        timeout.as_secs()
-    ))
 }
 
 #[cfg(test)]
@@ -1079,57 +1025,6 @@ mod tests {
         assert!(a
             .to_string_lossy()
             .contains(&format!("aepic-e2e-run-{}-", std::process::id())));
-    }
-
-    #[test]
-    fn parse_ready_accepts_marker() {
-        assert_eq!(
-            parse_ready("ready com.example.p 0.1.0 abc123 4242\n"),
-            Some(("com.example.p", "0.1.0", "abc123", 4242))
-        );
-        // The pre-#98 marker without a host pid is malformed now.
-        assert_eq!(parse_ready("ready com.example.p 0.1.0 abc123\n"), None);
-        assert_eq!(parse_ready("ready only-id\n"), None);
-        assert_eq!(parse_ready("ready id ver\n"), None);
-        assert_eq!(parse_ready("ok whatever\n"), None);
-        assert_eq!(parse_ready(""), None);
-    }
-
-    #[test]
-    fn wait_ready_rejects_foreign_identity() {
-        let dir = std::env::temp_dir().join(format!("aepic-ready-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let ready = dir.join("x.ready");
-        std::fs::write(&ready, "ready com.other.plugin 0.1.0 h1 111\n").unwrap();
-        let err =
-            wait_ready(&ready, "com.example.p", "h1", 111, Duration::from_secs(1)).unwrap_err();
-        assert!(err.contains("identity mismatch"), "{err}");
-        assert!(err.contains("com.other.plugin"), "{err}");
-
-        std::fs::write(&ready, "garbage line\n").unwrap();
-        assert!(wait_ready(&ready, "com.example.p", "h1", 111, Duration::from_secs(1)).is_err());
-
-        std::fs::write(&ready, "ready com.example.p 0.1.0 h1 111\n").unwrap();
-        assert!(wait_ready(&ready, "com.example.p", "h1", 111, Duration::from_secs(1)).is_ok());
-
-        // Same plugin id but a different build fingerprint must fail —
-        // that is the stale-build case.
-        let err = wait_ready(
-            &ready,
-            "com.example.p",
-            "deadbeef",
-            111,
-            Duration::from_secs(1),
-        )
-        .unwrap_err();
-        assert!(err.contains("build mismatch"), "{err}");
-
-        // A marker from a different host pid must fail — that is the
-        // foreign-AE-instance case.
-        let err =
-            wait_ready(&ready, "com.example.p", "h1", 222, Duration::from_secs(1)).unwrap_err();
-        assert!(err.contains("ownership mismatch"), "{err}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // --- termination-time ownership re-verification --------------------
