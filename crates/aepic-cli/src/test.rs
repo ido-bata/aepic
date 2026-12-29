@@ -20,13 +20,16 @@
 //!   ready marker, no drain, no result writes);
 //! - ownership is proven before any command is delivered: the ready
 //!   marker must name this project's `plugin.identifier`, the installed
-//!   build hash, *and* the pid of the single AE process this run
-//!   launched — an unprovable target refuses delivery;
-//! - the launched instance is quit on every exit path (graceful
-//!   `terminate`, force-terminate only as a bounded fallback for the
-//!   disposable instance), App Nap is only disabled for an instance we
-//!   launch ourselves and restored afterwards, and the run directory
-//!   is removed;
+//!   build hash, *and* the pid of an AE process this run launched —
+//!   proven either by the `--stderr` fd only this launch inherits or
+//!   by the env-bound marker itself; an unprovable target refuses
+//!   delivery;
+//! - the launched instance is quit on every exit path only after its
+//!   ownership re-verifies at termination time (same generation, same
+//!   proof — never a bare pid or `kill -0`); App Nap is only disabled
+//!   for an instance we launch ourselves and restored afterwards, a
+//!   pre-existing same-named bundle in the shared plugins dir is
+//!   protected and restored, and cleanup failures fail the run;
 //! - the plugin-side `e2e_session` invoker refuses to run against a
 //!   project that already has content, so user work is never modified.
 
@@ -35,6 +38,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
+
+use aepic_build::bundle;
 
 use crate::project::ProjectConfig;
 
@@ -124,39 +129,25 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // 2. Build + install the e2e-featured plugin; the installed binary
-    //    is verified byte-identical to the build output so a stale
-    //    install cannot fake a pass.
-    if let Err(e) = crate::build::execute(cfg, true, true, false, None) {
-        eprintln!("error: {e}");
-        return ExitCode::FAILURE;
-    }
-
-    // Fingerprint the installed executable; the plugin reports the same
-    // value in its ready marker, so a stale build still resident in a
-    // running AE is rejected instead of producing a false PASS. Without
-    // the fingerprint that check is blind, so launch is refused.
-    let expected_build = crate::build::installed_exe_path(cfg, None)
-        .and_then(|p| std::fs::read(p).ok())
-        .map(|bytes| format!("{:016x}", aepic_core::harness::fnv1a64(&bytes)));
-    let Some(expected_build) = expected_build else {
-        eprintln!("error: installed e2e plugin binary is unreadable; refusing to launch AE");
-        return ExitCode::FAILURE;
+    // 2. Build + assemble the e2e-featured plugin WITHOUT installing.
+    //    The shared plugins dir is only touched inside the guarded
+    //    section below, where a pre-existing same-named bundle is
+    //    protected and restored on every exit path.
+    let bundle_path = match crate::build::execute(cfg, false, true, false, None) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
     };
 
-    // 4. The build above can take minutes — AE may have been started in
-    //    the meantime, so the idle check runs again immediately before
-    //    launch.
-    if let Err(e) = require_idle_ae() {
-        eprintln!("error: {e}");
-        return ExitCode::FAILURE;
-    }
-
-    // 5. Run-scoped protocol channel. The directory is unique per
+    // 3. Run-scoped protocol channel. The directory is unique per
     //    invocation and its path reaches the plugin only through
     //    `AE_E2E_TRIGGER` in the environment of the AE launch below —
     //    no other process can see or consume it, and an AE instance
-    //    without the variable keeps its e2e build fully inert.
+    //    without the variable keeps its e2e build fully inert. The
+    //    `--stderr` log inside the run dir doubles as the ownership
+    //    proof: only the process this launch spawned inherits that fd.
     let run_dir = fresh_run_dir();
     if let Err(e) = std::fs::create_dir_all(&run_dir) {
         eprintln!(
@@ -167,87 +158,420 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
     }
     let trigger = run_dir.join(format!("{}.trigger", sanitize_id(&cfg.id)));
     let ready = ready_path(&trigger);
+    let log_path = run_dir.join("ae-stderr.log");
 
-    // Everything the launched instance touched is owned by this guard:
-    // on every exit path it quits the AE process this run started,
-    // removes the run directory, and restores App Nap.
+    // Everything the run touched is owned by this guard: on every exit
+    // path it re-verifies and quits only the AE processes proven to be
+    // this run's, restores the shared plugin placement, removes (or on
+    // failure preserves) the run directory, and restores App Nap.
     let mut session = E2eSession {
         run_dir,
-        ae_pid: None,
+        ae: Vec::new(),
         app_nap: None,
+        install: None,
     };
 
-    // 6. Launch requesting background placement (`open -g` does not
-    //    guarantee no focus steal). `--env` grants the run channel;
-    //    `--stderr` captures AE's own diagnostics for startup
-    //    triage. App Nap is only disabled for an instance we launch
-    //    ourselves.
+    let failed = run_e2e_session(
+        &mut session,
+        cfg,
+        &ae_app,
+        &bundle_path,
+        &trigger,
+        &ready,
+        &log_path,
+    );
+    session.finish(failed)
+}
+
+/// The guarded middle of `e2e`: install protection, launch, ownership
+/// proof, ready wait, and smoke. Returns `true` when the run failed —
+/// cleanup errors are collected separately by [`E2eSession::finish`].
+#[allow(clippy::too_many_arguments)]
+fn run_e2e_session(
+    session: &mut E2eSession,
+    cfg: &ProjectConfig,
+    ae_app: &Path,
+    bundle_path: &Path,
+    trigger: &Path,
+    ready: &Path,
+    log_path: &Path,
+) -> bool {
+    // Protect any pre-existing same-named bundle, then install the
+    // e2e build and verify the installed executable is byte-identical
+    // to the build output so a stale install cannot fake a pass.
+    let (guard, plugins_dir) = match InstallGuard::arm(cfg) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return true;
+        }
+    };
+    session.install = Some(guard);
+    if let Err(e) = install_e2e_bundle(bundle_path, cfg, &plugins_dir) {
+        eprintln!("error: {e}");
+        return true;
+    }
+    let Some(expected_build) = crate::build::installed_exe_path(cfg, Some(plugins_dir.clone()))
+        .and_then(|p| std::fs::read(p).ok())
+        .map(|bytes| format!("{:016x}", aepic_core::harness::fnv1a64(&bytes)))
+    else {
+        eprintln!("error: installed e2e plugin binary is unreadable; refusing to launch AE");
+        return true;
+    };
+
+    // The build above can take minutes — AE may have been started in
+    // the meantime, so the idle check runs again immediately before
+    // launch.
+    if let Err(e) = require_idle_ae() {
+        eprintln!("error: {e}");
+        return true;
+    }
+
+    // Launch requesting background placement (`open -g` does not
+    // guarantee no focus steal). `--env` grants the run channel;
+    // `--stderr` captures AE's own diagnostics AND binds ownership —
+    // only this launch's process inherits that file descriptor.
+    // App Nap is only disabled for an instance we launch ourselves.
     println!("launching {} (background requested)", ae_app.display());
-    session.app_nap = disable_app_nap(&ae_app);
-    let log_path = session.run_dir.join("ae-stderr.log");
+    session.app_nap = disable_app_nap(ae_app);
     let env_arg = format!("AE_E2E_TRIGGER={}", trigger.display());
     let ok = Command::new("open")
         .arg("-g")
         .arg("--env")
         .arg(&env_arg)
         .arg("--stderr")
-        .arg(&log_path)
-        .arg(&ae_app)
+        .arg(log_path)
+        .arg(ae_app)
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
     if !ok {
         eprintln!("error: failed to launch After Effects");
-        return ExitCode::FAILURE;
+        return true;
     }
 
-    // 7. Prove which process is ours before any command is
-    //    delivered. The idle check guaranteed none was running, so the
-    //    single AE main process that appears after launch is this run's
-    //    instance; zero or multiple matches fail closed.
-    match wait_owned_ae_pid(AE_PID_TIMEOUT) {
-        Ok(pid) => session.ae_pid = Some(pid),
+    // Prove which process is ours from the launch path itself: the
+    // AE main process holding this run's stderr log can only be the
+    // instance `open --stderr` spawned — a foreign AE that appeared
+    // first never holds the fd, and a pgrep observation alone is never
+    // treated as ownership. `None` (timeout) is not fatal here: the
+    // ready marker below is an independent proof for the same launch.
+    let fd_pid = match wait_fd_owned(log_path, AE_PID_TIMEOUT) {
+        Ok(pid) => pid,
         Err(e) => {
             eprintln!("error: {e}");
-            return ExitCode::FAILURE;
-        }
-    }
-
-    // 8. Wait for the e2e plugin to signal readiness *with its
-    //    identity and host pid*. A marker from another plugin, an
-    //    older session, or a process this run did not launch is
-    //    rejected instead of producing a false PASS.
-    let ready_result = wait_ready(
-        &ready,
-        &cfg.id,
-        Some(expected_build.as_str()),
-        session.ae_pid,
-        READY_TIMEOUT,
-    );
-    let code = match ready_result {
-        Ok(()) => {
-            let script = cfg.dir.join("tests/smoke.mjs");
-            if !script.is_file() {
-                eprintln!("error: {} not found", script.display());
-                ExitCode::FAILURE
-            } else {
-                let status = Command::new("node")
-                    .arg(&script)
-                    .arg(&cfg.dir)
-                    .env("AE_E2E_TRIGGER", &trigger)
-                    .status();
-                match status {
-                    Ok(s) if s.success() => ExitCode::SUCCESS,
-                    _ => ExitCode::FAILURE,
-                }
-            }
-        }
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::FAILURE
+            return true;
         }
     };
-    code
+    if let Some(pid) = fd_pid {
+        session
+            .ae
+            .push(OwnedAe::new(pid, OwnershipProof::StderrFd, log_path));
+    }
+
+    // Wait for the e2e plugin to signal readiness *with its identity
+    // and host pid*. A marker from another plugin, an older session,
+    // or a process this run did not launch is rejected instead of
+    // producing a false PASS. The marker's pid is itself an ownership
+    // proof — only the env-carrying instance can see the trigger path
+    // and write it — so when the fd proof was unavailable the marker
+    // still establishes which process may be terminated later.
+    let marker_pid = match wait_ready(
+        ready,
+        &cfg.id,
+        Some(expected_build.as_str()),
+        fd_pid,
+        READY_TIMEOUT,
+    ) {
+        Ok(pid) => pid,
+        Err(e) => {
+            eprintln!("error: {e}");
+            // Recovery for a launch that stalls before ready: the fd
+            // proof may only have become observable late, and without
+            // it finish() cannot tell our stalled instance from a
+            // foreign one. One bounded re-check lets cleanup still
+            // terminate what this run provably launched; an
+            // unproven instance is left running rather than risk a
+            // foreign termination.
+            match wait_fd_owned(log_path, Duration::from_secs(15)) {
+                Ok(Some(pid)) => {
+                    session
+                        .ae
+                        .push(OwnedAe::new(pid, OwnershipProof::StderrFd, log_path))
+                }
+                Ok(None) => eprintln!(
+                    "warning: could not prove ownership of the launched AE; \
+                     if it is still running, quit it manually"
+                ),
+                Err(e2) => eprintln!("warning: ownership re-check failed: {e2}"),
+            }
+            return true;
+        }
+    };
+    if fd_pid != Some(marker_pid) {
+        session.ae.push(OwnedAe::new(
+            marker_pid,
+            OwnershipProof::ReadyMarker,
+            log_path,
+        ));
+    }
+
+    let script = cfg.dir.join("tests/smoke.mjs");
+    if !script.is_file() {
+        eprintln!("error: {} not found", script.display());
+        return true;
+    }
+    !matches!(
+        Command::new("node")
+            .arg(&script)
+            .arg(&cfg.dir)
+            .env("AE_E2E_TRIGGER", trigger)
+            .status(),
+        Ok(s) if s.success()
+    )
+}
+
+/// Installs the assembled e2e bundle into `plugins_dir` and verifies
+/// the placed executable is byte-identical to the build output.
+fn install_e2e_bundle(
+    bundle_path: &Path,
+    cfg: &ProjectConfig,
+    plugins_dir: &Path,
+) -> Result<(), String> {
+    let dest = bundle::install(bundle_path, plugins_dir).map_err(|e| e.to_string())?;
+    let exe = cfg.crate_name.replace('-', "_");
+    let src = bundle_path.join("Contents/MacOS").join(&exe);
+    let dst = dest.join("Contents/MacOS").join(&exe);
+    let same = std::fs::read(&src)
+        .ok()
+        .zip(std::fs::read(&dst).ok())
+        .is_some_and(|(a, b)| a == b);
+    if !same {
+        return Err(format!(
+            "installed executable at {} does not match the build output",
+            dst.display()
+        ));
+    }
+    println!("installed {}", dest.display());
+    Ok(())
+}
+
+/// Protects a pre-existing same-named bundle in the shared plugins
+/// dir: `arm` moves it aside before `bundle::install` can replace it,
+/// `restore` removes the e2e bundle and moves the original back.
+/// Restoration is verified, not warned — a failure is reported to the
+/// caller so the run cannot end as a silent success.
+struct InstallGuard {
+    dest: PathBuf,
+    backup: Option<PathBuf>,
+}
+
+impl InstallGuard {
+    fn arm(cfg: &ProjectConfig) -> Result<(Self, PathBuf), String> {
+        Self::arm_at(&cfg.plugin_name, cfg.ae_plugins_dir.clone())
+    }
+
+    fn arm_at(
+        plugin_name: &str,
+        ae_plugins_dir: Option<PathBuf>,
+    ) -> Result<(Self, PathBuf), String> {
+        let dir = ae_plugins_dir
+            .or_else(bundle::default_plugins_dir)
+            .ok_or("no home directory for default plug-in path")?;
+        let dest = dir.join(format!("{plugin_name}.bundle"));
+        let mut guard = Self { dest, backup: None };
+        let backup = dir.join(format!("{plugin_name}.aepic-e2e-backup"));
+        if backup.symlink_metadata().is_ok() {
+            return Err(format!(
+                "stale e2e backup {} exists — a previous run did not restore; \
+                 remove it manually before retrying",
+                backup.display()
+            ));
+        }
+        if guard.dest.symlink_metadata().is_err() {
+            return Ok((guard, dir));
+        }
+        std::fs::rename(&guard.dest, &backup).map_err(|e| {
+            format!(
+                "cannot protect existing plugin {}: {e}",
+                guard.dest.display()
+            )
+        })?;
+        guard.backup = Some(backup);
+        Ok((guard, dir))
+    }
+
+    fn restore(self) -> Result<(), String> {
+        if self.dest.symlink_metadata().is_ok() {
+            remove_path(&self.dest)
+                .map_err(|e| format!("cannot remove e2e bundle {}: {e}", self.dest.display()))?;
+        }
+        if let Some(backup) = self.backup {
+            if self.dest.symlink_metadata().is_ok() {
+                return Err(format!(
+                    "refusing to restore over {} — a bundle appeared during the run",
+                    self.dest.display()
+                ));
+            }
+            std::fs::rename(&backup, &self.dest).map_err(|e| {
+                format!(
+                    "cannot restore {} from {}: {e} — the previous plugin \
+                     remains at {}",
+                    self.dest.display(),
+                    backup.display(),
+                    backup.display()
+                )
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Removes a file, symlink, or directory tree at `path`.
+fn remove_path(path: &Path) -> std::io::Result<()> {
+    let meta = path.symlink_metadata()?;
+    if meta.is_dir() && !meta.file_type().is_symlink() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    }
+}
+
+/// How an AE process was proven to belong to this run.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum OwnershipProof {
+    /// The process holds this run's `--stderr` log — only the launch
+    /// we issued can inherit that descriptor. Valid before ready.
+    StderrFd,
+    /// The ready marker named this pid. The marker is env-bound, so it
+    /// can only be written by our launch; used when the fd proof was
+    /// unavailable. Guarded against PID reuse by start time.
+    ReadyMarker,
+}
+
+/// An AE process proven to be this run's instance. Observation
+/// (pgrep/lsof candidates) is kept strictly separate from this
+/// confirmation: nothing is terminated on a candidate alone.
+struct OwnedAe {
+    pid: u32,
+    proof: OwnershipProof,
+    /// `ps -o lstart` captured at confirmation; a reused pid reports a
+    /// different start time and fails re-verification.
+    started: String,
+    log: PathBuf,
+}
+
+impl OwnedAe {
+    fn new(pid: u32, proof: OwnershipProof, log: &Path) -> Self {
+        Self {
+            pid,
+            proof,
+            started: process_started(pid).unwrap_or_default(),
+            log: log.to_path_buf(),
+        }
+    }
+
+    /// Re-verifies the same generation immediately before any
+    /// termination: the pid must still be an AE main process AND the
+    /// original proof must still hold. A single `kill -0` or a bare
+    /// pid is never sufficient — PID reuse and foreign instances fail
+    /// here and are left untouched.
+    fn still_owned(&self) -> bool {
+        let in_ae = ae_pids()
+            .map(|pids| pids.contains(&self.pid))
+            .unwrap_or(false);
+        let holders = match self.proof {
+            OwnershipProof::StderrFd => pids_holding(&self.log).unwrap_or_default(),
+            OwnershipProof::ReadyMarker => Vec::new(),
+        };
+        let started_now = match self.proof {
+            OwnershipProof::ReadyMarker => process_started(self.pid),
+            OwnershipProof::StderrFd => None,
+        };
+        self.reverify(in_ae, &holders, started_now.as_deref())
+    }
+
+    /// Pure re-verification decision, split out so the audit
+    /// counterexamples (foreign AE, PID reuse, lost proof) are
+    /// testable without live processes.
+    fn reverify(&self, in_ae: bool, holders: &[u32], started_now: Option<&str>) -> bool {
+        if !in_ae {
+            return false;
+        }
+        match self.proof {
+            OwnershipProof::StderrFd => holders.contains(&self.pid),
+            OwnershipProof::ReadyMarker => {
+                !self.started.is_empty() && started_now == Some(self.started.as_str())
+            }
+        }
+    }
+}
+
+/// Start time of `pid` (`ps -o lstart=`), used to detect PID reuse.
+fn process_started(pid: u32) -> Option<String> {
+    let out = Command::new("ps")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+/// PIDs holding `path` open, via `lsof -t`. Exit 1 (no matches) is an
+/// empty list; every other outcome is an error so callers fail closed.
+fn pids_holding(path: &Path) -> Result<Vec<u32>, String> {
+    let out = Command::new("lsof")
+        .args(["-t", "--"])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("lsof failed to run: {e}"))?;
+    match out.status.code() {
+        Some(0) | Some(1) => {}
+        other => return Err(format!("lsof exited with code {other:?}")),
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.trim().parse::<u32>().ok())
+        .collect())
+}
+
+/// The ownership candidates: processes holding the run's stderr log
+/// that are also AE main processes. A foreign AE that appeared first
+/// never holds our fd, so it can never become a candidate — and a
+/// bare pgrep observation is never treated as ownership.
+fn fd_owned_candidates(holders: &[u32], ae_main: &[u32]) -> Vec<u32> {
+    holders
+        .iter()
+        .copied()
+        .filter(|p| ae_main.contains(p))
+        .collect()
+}
+
+/// Waits for the AE main process holding this run's `--stderr` log.
+/// Returns `Ok(None)` on timeout — the ready marker remains an
+/// independent ownership proof for the same launch, so a missing fd
+/// observation is not by itself fatal. Multiple candidates are
+/// ambiguous and fail closed.
+fn wait_fd_owned(log: &Path, timeout: Duration) -> Result<Option<u32>, String> {
+    let start = Instant::now();
+    loop {
+        let owned = fd_owned_candidates(&pids_holding(log)?, &ae_pids()?);
+        match owned.len() {
+            1 => return Ok(Some(owned[0])),
+            0 if start.elapsed() >= timeout => return Ok(None),
+            n if n > 1 => {
+                return Err(format!(
+                    "multiple AE processes hold the run stderr log {owned:?} — \
+                     ownership is ambiguous"
+                ));
+            }
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }
 
 /// Highest-versioned AE install. AE ships as either
@@ -319,14 +643,14 @@ fn disable_app_nap(app: &Path) -> Option<AppNapGuard> {
     })
 }
 
-fn restore_app_nap(guard: Option<AppNapGuard>) {
-    let Some(guard) = guard else { return };
-    match guard.previous.as_deref() {
+fn restore_app_nap(guard: Option<AppNapGuard>) -> Result<(), String> {
+    let Some(guard) = guard else { return Ok(()) };
+    let result = match guard.previous.as_deref() {
         // `defaults read` prints booleans as 1/0; restore as -bool so
         // the preference type is preserved.
         Some(value) => {
             let on = matches!(value, "1" | "true" | "YES" | "yes");
-            let _ = Command::new("defaults")
+            Command::new("defaults")
                 .args([
                     "write",
                     &guard.bundle_id,
@@ -334,13 +658,22 @@ fn restore_app_nap(guard: Option<AppNapGuard>) {
                     "-bool",
                     if on { "YES" } else { "NO" },
                 ])
-                .status();
+                .status()
         }
-        None => {
-            let _ = Command::new("defaults")
-                .args(["delete", &guard.bundle_id, "NSAppSleepDisabled"])
-                .status();
-        }
+        None => Command::new("defaults")
+            .args(["delete", &guard.bundle_id, "NSAppSleepDisabled"])
+            .status(),
+    };
+    match result {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!(
+            "restoring App Nap for {} failed (exit {s})",
+            guard.bundle_id
+        )),
+        Err(e) => Err(format!(
+            "restoring App Nap for {} failed: {e}",
+            guard.bundle_id
+        )),
     }
 }
 
@@ -369,38 +702,6 @@ fn ae_pids() -> Result<Vec<u32>, String> {
 /// Whether an AE main process is running, fail-closed across versions.
 fn ae_running() -> Result<bool, String> {
     ae_pids().map(|pids| !pids.is_empty())
-}
-
-/// Waits for the single AE main process this run launched. The idle
-/// check guaranteed none was running beforehand, so exactly one match
-/// is this run's instance; zero means the launch did not produce a
-/// process in time, and multiple means ownership is ambiguous — both
-/// fail closed so commands are never delivered to an unproven target.
-fn wait_owned_ae_pid(timeout: Duration) -> Result<u32, String> {
-    let start = Instant::now();
-    loop {
-        match ae_pids() {
-            Ok(pids) if pids.len() == 1 => return Ok(pids[0]),
-            Ok(pids) if pids.is_empty() => {
-                if start.elapsed() >= timeout {
-                    return Err(format!(
-                        "After Effects process did not appear within {}s of launch",
-                        timeout.as_secs()
-                    ));
-                }
-            }
-            Ok(pids) => {
-                return Err(format!(
-                    "expected exactly one After Effects process for this run, \
-                     found {} — refusing to deliver commands to an \
-                     unproven target",
-                    pids.len()
-                ));
-            }
-            Err(e) => return Err(e),
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
 }
 
 fn pid_alive(pid: u32) -> bool {
@@ -460,29 +761,112 @@ fn quit_ae(pid: u32) -> bool {
 }
 
 /// Everything a launched e2e AE instance touched, owned by one guard.
-/// Dropped on every exit path — smoke success, smoke failure, ready
-/// timeout, launch failure — it quits the AE process this run started
-/// (only when its pid was proven), removes the run-scoped protocol
-/// directory, and restores App Nap, so no e2e state outlives the run.
+/// `finish` runs on every exit path — smoke success, smoke failure,
+/// ready timeout, launch failure — and returns the run's exit code:
+/// cleanup failures (AE that would not quit, plugin placement that
+/// could not be restored, App Nap, run dir) turn even a smoke pass
+/// into a failure rather than being warned away.
 struct E2eSession {
     run_dir: PathBuf,
-    ae_pid: Option<u32>,
+    ae: Vec<OwnedAe>,
     app_nap: Option<AppNapGuard>,
+    install: Option<InstallGuard>,
 }
 
-impl Drop for E2eSession {
-    fn drop(&mut self) {
-        if let Some(pid) = self.ae_pid {
-            if !quit_ae(pid) {
+impl E2eSession {
+    /// Runs all cleanup and maps the outcome to an exit code. `failed`
+    /// is the run's own result; `true` here means cleanup also failed.
+    fn finish(mut self, failed: bool) -> ExitCode {
+        let mut errors: Vec<String> = Vec::new();
+
+        // Terminate only processes whose ownership re-verifies right
+        // now — same generation, same proof. An unproven or changed
+        // pid is left untouched (0 inputs, 0 terminations on foreign
+        // targets), including on ready-mismatch and timeout paths.
+        for ae in std::mem::take(&mut self.ae) {
+            if ae.still_owned() {
+                if !quit_ae(ae.pid) {
+                    errors.push(format!(
+                        "After Effects (pid {}) did not exit; \
+                         quit it manually before the next `aepic test --e2e`",
+                        ae.pid
+                    ));
+                }
+            } else {
                 eprintln!(
-                    "warning: After Effects (pid {pid}) did not exit; \
-                     quit it manually before the next `aepic test --e2e`"
+                    "warning: pid {} failed ownership re-verification; \
+                     not terminating (foreign or reused process?)",
+                    ae.pid
                 );
             }
         }
-        let _ = std::fs::remove_dir_all(&self.run_dir);
-        restore_app_nap(self.app_nap.take());
+
+        if let Some(guard) = self.install.take() {
+            if let Err(e) = guard.restore() {
+                errors.push(format!("plugin placement restore failed: {e}"));
+            }
+        }
+        if let Err(e) = restore_app_nap(self.app_nap.take()) {
+            errors.push(e);
+        }
+
+        // Diagnostics are needed to triage failures, so a failed run
+        // preserves the run dir under a distinct name instead of
+        // deleting it; a successful run removes it outright.
+        if failed {
+            match preserve_run_dir(&self.run_dir) {
+                Ok(path) => eprintln!("e2e diagnostics preserved at {}", path.display()),
+                Err(e) => errors.push(format!("run dir preservation failed: {e}")),
+            }
+        } else if let Err(e) = std::fs::remove_dir_all(&self.run_dir) {
+            errors.push(format!(
+                "run dir cleanup failed: {}: {e}",
+                self.run_dir.display()
+            ));
+        }
+
+        for e in &errors {
+            eprintln!("error: cleanup failed: {e}");
+        }
+        if failed || !errors.is_empty() {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        }
     }
+}
+
+/// Moves a failed run's directory to `$TMPDIR/aepic-e2e-failed-<pid>-<nanos>`
+/// so trigger/result/ready markers and the AE stderr log survive for
+/// triage. Falls back to a recursive copy when rename cannot work.
+fn preserve_run_dir(run_dir: &Path) -> Result<PathBuf, String> {
+    let tmp = std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dest = PathBuf::from(tmp).join(format!("aepic-e2e-failed-{}-{nanos}", std::process::id()));
+    if std::fs::rename(run_dir, &dest).is_ok() {
+        return Ok(dest);
+    }
+    copy_dir_all(run_dir, &dest).map_err(|e| format!("copy {}: {e}", run_dir.display()))?;
+    std::fs::remove_dir_all(run_dir)
+        .map_err(|e| format!("remove {} after copy: {e}", run_dir.display()))?;
+    Ok(dest)
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
 }
 
 /// Fails unless After Effects is confirmed not running — both the
@@ -553,18 +937,20 @@ fn parse_ready(content: &str) -> Option<(&str, &str, &str, u32)> {
 }
 
 /// Waits for the ready marker, then verifies it names `expected_id`,
-/// the installed build, *and* the pid of the AE process this run
-/// launched. A marker from a different plugin, an older session, or a
-/// process we did not start fails immediately — waiting longer cannot
-/// fix a wrong target, and commands are never delivered to an
-/// unproven one.
+/// the installed build, *and* — when the fd proof already identified
+/// the host — the pid of the AE process this run launched. A marker
+/// from a different plugin, an older session, or a process we did not
+/// start fails immediately — waiting longer cannot fix a wrong target,
+/// and commands are never delivered to an unproven one. Returns the
+/// marker's host pid: the marker is env-bound, so that pid is itself
+/// proof of ownership for the launch.
 fn wait_ready(
     path: &Path,
     expected_id: &str,
     expected_build: Option<&str>,
     expected_pid: Option<u32>,
     timeout: Duration,
-) -> Result<(), String> {
+) -> Result<u32, String> {
     let start = Instant::now();
     while start.elapsed() < timeout {
         if let Ok(content) = std::fs::read_to_string(path) {
@@ -574,7 +960,7 @@ fn wait_ready(
                         && expected_build.is_none_or(|want| build == want)
                         && expected_pid.is_none_or(|want| pid == want) =>
                 {
-                    Ok(())
+                    Ok(pid)
                 }
                 Some((id, _version, _build, _pid)) if id != expected_id => Err(format!(
                     "e2e plugin identity mismatch: expected `{expected_id}`, \
@@ -797,5 +1183,130 @@ mod tests {
         // Holder pid is this (live) process -> acquire must fail.
         assert!(lock_holder_alive(&path));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- termination-time ownership re-verification --------------------
+
+    fn owned(proof: OwnershipProof, started: &str) -> OwnedAe {
+        OwnedAe {
+            pid: 601,
+            proof,
+            started: started.to_string(),
+            log: PathBuf::from("/nonexistent/run/ae-stderr.log"),
+        }
+    }
+
+    #[test]
+    fn reverify_never_terminates_unproven_or_reused() {
+        // Foreign AE that appeared after the idle check: it is an AE
+        // main process but does not hold this run's stderr fd.
+        let fd = owned(OwnershipProof::StderrFd, "");
+        // pid 601 holds the fd -> terminable; only foreign holders -> not.
+        assert!(fd.reverify(true, &[601], None));
+        assert!(fd.reverify(true, &[601, 700], None));
+        assert!(!fd.reverify(true, &[700], None));
+        assert!(!fd.reverify(true, &[], None));
+        // Not an AE main process at all (pid reused by something else).
+        assert!(!fd.reverify(false, &[601], None));
+
+        // ReadyMarker proof: same generation passes, a reused pid with
+        // a different start time fails, and a lost start time fails.
+        let marker = owned(OwnershipProof::ReadyMarker, "Mon Jan  1 00:00:00 2024");
+        assert!(marker.reverify(true, &[], Some("Mon Jan  1 00:00:00 2024")));
+        assert!(!marker.reverify(true, &[], Some("Tue Jan  2 00:00:00 2024")));
+        assert!(!marker.reverify(true, &[], None));
+        assert!(!marker.reverify(false, &[], Some("Mon Jan  1 00:00:00 2024")));
+        // A marker-owned process whose start time was never captured
+        // can never re-verify.
+        let unstarted = owned(OwnershipProof::ReadyMarker, "");
+        assert!(!unstarted.reverify(true, &[], Some("anything")));
+        assert!(!unstarted.reverify(true, &[], None));
+    }
+
+    // --- fd-based ownership proof -------------------------------------
+
+    #[test]
+    fn fd_owned_candidates_requires_fd_holder() {
+        // Foreign AE appeared after the idle check: it is in the
+        // process list but never holds this run's stderr fd.
+        assert_eq!(fd_owned_candidates(&[601], &[601, 602]), vec![601]);
+        // No fd holder -> no candidate, however many AEs run.
+        assert!(fd_owned_candidates(&[], &[601, 602]).is_empty());
+        // A holder outside the AE main process set (helper inheriting
+        // stderr) is not an ownership candidate.
+        assert!(fd_owned_candidates(&[700], &[601]).is_empty());
+        // Two fd-holding AE mains stay ambiguous.
+        assert_eq!(fd_owned_candidates(&[601, 602], &[601, 602]).len(), 2);
+    }
+
+    // --- InstallGuard ---------------------------------------------------
+
+    fn temp_plugins_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("aepic-guard-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("MediaCore")).unwrap();
+        dir.join("MediaCore")
+    }
+
+    #[test]
+    fn install_guard_restores_preexisting_bundle() {
+        let plugins = temp_plugins_dir("restore");
+        std::fs::create_dir_all(plugins.join("Prev.bundle/Contents")).unwrap();
+        std::fs::write(plugins.join("Prev.bundle/Contents/x"), b"old").unwrap();
+
+        let (guard, resolved) = InstallGuard::arm_at("Prev", Some(plugins.clone())).unwrap();
+        assert_eq!(resolved, plugins);
+        // Original moved aside; destination free for the e2e bundle.
+        assert!(!plugins.join("Prev.bundle").exists());
+        assert!(plugins.join("Prev.aepic-e2e-backup/Contents/x").exists());
+
+        // Simulate the e2e install, then restore.
+        std::fs::create_dir_all(plugins.join("Prev.bundle")).unwrap();
+        std::fs::write(plugins.join("Prev.bundle/e2e"), b"new").unwrap();
+        guard.restore().unwrap();
+        assert!(plugins.join("Prev.bundle/Contents/x").exists());
+        assert!(!plugins.join("Prev.bundle/e2e").exists());
+        assert!(!plugins.join("Prev.aepic-e2e-backup").exists());
+        let _ = std::fs::remove_dir_all(plugins.parent().unwrap());
+    }
+
+    #[test]
+    fn install_guard_refuses_stale_backup() {
+        let plugins = temp_plugins_dir("stale");
+        std::fs::create_dir_all(plugins.join("Prev.aepic-e2e-backup")).unwrap();
+        let err = InstallGuard::arm_at("Prev", Some(plugins.clone()))
+            .map(|_| ())
+            .unwrap_err();
+        assert!(err.contains("stale e2e backup"), "{err}");
+        // Nothing moved: the pre-existing bundle is untouched.
+        assert!(plugins.join("Prev.aepic-e2e-backup").exists());
+        let _ = std::fs::remove_dir_all(plugins.parent().unwrap());
+    }
+
+    #[test]
+    fn install_guard_removes_empty_dest_on_restore() {
+        let plugins = temp_plugins_dir("empty");
+        std::fs::create_dir_all(plugins.join("Prev.bundle")).unwrap();
+        std::fs::write(plugins.join("Prev.bundle/marker"), b"old").unwrap();
+        let (guard, _) = InstallGuard::arm_at("Prev", Some(plugins.clone())).unwrap();
+        // E2e bundle was never installed (launch failed): dest absent.
+        guard.restore().unwrap();
+        assert!(plugins.join("Prev.bundle/marker").exists());
+        assert!(!plugins.join("Prev.aepic-e2e-backup").exists());
+        let _ = std::fs::remove_dir_all(plugins.parent().unwrap());
+    }
+
+    // --- diagnostics preservation -------------------------------------
+
+    #[test]
+    fn preserve_run_dir_keeps_diagnostics() {
+        let dir = std::env::temp_dir().join(format!("aepic-preserve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("result.txt"), b"FAIL").unwrap();
+        let dest = preserve_run_dir(&dir).unwrap();
+        assert!(dest.join("result.txt").exists());
+        assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(&dest);
     }
 }
