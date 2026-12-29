@@ -211,7 +211,7 @@ mod native {
                     .map_err(|e| at("will not delete unverified detached plug-in", &retired, e))?;
                 self.verify_workspace()?;
                 installed
-                    .remove_recorded(&retired)
+                    .remove_recorded(&retired, &self.workspace)
                     .map_err(|e| at("cannot remove detached E2E plug-in", &retired, e))?;
             }
             self.remove_empty_workspace()
@@ -321,7 +321,7 @@ mod native {
             dir.verify()
                 .map_err(|e| at("staging directory changed before cleanup", &dir.path, e))?;
             actual
-                .remove_recorded(&dir.path)
+                .remove_recorded(&dir.path, &self.workspace)
                 .map_err(|e| at("cannot remove partial private copy", &dir.path, e))
         }
 
@@ -423,9 +423,16 @@ mod native {
             Ok(())
         }
 
-        fn remove_recorded(&self, path: &Path) -> io::Result<()> {
+        fn remove_recorded(&self, path: &Path, workspace: &Directory) -> io::Result<()> {
+            if path.parent() != Some(workspace.path.as_path()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "recorded tree must be directly inside its private workspace",
+                ));
+            }
             let root = self.root.handle.metadata()?;
-            for (relative, expected) in self.entries.iter().rev() {
+            for (index, (relative, expected)) in self.entries.iter().rev().enumerate() {
+                workspace.verify()?;
                 let current = fs::symlink_metadata(path)?;
                 if !current.is_dir() || !same_node(&root, &current) {
                     return Err(changed());
@@ -443,23 +450,8 @@ mod native {
                 } else {
                     path.join(relative)
                 };
-                let meta = fs::symlink_metadata(&target)?;
-                match &expected.content {
-                    Content::Directory => {
-                        self.verify_recorded_directory(relative, &meta)?;
-                        fs::remove_dir(target)?;
-                    }
-                    Content::File(_) => {
-                        if !meta.is_file()
-                            || expected.identity != (meta.dev(), meta.ino())
-                            || capture_entry(&target, relative, &meta)? != *expected
-                        {
-                            return Err(changed());
-                        }
-                        fs::remove_file(target)?;
-                    }
-                    Content::Symlink(_) => return Err(changed()),
-                }
+                let slot = path.with_file_name(format!(".retire-{}-{index}", std::process::id()));
+                retire_entry(&target, &slot, expected)?;
             }
             Ok(())
         }
@@ -559,6 +551,69 @@ mod native {
             capture_entry(path, relative, &meta)?,
         );
         Ok(())
+    }
+
+    fn retire_entry(target: &Path, slot: &Path, expected: &Entry) -> io::Result<()> {
+        let meta = fs::symlink_metadata(target)?;
+        let is_dir = match &expected.content {
+            Content::Directory if meta.is_dir() => true,
+            Content::File(_) if meta.is_file() => false,
+            _ => return Err(changed()),
+        };
+        if expected.identity != (meta.dev(), meta.ino()) {
+            return Err(changed());
+        }
+        let pinned = File::open(target)?;
+        if !same_observation(&meta, &pinned.metadata()?)
+            || !same_observation(&meta, &fs::symlink_metadata(target)?)
+        {
+            return Err(changed());
+        }
+        if is_dir {
+            if fs::read_dir(target)?.next().transpose()?.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::DirectoryNotEmpty,
+                    "recorded directory is not empty",
+                ));
+            }
+        } else if capture_entry(target, target, &meta)? != *expected {
+            return Err(changed());
+        }
+
+        rename_exclusive(target, slot)?;
+        let remove = || {
+            let meta = fs::symlink_metadata(slot)?;
+            if !same_node(&meta, &pinned.metadata()?) {
+                return Err(changed());
+            }
+            if is_dir && meta.is_dir() {
+                return fs::remove_dir(slot);
+            }
+            if !is_dir && meta.is_file() {
+                let detached = capture_entry(slot, Path::new(""), &meta)?;
+                if detached.mode == expected.mode
+                    && detached.modified == expected.modified
+                    && detached.content == expected.content
+                {
+                    return fs::remove_file(slot);
+                }
+            }
+            Err(changed())
+        };
+        match remove() {
+            Ok(()) => Ok(()),
+            Err(error) => match rename_exclusive(slot, target) {
+                Ok(()) => Err(error),
+                Err(rollback) => Err(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "{error}; cannot return {} to {}: {rollback}",
+                        slot.display(),
+                        target.display()
+                    ),
+                )),
+            },
+        }
     }
 
     fn capture_entry(path: &Path, relative: &Path, meta: &Metadata) -> io::Result<Entry> {
@@ -1058,7 +1113,7 @@ mod native {
             fs::create_dir_all(&foreign).unwrap();
             fs::write(foreign.join("file"), b"keep").unwrap();
 
-            assert!(tree.remove_recorded(&f.source).is_err());
+            assert!(tree.remove_recorded(&f.source, &f.root).is_err());
             assert_eq!(fs::read(foreign.join("file")).unwrap(), b"keep");
         }
 
@@ -1076,7 +1131,7 @@ mod native {
                 &fs::symlink_metadata(&moved).unwrap()
             ));
 
-            assert!(tree.remove_recorded(&f.source).is_err());
+            assert!(tree.remove_recorded(&f.source, &f.root).is_err());
             assert!(same_node(
                 &replacement,
                 &fs::symlink_metadata(&resource).unwrap()
@@ -1094,7 +1149,7 @@ mod native {
             let moved = moved.canonicalize().unwrap();
             symlink(&moved, &parent).unwrap();
 
-            assert!(tree.remove_recorded(&f.source).is_err());
+            assert!(tree.remove_recorded(&f.source, &f.root).is_err());
             assert_eq!(fs::read_link(parent).unwrap(), moved);
             assert_eq!(fs::read(moved.join("data")).unwrap(), b"new resource");
         }
@@ -1108,6 +1163,43 @@ mod native {
             symlink(&f.source, &f.dest).unwrap();
             assert!(InstallGuard::arm_at(NAME, &f.plugins).is_err());
             assert_eq!(fs::read_link(&f.dest).unwrap(), f.source);
+        }
+
+        #[test]
+        fn retirement_refuses_replacement_after_snapshot() {
+            let f = Fixture::new();
+            let tree = Tree::capture(&f.source).unwrap();
+            let expected = &tree.entries[Path::new(RESOURCE)];
+            let resource = f.source.join(RESOURCE);
+            let moved = f.root.path.join("moved-resource");
+            let slot = f.root.path.join("retire-slot");
+            fs::rename(&resource, &moved).unwrap();
+            fs::write(&resource, b"new resource").unwrap();
+            let replacement = fs::symlink_metadata(&resource).unwrap();
+
+            assert!(retire_entry(&resource, &slot, expected).is_err());
+            assert!(same_node(
+                &replacement,
+                &fs::symlink_metadata(&resource).unwrap()
+            ));
+            assert_eq!(fs::read(resource).unwrap(), b"new resource");
+            assert_eq!(fs::read(moved).unwrap(), b"new resource");
+            assert!(!slot.exists());
+        }
+
+        #[test]
+        fn retirement_refuses_occupied_slot() {
+            let f = Fixture::new();
+            let tree = Tree::capture(&f.source).unwrap();
+            let expected = &tree.entries[Path::new(RESOURCE)];
+            let resource = f.source.join(RESOURCE);
+            let slot = f.root.path.join("retire-slot");
+            fs::write(&slot, b"keep").unwrap();
+
+            let error = retire_entry(&resource, &slot, expected).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(resource).unwrap(), b"new resource");
+            assert_eq!(fs::read(slot).unwrap(), b"keep");
         }
     }
 }
