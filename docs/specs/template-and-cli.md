@@ -59,7 +59,7 @@ ae_plugins_dir = "auto"
 ## E2E / 配布境界の契約（v0.1.0）
 
 - `aepic build --e2e` と `aepic build --release` は排他。e2e feature を付けない build（`--release` を含む配布形態）は `aepic_build::bundle::check_release_boundary` が成果物バイナリに e2e プロトコルの文字列（trigger path・環境変数名）が残っていないことを検査し、混入時は build を失敗させる。
-- `aepic test --e2e` は plugin id ごとの trigger path（`$TMPDIR/aepic-e2e-<id>.trigger`）を使い、ready marker の `ready <plugin id> <version> <build hash>` で対象 build を同定する。別プラグイン・古いビルド・破損 marker は即座に失敗し、誤 PASS しない。AE ホストは `$TMPDIR/aepic-e2e.lock` で排他利用する。
+- `aepic test --e2e` は run ごとの trigger path（`$TMPDIR/aepic-e2e-run-<run>/<id>.trigger`）を使い、起動した AE の環境変数 `AE_E2E_TRIGGER` 経由でのみ plugin に授与する。plugin は変数が無い限り完全に不活性（ready marker・drain・result 書き込みを行わない）で、他者が起動した AE instance が channel を消費・上書きすることはない。ready marker の `ready <plugin id> <version> <build hash> <host pid>` で対象 build と所有 process を同定し、id・build・pid のいずれかが不一致・証明不能なら配送を拒否する。AE ホストは `$TMPDIR/aepic-e2e.lock` で排他利用し、run が起動した instance は終了時に quit される。
 - プロトコルの注入点は plugin 内 dispatch（CPUI / responder chain）と OS レベル（`CGEventPostToPid`）を区別する。shortcut の実 undo 等、menu equivalent が必要な検証は OS レベル経路を使う。
 
 ## CLI 導入と依存解決の契約

@@ -17,16 +17,17 @@
 //! payloads are compact single-line JSON.
 //!
 //! Target isolation: [`identify`] binds the protocol to one plugin
-//! build — the trigger path becomes per-plugin
-//! (`$TMPDIR/aepic-e2e-<id>.trigger`) and the ready marker carries the
-//! plugin id + version so `aepic test` can reject stale markers and
-//! foreign plugins instead of passing against the wrong target.
+//! build (id + version + executable hash in the ready marker), and the
+//! channel itself is granted per launch — `aepic test --e2e` passes a
+//! run-scoped `AE_E2E_TRIGGER` path through the environment of the AE
+//! instance it owns. Without that variable the protocol is fully
+//! inert: no ready marker, no trigger drain, no result writes, so an
+//! After Effects instance the run did not launch can never consume,
+//! overwrite, or answer another run's channel.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// Trigger file the harness writes; override with `AE_E2E_TRIGGER`.
-static TRIGGER_OVERRIDE: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// `(plugin id, version, build hash)` reported in the ready marker.
 static IDENTITY: Mutex<Option<(String, String, String)>> = Mutex::new(None);
 
@@ -34,14 +35,12 @@ static IDENTITY: Mutex<Option<(String, String, String)>> = Mutex::new(None);
 /// plugin's e2e init with the `aepic.toml`-generated identity
 /// (`PLUGIN_ID`/`PLUGIN_VERSION`); the build hash fingerprints the
 /// loaded executable so `aepic test` can reject stale builds, not just
-/// foreign plugins.
+/// foreign plugins. The channel path is *not* set here — it arrives
+/// per launch via `AE_E2E_TRIGGER` (see [`bound_trigger`]).
 pub fn identify(plugin_id: &str, version: &str) {
     let build = own_build_hash();
     if let Ok(mut slot) = IDENTITY.lock() {
         *slot = Some((plugin_id.to_string(), version.to_string(), build));
-    }
-    if let Ok(mut slot) = TRIGGER_OVERRIDE.lock() {
-        *slot = Some(session_trigger_path(plugin_id));
     }
 }
 
@@ -88,65 +87,47 @@ fn own_exe_path() -> Option<PathBuf> {
     None
 }
 
-/// `$TMPDIR/aepic-e2e-<sanitized id>.trigger` — one protocol channel per
-/// plugin id so two e2e plugins (or a stale foreign build) cannot
-/// cross-talk. Must match `aepic-cli`'s `test.rs` derivation.
-pub fn session_trigger_path(plugin_id: &str) -> PathBuf {
-    let tmp = std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into());
-    PathBuf::from(tmp).join(format!("aepic-e2e-{}.trigger", sanitize_id(plugin_id)))
+/// The run-scoped trigger path granted by `aepic test --e2e` through
+/// the `AE_E2E_TRIGGER` environment variable of the AE launch it owns.
+/// `None` means this AE instance is not the test target: the protocol
+/// stays inert (no ready marker, no drain, no results) so a foreign or
+/// user-launched instance can never consume another run's channel.
+fn bound_trigger() -> Option<PathBuf> {
+    std::env::var_os("AE_E2E_TRIGGER").map(PathBuf::from)
 }
 
-/// Keeps path-safe characters; everything else becomes `_`.
-fn sanitize_id(id: &str) -> String {
-    id.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
-/// Trigger file the harness writes; override with `AE_E2E_TRIGGER`.
-pub fn trigger_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("AE_E2E_TRIGGER") {
-        return PathBuf::from(path);
-    }
-    if let Ok(slot) = TRIGGER_OVERRIDE.lock() {
-        if let Some(path) = slot.as_ref() {
-            return path.clone();
-        }
-    }
-    // Unidentified plugin (framework used without `identify`): shared
-    // legacy path. `aepic test` always expects an identified plugin, so
-    // this only serves ad-hoc/manual protocol use.
-    let tmp = std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into());
-    PathBuf::from(tmp).join("aepic-e2e.trigger")
+/// Trigger file the harness writes; `None` when this launch was not
+/// granted a run channel.
+pub fn trigger_path() -> Option<PathBuf> {
+    bound_trigger()
 }
 
 /// Result file the plugin appends to; `<trigger>.result`.
-pub fn result_path() -> PathBuf {
-    let mut p = trigger_path().into_os_string();
+pub fn result_path() -> Option<PathBuf> {
+    let mut p = trigger_path()?.into_os_string();
     p.push(".result");
-    PathBuf::from(p)
+    Some(PathBuf::from(p))
 }
 
 /// Readiness marker; `<trigger>.ready`. The plugin writes
-/// `ready <plugin id> <version> <build hash>` once the e2e panel is
-/// polling, so `aepic test` can wait for AE + plugin load *and* verify
-/// the marker belongs to this exact build of the project under test.
-pub fn ready_path() -> PathBuf {
-    let mut p = trigger_path().into_os_string();
+/// `ready <plugin id> <version> <build hash> <host pid>` once the e2e
+/// panel is polling, so `aepic test` can wait for AE + plugin load,
+/// verify the marker belongs to this exact build, and prove the
+/// answering process is the AE instance it launched (the plugin runs
+/// in-process, so `std::process::id()` is the host pid).
+pub fn ready_path() -> Option<PathBuf> {
+    let mut p = trigger_path()?.into_os_string();
     p.push(".ready");
-    PathBuf::from(p)
+    Some(PathBuf::from(p))
 }
 
 /// Marks the protocol ready. Called on every poll tick; writes only
 /// while the marker is absent so the file survives trigger clears.
+/// No-op without a run binding.
 pub fn mark_ready() {
-    let path = ready_path();
+    let Some(path) = ready_path() else {
+        return;
+    };
     if path.exists() {
         return;
     }
@@ -155,13 +136,27 @@ pub fn mark_ready() {
         .ok()
         .and_then(|slot| slot.clone())
         .unwrap_or_else(|| ("unknown".into(), "unknown".into(), "unknown".into()));
-    let _ = std::fs::write(&path, format!("ready {id} {version} {build}\n"));
+    // Write-then-rename so a reader never observes a truncated or
+    // half-written marker: `aepic test` parses this file and a partial
+    // read must not abort a healthy run. The temp name carries this
+    // process's pid so concurrent writers cannot tear each other's
+    // temp file; the content is identical either way.
+    let mut tmp_os = path.as_os_str().to_os_string();
+    tmp_os.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp_os);
+    let content = format!("ready {id} {version} {build} {}\n", std::process::id());
+    if std::fs::write(&tmp, content).is_ok() {
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
 }
 
 /// Reads pending trigger commands and clears the trigger file.
-/// Returns `None` when no commands are pending.
+/// Returns `None` when no commands are pending or no run channel is
+/// bound.
 pub fn take_commands() -> Option<Vec<String>> {
-    let path = trigger_path();
+    let path = trigger_path()?;
     let text = std::fs::read_to_string(&path).ok()?;
     if text.trim().is_empty() {
         return None;
@@ -176,13 +171,17 @@ pub fn take_commands() -> Option<Vec<String>> {
     )
 }
 
-/// Appends one result line for a command.
+/// Appends one result line for a command. No-op without a run
+/// binding.
 pub fn append_result(line: &str) {
     use std::io::Write;
+    let Some(path) = result_path() else {
+        return;
+    };
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(result_path())
+        .open(path)
     {
         let _ = writeln!(f, "{line}");
     }
@@ -211,6 +210,9 @@ pub fn set_executor(exec: Box<dyn Fn(&str) -> String>) {
 /// "no project is open" whenever the timer wins the race against the
 /// idle hook.
 pub fn poll_ready() {
+    if trigger_path().is_none() {
+        return;
+    }
     mark_ready();
 }
 
@@ -219,6 +221,9 @@ pub fn poll_ready() {
 /// append the results. Commands are left in place while no executor is
 /// installed so an early poll cannot swallow them.
 pub fn poll() {
+    if trigger_path().is_none() {
+        return;
+    }
     let _guard = POLL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     mark_ready();
     let has_executor = EXECUTOR.with(|slot| slot.borrow().is_some());
@@ -240,4 +245,65 @@ pub fn poll() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Serializes tests that mutate `AE_E2E_TRIGGER` — cargo runs test
+    /// threads in parallel and env is process-global.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn unbound_protocol_is_inert() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::remove_var("AE_E2E_TRIGGER");
+        // Without a run binding there is no channel at all: nothing to
+        // poll, drain, mark, or append — an AE instance the test run
+        // did not launch can never touch another run's protocol.
+        assert!(trigger_path().is_none());
+        assert!(result_path().is_none());
+        assert!(ready_path().is_none());
+        assert!(take_commands().is_none());
+        mark_ready();
+        append_result("ok");
+        poll_ready();
+        poll();
+    }
+
+    #[test]
+    fn bound_trigger_comes_from_env() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("aepic-harness-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let trigger = dir.join("run-1.trigger");
+        std::env::set_var("AE_E2E_TRIGGER", &trigger);
+
+        assert_eq!(trigger_path(), Some(trigger.clone()));
+        let mut expected_result = trigger.clone().into_os_string();
+        expected_result.push(".result");
+        assert_eq!(result_path(), Some(PathBuf::from(expected_result)));
+        let mut expected_ready = trigger.clone().into_os_string();
+        expected_ready.push(".ready");
+        assert_eq!(ready_path(), Some(PathBuf::from(expected_ready)));
+
+        // The ready marker carries plugin identity and the host pid —
+        // the CLI uses the pid to prove the answering process is the
+        // AE instance it launched.
+        mark_ready();
+        let content = std::fs::read_to_string(ready_path().unwrap()).unwrap();
+        let fields: Vec<&str> = content.split_whitespace().collect();
+        assert_eq!(fields[0], "ready");
+        assert_eq!(fields.len(), 5, "{content}");
+        assert_eq!(fields[4], std::process::id().to_string());
+
+        // Commands round-trip through the bound channel.
+        std::fs::write(&trigger, "invoke ping\n").unwrap();
+        assert_eq!(take_commands(), Some(vec!["invoke ping".to_string()]));
+        assert!(!trigger.exists(), "trigger file must be consumed");
+
+        std::env::remove_var("AE_E2E_TRIGGER");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
