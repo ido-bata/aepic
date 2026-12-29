@@ -11,7 +11,11 @@ mod unsupported {
     pub(crate) struct InstallGuard;
 
     impl InstallGuard {
-        pub(crate) fn arm_at(_: &str, _: &Path) -> Result<Self, String> {
+        pub(crate) fn arm_at(
+            _: &str,
+            _: &Path,
+            _: fn() -> Result<(), String>,
+        ) -> Result<Self, String> {
             Err("E2E plug-in placement is unsupported on this platform".into())
         }
 
@@ -43,13 +47,19 @@ mod native {
         workspace: Directory,
         original: Option<Tree>,
         installed: Option<Tree>,
+        require_idle: fn() -> Result<(), String>,
     }
 
     impl InstallGuard {
-        pub(crate) fn arm_at(plugin_name: &str, dir: &Path) -> Result<Self, String> {
+        pub(crate) fn arm_at(
+            plugin_name: &str,
+            dir: &Path,
+            require_idle: fn() -> Result<(), String>,
+        ) -> Result<Self, String> {
             safe_component(plugin_name).map_err(|e| e.to_string())?;
             let dest = dir.join(format!("{plugin_name}.bundle"));
             let backup = dir.join(format!("{plugin_name}.aepic-e2e-backup"));
+            require_idle()?;
             fs::create_dir_all(dir).map_err(|e| at("cannot create plug-in directory", dir, e))?;
             if metadata_if_present(&backup)
                 .map_err(|e| at("cannot inspect", &backup, e))?
@@ -67,10 +77,14 @@ mod native {
                 workspace,
                 original,
                 installed: None,
+                require_idle,
             };
 
             guard.verify_workspace().map_err(|e| guard.locate(e))?;
             if let Some(original) = &guard.original {
+                if let Err(e) = require_idle() {
+                    return Err(guard.locate(append_cleanup(e, guard.remove_empty_workspace())));
+                }
                 if let Err(e) = rename_exclusive(&guard.dest, &guard.backup) {
                     let cleanup = guard.remove_empty_workspace();
                     return Err(guard.locate(append_cleanup(
@@ -176,6 +190,7 @@ mod native {
             candidate
                 .verify(&stage.path)
                 .map_err(|e| at("staged plug-in changed before publication", &stage.path, e))?;
+            (self.require_idle)()?;
             rename_exclusive(&stage.path, &self.dest)
                 .map_err(|e| at("cannot publish E2E plug-in to", &self.dest, e))?;
             self.installed
@@ -787,6 +802,7 @@ mod native {
         use super::super::InstallGuard;
         use super::*;
         use std::os::unix::fs::symlink;
+        use std::sync::atomic::AtomicUsize;
 
         const NAME: &str = "Fixture";
         const EXE: &str = "fixture";
@@ -825,7 +841,7 @@ mod native {
             }
 
             fn arm(&self) -> InstallGuard {
-                InstallGuard::arm_at(NAME, &self.plugins).unwrap()
+                InstallGuard::arm_at(NAME, &self.plugins, || Ok(())).unwrap()
             }
 
             fn install(&self, guard: &mut InstallGuard) {
@@ -881,6 +897,79 @@ mod native {
         }
 
         #[test]
+        fn idle_refusal_leaves_missing_plugins_directory_absent() {
+            let f = Fixture::new();
+            let dir = f.root.path.join("missing");
+            let error = InstallGuard::arm_at(NAME, &dir, || Err("unknown AE state".into()))
+                .err()
+                .unwrap();
+            assert_eq!(error, "unknown AE state");
+            assert!(metadata_if_present(&dir).unwrap().is_none());
+        }
+
+        #[test]
+        fn idle_refusal_before_displacement_preserves_original() {
+            static CHECKS: AtomicUsize = AtomicUsize::new(0);
+            let f = Fixture::new();
+            write_bundle(&f.dest, b"old binary", b"old resource");
+            let original = Tree::capture(&f.dest).unwrap();
+            let entry_count = fs::read_dir(&f.plugins).unwrap().count();
+            let error = InstallGuard::arm_at(NAME, &f.plugins, || {
+                if CHECKS.fetch_add(1, Ordering::Relaxed) == 0 {
+                    Ok(())
+                } else {
+                    Err("busy before displacement".into())
+                }
+            })
+            .err()
+            .unwrap();
+            assert!(error.contains("busy before displacement"), "{error}");
+            assert_eq!(CHECKS.load(Ordering::Relaxed), 2);
+            original.verify(&f.dest).unwrap();
+            assert!(metadata_if_present(&f.backup).unwrap().is_none());
+            assert_eq!(fs::read_dir(&f.plugins).unwrap().count(), entry_count);
+        }
+
+        #[test]
+        fn idle_refusal_before_publication_leaves_destination_absent_until_restore() {
+            static ALLOWED: AtomicUsize = AtomicUsize::new(0);
+            for with_original in [false, true] {
+                let f = Fixture::new();
+                let original = with_original.then(|| {
+                    write_bundle(&f.dest, b"old binary", b"old resource");
+                    Tree::capture(&f.dest).unwrap()
+                });
+                ALLOWED.store(1 + usize::from(with_original), Ordering::Relaxed);
+                let mut guard = InstallGuard::arm_at(NAME, &f.plugins, || {
+                    if ALLOWED
+                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                            left.checked_sub(1)
+                        })
+                        .is_ok()
+                    {
+                        Ok(())
+                    } else {
+                        Err("busy before publication".into())
+                    }
+                })
+                .unwrap();
+                let workspace = guard.workspace.path.clone();
+                let error = guard.install(&f.source, EXE).unwrap_err();
+                assert!(error.contains("busy before publication"), "{error}");
+                assert!(metadata_if_present(&f.dest).unwrap().is_none());
+                guard.restore().unwrap();
+                if let Some(original) = original {
+                    original.verify(&f.dest).unwrap();
+                } else {
+                    assert!(metadata_if_present(&f.dest).unwrap().is_none());
+                }
+                assert!(metadata_if_present(&f.backup).unwrap().is_none());
+                assert!(metadata_if_present(&workspace).unwrap().is_none());
+                assert_eq!(fs::read(f.plugins.join("unrelated")).unwrap(), b"keep");
+            }
+        }
+
+        #[test]
         fn clean_install_and_restore_without_original() {
             let f = Fixture::new();
             let mut guard = f.arm();
@@ -908,7 +997,9 @@ mod native {
             let f = Fixture::new();
             write_bundle(&f.dest, b"old binary", b"old resource");
             symlink("missing-target", &f.backup).unwrap();
-            let err = InstallGuard::arm_at(NAME, &f.plugins).err().unwrap();
+            let err = InstallGuard::arm_at(NAME, &f.plugins, || Ok(()))
+                .err()
+                .unwrap();
             assert!(err.contains("stale e2e backup"), "{err}");
             assert_bundle(&f.dest, b"old binary", b"old resource");
             assert_eq!(
@@ -1016,7 +1107,7 @@ mod native {
                 io::ErrorKind::NotADirectory
             );
             assert!(require_absent(&file.join("child")).is_err());
-            assert!(InstallGuard::arm_at(NAME, &file).is_err());
+            assert!(InstallGuard::arm_at(NAME, &file, || Ok(())).is_err());
             assert_eq!(fs::read(file).unwrap(), b"keep");
         }
 
@@ -1158,10 +1249,13 @@ mod native {
         fn refuses_unsafe_names_and_symlink_bundle_root() {
             let f = Fixture::new();
             for name in ["", ".", "..", "a/b", "a/", "/a"] {
-                assert!(InstallGuard::arm_at(name, &f.plugins).is_err(), "{name}");
+                assert!(
+                    InstallGuard::arm_at(name, &f.plugins, || Ok(())).is_err(),
+                    "{name}"
+                );
             }
             symlink(&f.source, &f.dest).unwrap();
-            assert!(InstallGuard::arm_at(NAME, &f.plugins).is_err());
+            assert!(InstallGuard::arm_at(NAME, &f.plugins, || Ok(())).is_err());
             assert_eq!(fs::read_link(&f.dest).unwrap(), f.source);
         }
 

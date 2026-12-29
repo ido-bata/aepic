@@ -228,7 +228,7 @@ fn run_e2e_session(
         eprintln!("error: no home directory for default plug-in path");
         return true;
     };
-    let guard = match InstallGuard::arm_at(&cfg.plugin_name, &plugins_dir) {
+    let guard = match InstallGuard::arm_at(&cfg.plugin_name, &plugins_dir, require_idle_ae) {
         Ok(guard) => guard,
         Err(e) => {
             eprintln!("error: {e}");
@@ -244,9 +244,7 @@ fn run_e2e_session(
         }
     };
 
-    // The build above can take minutes — AE may have been started in
-    // the meantime, so the idle check runs again immediately before
-    // launch.
+    // Publication checks do not cover another AE starting before launch.
     if let Err(e) = require_idle_ae() {
         eprintln!("error: {e}");
         return true;
@@ -1152,7 +1150,7 @@ mod tests {
             let binary = Path::new("Contents/MacOS/demo");
             fs::create_dir_all(dest.join("Contents/MacOS")).unwrap();
             fs::write(dest.join(binary), b"old").unwrap();
-            let mut install = InstallGuard::arm_at("Demo", &plugins).unwrap();
+            let mut install = InstallGuard::arm_at("Demo", &plugins, || Ok(())).unwrap();
             assert!(!dest.exists());
             if published {
                 let source = root.join("new.bundle");
