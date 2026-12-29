@@ -205,21 +205,58 @@ async function run(fault) {
     return "ok";
   }
 
+  let pending = "";
+  const extra = 'ok {"items":0,"comps":0}\n';
+  if (fault === "initial residue") result = Buffer.from(extra);
   const fs = {
-    writeFileSync(_, line) {
+    writeFileSync(_, line, options) {
+      if (fault === "occupied trigger" && options?.flag === "wx") {
+        throw Object.assign(new Error("busy"), { code: "EEXIST" });
+      }
       const value = reply(line.trim());
+      if (fault === "extra baseline" && line === "invoke ae_counts\n") {
+        result = Buffer.concat([result, Buffer.from('ok {"items":1,"comps":0}\n')]);
+        return;
+      }
       const text = typeof value === "string" ? value : `ok ${JSON.stringify(value)}`;
+      if (fault === "catalog:split response" && commands.length === 1) {
+        result = Buffer.from(text.slice(0, 5));
+        pending = text.slice(5) + "\n";
+        return;
+      }
       result = Buffer.concat([result, Buffer.from(`${text}\n`)]);
+      if (commands.length === 1 && ["extra baseline", "trailing fragment"].includes(fault)) {
+        result = Buffer.concat([result, Buffer.from(fault === "extra baseline" ? extra : "o")]);
+      }
+      if (fault === "truncated" && commands.length === 2) result = Buffer.from("ok\n");
     },
-    existsSync: () => true, statSync: () => ({ size: result.length }),
+    statSync(path) {
+      if (path === "memory") return fault === "unconsumed trigger" ? { size: 1 } : undefined;
+      assert.equal(path, "memory.result");
+      return result.length ? { size: result.length } : undefined;
+    },
     openSync: () => 1, closeSync() {},
     readSync: (_, buf, offset, size, pos) => result.copy(buf, offset, pos, pos + size),
   };
   const context = createContext({
     Buffer, performance: { now: () => time },
     Date: { now() { throw new Error("wall clock used for elapsed time"); } },
-    console: { log: (...args) => logs.push(args.join(" ")) },
-    setTimeout(fn, ms) { time += ms; fn(); },
+    console: { log(...args) {
+      const text = args.join(" ");
+      logs.push(text);
+      if (text.includes("session_begin  ->")) {
+        if (fault === "between requests") result = Buffer.concat([result, Buffer.from(extra)]);
+        if (fault === "disappeared") result = Buffer.alloc(0);
+      }
+    } },
+    setTimeout(fn, ms) {
+      time += ms;
+      if (pending) {
+        result = Buffer.concat([result, Buffer.from(pending)]);
+        pending = "";
+      }
+      fn();
+    },
     process: {
       env: { AE_E2E_TRIGGER: "memory" },
       exit(code) { exitCode = code; throw stopped; },
@@ -236,6 +273,30 @@ async function run(fault) {
   assert.ok(commands.filter(line => line === "invoke session_end").length <= 1);
   return { commands, exitCode, logs, faultIndex };
 }
+
+for (const [fault, expected] of [
+  ["initial residue", []],
+  ["occupied trigger", []],
+  ["extra baseline", ["invoke session_begin"]],
+  ["trailing fragment", ["invoke session_begin"]],
+  ["unconsumed trigger", ["invoke session_begin"]],
+  ["between requests", ["invoke session_begin"]],
+  ["disappeared", ["invoke session_begin"]],
+  ["truncated", ["invoke session_begin", "invoke ae_counts"]],
+]) {
+  test(`${fault}: stop the channel without even sending cleanup`, async () => {
+    const { commands, exitCode, logs } = await run(fault);
+    assert.equal(exitCode, 1);
+    assert.deepEqual(commands, expected);
+    assert.ok(logs.some(line => line.startsWith("FAIL  response channel:")));
+  });
+}
+
+test("a single split response completes without resending the request", async () => {
+  const { commands, exitCode } = await run("catalog:split response");
+  assert.equal(exitCode, 0);
+  assert.equal(commands.filter(line => line === "invoke session_begin").length, 1);
+});
 
 test("verified input reaches the create button", async () => {
   const { commands } = await run("control");

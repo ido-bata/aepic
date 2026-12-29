@@ -26,7 +26,7 @@
 // Run via `aepic test --e2e`, which verifies the build and provides
 // the per-plugin trigger path.
 
-import { writeFileSync, existsSync, openSync, readSync, closeSync, statSync } from 'node:fs';
+import { writeFileSync, openSync, readSync, closeSync, statSync } from 'node:fs';
 
 const smokeStarted = performance.now();
 const trigger = process.env.AE_E2E_TRIGGER;
@@ -46,22 +46,31 @@ function sleep(ms) {
 
 async function waitLine(timeoutMs) {
   const deadline = performance.now() + timeoutMs;
+  let observedSize = offset;
   while (performance.now() < deadline) {
-    if (existsSync(result)) {
-      const size = statSync(result).size;
-      if (size > offset) {
+    const size = channelStat(result)?.size ?? 0;
+    if (size < observedSize) channelFailure('response disappeared or shrank');
+    observedSize = size;
+    if (size > offset) {
+      let buf, bytes;
+      try {
+        buf = Buffer.alloc(size - offset);
         const fd = openSync(result, 'r');
-        const buf = Buffer.alloc(size - offset);
         try {
-          const bytes = readSync(fd, buf, 0, buf.length, offset);
-          const end = buf.subarray(0, bytes).indexOf(10);
-          if (end >= 0) {
-            offset += end + 1;
-            return buf.toString('utf8', 0, end).trim();
-          }
+          bytes = readSync(fd, buf, 0, buf.length, offset);
         } finally {
           closeSync(fd);
         }
+      } catch (e) {
+        channelFailure(`cannot read response: ${e.code}`);
+      }
+      const end = buf.subarray(0, bytes).indexOf(10);
+      if (end >= 0) {
+        if (end + 1 !== buf.length || bytes !== buf.length) channelFailure('expected exactly one complete response line');
+        if (channelStat(result)?.size !== size) channelFailure('response changed during read');
+        if (channelStat(trigger) !== undefined) channelFailure('response before request was consumed');
+        offset = size;
+        return buf.toString('utf8', 0, end).trim();
       }
     }
     await sleep(200);
@@ -69,9 +78,32 @@ async function waitLine(timeoutMs) {
   return null;
 }
 
+function channelFailure(reason) {
+  console.log(`FAIL  response channel: ${reason}`);
+  process.exit(1);
+}
+
+function channelStat(path) {
+  try {
+    return statSync(path, { throwIfNoEntry: false });
+  } catch (e) {
+    channelFailure(`cannot inspect channel: ${e.code}`);
+  }
+}
+
+function send(line) {
+  const prior = channelStat(result);
+  if (offset === 0 ? prior !== undefined : prior?.size !== offset) channelFailure('unexpected response before request');
+  try {
+    writeFileSync(trigger, line + '\n', { flag: 'wx' });
+  } catch (e) {
+    channelFailure(`cannot publish request: ${e.code}`);
+  }
+}
+
 async function cmd(line, timeoutMs = CMD_TIMEOUT_MS) {
   if (failures > 0 && line !== 'state' && line !== 'invoke session_end' && line !== 'invoke ae_counts') return null;
-  writeFileSync(trigger, line + '\n');
+  send(line);
   const res = await waitLine(timeoutMs);
   if (res === null) {
     console.log(`FAIL  ${line}  (timeout)`);
@@ -107,7 +139,7 @@ function payload(res) {
 // An `err` reply, however, is reported without counting as a
 // failure: dumpContext must not inflate the failure count.
 async function diagCmd(line) {
-  writeFileSync(trigger, line + '\n');
+  send(line);
   const res = await waitLine(CMD_TIMEOUT_MS);
   if (res === null) {
     console.log(`FAIL  ${line}  (timeout)`);
