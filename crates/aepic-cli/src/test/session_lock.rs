@@ -17,12 +17,7 @@ const SESSION_LOCK: &str = "aepic-e2e-v3.lock";
 pub fn acquire(run_tmp: &Path) -> Result<File, String> {
     let root =
         system_temp_dir().map_err(|e| format!("cannot resolve Darwin user temp dir: {e}"))?;
-    acquire_at(&root, run_tmp).map_err(|e| {
-        format!(
-            "E2E session lock {}: {e}",
-            root.join(SESSION_LOCK).display()
-        )
-    })
+    acquire_at(&root, run_tmp).map_err(|e| format!("E2E session lock {SESSION_LOCK}: {e}"))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -70,10 +65,7 @@ fn reject_legacy_lock(dir: &Path) -> io::Result<()> {
     match fs::symlink_metadata(&path) {
         Ok(_) => Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            format!(
-                "legacy lock exists at {}; inspect it manually",
-                path.display()
-            ),
+            format!("legacy lock {LEGACY_LOCK} exists; inspect the Darwin and run temp directories manually"),
         )),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
@@ -285,6 +277,11 @@ mod tests {
             let lock = acquire_at(&root, &run_tmp);
             match std::env::var(PHASE).unwrap().as_str() {
                 "held" => assert_eq!(lock.unwrap_err().kind(), io::ErrorKind::WouldBlock),
+                "exit" => {
+                    let _held = lock.unwrap();
+                    println!("{SENTINEL}");
+                    std::process::exit(0);
+                }
                 "released" => assert!(lock.is_ok()),
                 phase => panic!("unexpected test phase {phase}"),
             }
@@ -306,6 +303,7 @@ mod tests {
         };
         child("held");
         drop(lock);
+        child("exit");
         child("released");
     }
 
