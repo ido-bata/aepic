@@ -167,6 +167,11 @@ async function run(fault) {
         return inject({ ...state, layers: state.layers.slice(1) });
       }
       if (faultIndex < 0) {
+        if (fault === "catalog:delayed clear") {
+          const prior = { ...state, layer_name: "Initial name" };
+          if (!commands.includes("key_text backspace")) return prior;
+          return inject(prior);
+        }
         if (fault === "catalog:before clear" && commands.at(-2) === "key_text a cmd") return inject({ ...state, layer_name: "foreign" });
         if (fault === "catalog:after clear" && commands.at(-2) === "key_text backspace") return inject({ ...state, layer_name: "foreign" });
         if (name === "e2" && fault === "catalog:wrong prefix") return inject({ ...state, layer_name: "en" });
@@ -348,6 +353,14 @@ for (const fault of ["catalog:ignored checkbox", "catalog:wrong view", "catalog:
     assert.equal(commands.at(-1), "invoke session_end");
   });
 }
+
+test("wait for a delayed clear without repeating Backspace", async () => {
+  const { commands, exitCode, faultIndex } = await run("catalog:delayed clear");
+  assert.equal(exitCode, 0);
+  assert.equal(commands.filter(line => line === "key_text backspace").length, 1);
+  assert.deepEqual(commands.slice(faultIndex - 2, faultIndex + 2),
+    ["key_text backspace", "state", "state", "key_text e"]);
+});
 
 test("only the exact prior prefix can be retried", async () => {
   const { commands, exitCode, faultIndex } = await run("catalog:prior prefix");
