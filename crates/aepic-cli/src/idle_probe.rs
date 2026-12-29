@@ -128,12 +128,27 @@ fn wait_pong(
         .map_err(|e| format!("cannot write e2e ping trigger {}: {e}", trigger.display()))?;
     drop(file);
 
+    let mut pinned = None;
+    let mut observed_len = 0;
     let started = Instant::now();
     while started.elapsed() < timeout {
-        if let Some(mut file) = open_result(result)? {
-            if is_complete_pong(&read_pong_bytes(&mut file)?)? && started.elapsed() < timeout {
+        if pinned.is_none() {
+            pinned = open_result(result)?;
+        }
+        if let Some(mut file) = pinned.take() {
+            absent(trigger)?;
+            verify_entry(result, &file)?;
+            file.rewind()
+                .map_err(|e| format!("cannot rewind ping result: {e}"))?;
+            let bytes = read_pong_bytes(&mut file)?;
+            if bytes.len() < observed_len {
+                return Err("ping result shrank before completion".into());
+            }
+            observed_len = bytes.len();
+            if is_complete_pong(&bytes)? && started.elapsed() < timeout {
                 return Ok(file);
             }
+            pinned = Some(file);
         }
         poll_wait(timeout.saturating_sub(started.elapsed()).min(POLL_INTERVAL));
     }
@@ -401,6 +416,62 @@ mod tests {
             assert_eq!(run, Ok(true));
             assert_eq!(starts.get(), 1);
             assert_eq!(polls, if split { 2 } else { 3 });
+        }
+    }
+
+    #[test]
+    fn partial_pong_must_remain_and_grow_after_trigger_is_drained() {
+        for case in ["missing", "replace", "shrink", "early"] {
+            let f = Fixture::new();
+            let mut polls = 0;
+            let mut starts = 0;
+            let run = start_with(
+                &f.trigger,
+                &f.result,
+                RESPONDER_TIMEOUT,
+                |_| {
+                    polls += 1;
+                    match polls {
+                        1 => {
+                            if case == "early" {
+                                assert_eq!(fs::read(&f.trigger).unwrap(), PING);
+                            } else {
+                                f.drain_ping();
+                            }
+                            fs::write(&f.result, &PONG[..8]).unwrap();
+                        }
+                        2 => match case {
+                            "missing" => fs::remove_file(&f.result).unwrap(),
+                            "replace" => {
+                                fs::rename(&f.result, f.result.with_file_name("prior")).unwrap();
+                                fs::write(&f.result, PONG).unwrap();
+                            }
+                            "shrink" => fs::write(&f.result, &PONG[..2]).unwrap(),
+                            "early" => {
+                                f.drain_ping();
+                                OpenOptions::new()
+                                    .append(true)
+                                    .open(&f.result)
+                                    .unwrap()
+                                    .write_all(&PONG[8..])
+                                    .unwrap();
+                            }
+                            _ => unreachable!(),
+                        },
+                        3 => fs::write(&f.result, PONG).unwrap(),
+                        _ => panic!("unexpected poll {polls} for {case}"),
+                    }
+                },
+                |src, dst| fs::rename(src, dst),
+                || true,
+                || {
+                    starts += 1;
+                    true
+                },
+            );
+            assert!(run.is_err(), "{case}: {run:?}");
+            assert_eq!(starts, 0, "{case}");
+            assert_eq!(polls, if case == "early" { 1 } else { 2 }, "{case}");
         }
     }
 
