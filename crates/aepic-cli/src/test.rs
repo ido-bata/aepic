@@ -879,15 +879,25 @@ fn signal_ae(pid: u32, sig: &str) {
 /// path (verified to exit AE cleanly); a modal on a failed run (e.g.
 /// a save prompt) can keep the disposable instance alive, so `SIGKILL`
 /// reclaims it after the grace period — safe here because the instance
-/// holds only the e2e fixture. Returns whether the pid is gone; never
-/// blocks forever.
-fn quit_ae(pid: u32) -> bool {
+/// holds only the e2e fixture. Ownership is re-verified immediately
+/// before the irreversible `SIGKILL`: the ~20s TERM grace window is
+/// wide enough for a pid to be recycled, and a recycled pid must never
+/// be signalled. Returns whether the pid is gone; never blocks forever.
+fn quit_ae(ae: &OwnedAe) -> bool {
+    let pid = ae.pid;
     if !pid_alive(pid) {
         return true;
     }
     signal_ae(pid, "TERM");
     if wait_pid_exit(pid, QUIT_GRACE) {
         return true;
+    }
+    if !ae.still_owned() {
+        eprintln!(
+            "warning: pid {pid} failed ownership re-verification before \
+             SIGKILL; not terminating (foreign or reused process?)"
+        );
+        return false;
     }
     signal_ae(pid, "KILL");
     wait_pid_exit(pid, QUIT_FORCE_WAIT)
@@ -918,7 +928,7 @@ impl E2eSession {
         // targets), including on ready-mismatch and timeout paths.
         for ae in std::mem::take(&mut self.ae) {
             if ae.still_owned() {
-                if !quit_ae(ae.pid) {
+                if !quit_ae(&ae) {
                     errors.push(format!(
                         "After Effects (pid {}) did not exit; \
                          quit it manually before the next `aepic test --e2e`",
@@ -1054,17 +1064,10 @@ fn ready_path(trigger: &Path) -> PathBuf {
     PathBuf::from(p)
 }
 
-/// Keeps path-safe characters; everything else becomes `_`.
+/// Trigger file name stem for `id` — shared with the panel harness so
+/// both sides of the channel derive the same name.
 fn sanitize_id(id: &str) -> String {
-    id.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+    aepic_core::harness::sanitize_trigger_id(id)
 }
 
 /// Parses a ready-marker line:

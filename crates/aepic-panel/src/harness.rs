@@ -103,25 +103,11 @@ fn own_exe_path() -> Option<PathBuf> {
 fn bound_trigger() -> Option<PathBuf> {
     let path = PathBuf::from(std::env::var_os("AE_E2E_TRIGGER")?);
     let (id, ..) = IDENTITY.lock().ok().and_then(|slot| slot.clone())?;
-    if path.file_name()?.to_str()? != format!("{}.trigger", sanitize_id(&id)) {
+    let expected = format!("{}.trigger", aepic_core::harness::sanitize_trigger_id(&id));
+    if path.file_name()?.to_str()? != expected {
         return None;
     }
     Some(path)
-}
-
-/// Same character mapping as the CLI's trigger-name sanitizer:
-/// ASCII alphanumerics, `.`, `_`, `-` pass through; everything else
-/// becomes `_`.
-fn sanitize_id(id: &str) -> String {
-    id.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
 }
 
 /// Trigger file the harness writes; `None` when this launch was not
@@ -276,6 +262,13 @@ pub fn poll() {
 }
 
 #[cfg(test)]
+fn reset_identity() {
+    if let Ok(mut slot) = IDENTITY.lock() {
+        *slot = None;
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -359,6 +352,24 @@ mod tests {
         std::env::set_var("AE_E2E_TRIGGER", &own);
         assert_eq!(trigger_path(), Some(own));
 
+        std::env::remove_var("AE_E2E_TRIGGER");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn env_without_identity_stays_inert() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        reset_identity();
+        let dir = std::env::temp_dir().join(format!("aepic-harness-noid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Env present but `identify` never ran (foreign build, or a
+        // poll before panel init): the channel must stay unbound.
+        let trigger = dir.join("com.example.test.trigger");
+        std::env::set_var("AE_E2E_TRIGGER", &trigger);
+        assert!(trigger_path().is_none());
+        assert!(ready_path().is_none());
+        mark_ready();
+        assert!(!dir.join("com.example.test.trigger.ready").exists());
         std::env::remove_var("AE_E2E_TRIGGER");
         let _ = std::fs::remove_dir_all(&dir);
     }
