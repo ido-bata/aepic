@@ -166,6 +166,18 @@ async function run(fault) {
       if (fault === "catalog:changed selection" && state.layers.length === 2 && ++selectionReads === 2) {
         return inject({ ...state, layers: state.layers.slice(1) });
       }
+      if (faultIndex < 0) {
+        if (fault === "catalog:delayed clear") {
+          const prior = { ...state, layer_name: "Initial name" };
+          if (!commands.includes("key_text backspace")) return prior;
+          return inject(prior);
+        }
+        if (fault === "catalog:before clear" && commands.at(-2) === "key_text a cmd") return inject({ ...state, layer_name: "foreign" });
+        if (fault === "catalog:after clear" && commands.at(-2) === "key_text backspace") return inject({ ...state, layer_name: "foreign" });
+        if (name === "e2" && fault === "catalog:wrong prefix") return inject({ ...state, layer_name: "en" });
+        if (name === "e2" && fault === "catalog:missing prefix") return inject({ ...state, layer_name: null });
+        if (name === "e2" && fault === "catalog:prior prefix") return inject({ ...state, layer_name: "e" });
+      }
       return state;
     }
     if (line === "click 5 5") return fault === "focus" ? "err rejected" : "ok";
@@ -267,7 +279,7 @@ for (const fault of ["focus", "ignored focus", "lost focus", "recent only", "sel
   });
 }
 
-for (const fault of ["poll error", "missing count", "missing labels", "malformed labels", "changed control", "contradictory counts",
+for (const fault of ["before clear", "after clear", "wrong prefix", "missing prefix", "poll error", "missing count", "missing labels", "malformed labels", "changed control", "contradictory counts",
   "state error", "changed selection", "selection refused", "lock refused", "wrong count", "refocused"]) {
   test(`${fault}: no input, mutation or restoration after uncertainty`, async () => {
     const { commands, exitCode, faultIndex } = await run(`catalog:${fault}`);
@@ -341,3 +353,18 @@ for (const fault of ["catalog:ignored checkbox", "catalog:wrong view", "catalog:
     assert.equal(commands.at(-1), "invoke session_end");
   });
 }
+
+test("wait for a delayed clear without repeating Backspace", async () => {
+  const { commands, exitCode, faultIndex } = await run("catalog:delayed clear");
+  assert.equal(exitCode, 0);
+  assert.equal(commands.filter(line => line === "key_text backspace").length, 1);
+  assert.deepEqual(commands.slice(faultIndex - 2, faultIndex + 2),
+    ["key_text backspace", "state", "state", "key_text e"]);
+});
+
+test("only the exact prior prefix can be retried", async () => {
+  const { commands, exitCode, faultIndex } = await run("catalog:prior prefix");
+  assert.ok(faultIndex > 0);
+  assert.equal(exitCode, 0);
+  assert.equal(commands.filter(line => line === "key_text 2").length, 1);
+});

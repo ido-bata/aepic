@@ -290,8 +290,16 @@ async function prepareNameInput(rect) {
   const { x, y } = center(rect);
   console.log(`      name_input: view=labels rect=${JSON.stringify(rect)} center=(${x}, ${y})`);
   if (!expectOk(await cmd(`click ${x} ${y}`), 'name input click')) return false;
+  let beforeClear;
   for (const line of ['key_text a cmd', 'key_text backspace']) {
-    if (!requireNameInputFocus(await state(), `before ${line}`)) return false;
+    const current = await state();
+    if (!requireNameInputFocus(current, `before ${line}`)) return false;
+    if (typeof current.layer_name !== 'string' || (beforeClear !== undefined && beforeClear !== current.layer_name)) {
+      console.log(`FAIL  unexpected name before ${line}: ${JSON.stringify(current.layer_name)}`);
+      failures++;
+      return false;
+    }
+    beforeClear = current.layer_name;
     if (!expectOk(await cmd(line), line)) return false;
   }
   const deadline = performance.now() + POLL_TIMEOUT_MS;
@@ -299,6 +307,11 @@ async function prepareNameInput(rect) {
     const current = await state();
     if (!requireNameInputFocus(current, 'after name clear')) return false;
     if (current.layer_name === '') return true;
+    if (current.layer_name !== beforeClear) {
+      console.log(`FAIL  unexpected name after clear: ${JSON.stringify(current.layer_name)}`);
+      failures++;
+      return false;
+    }
     await sleep(150);
   }
   console.log('FAIL  could not verify cleared layer name');
@@ -370,6 +383,12 @@ if (fixtureReady && failures === 0 && !nameInputReady(snap)) {
       }
       if (last.layer_name === expected) {
         applied = true;
+        break;
+      }
+      if (last.layer_name !== layerName.slice(0, i)) {
+        console.log(`FAIL  unexpected name at index ${i}: ${JSON.stringify(last.layer_name)}; expected ${JSON.stringify(expected)}`);
+        failures++;
+        typed = false;
         break;
       }
       await sleep(150);
