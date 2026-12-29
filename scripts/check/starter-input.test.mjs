@@ -221,9 +221,12 @@ async function run(fault) {
         return;
       }
       const text = typeof value === "string" ? value : `ok ${JSON.stringify(value)}`;
-      if (["catalog:split response", "early fragment", "replaced fragment", "short read"].includes(fault) &&
-          commands.length === 1) {
-        result = Buffer.from(text.slice(0, 5));
+      const firstSplit = commands.length === 1 &&
+        ["catalog:split response", "early fragment", "replaced fragment", "short read"].includes(fault);
+      const secondSplit = line === "invoke ae_counts\n" && commands.length === 2 &&
+        ["catalog:split counts", "early counts", "replaced counts"].includes(fault);
+      if (firstSplit || secondSplit) {
+        result = Buffer.concat([result, Buffer.from(text.slice(0, 5))]);
         pending = text.slice(5) + "\n";
         return;
       }
@@ -239,7 +242,7 @@ async function run(fault) {
     },
     lstatSync(path) {
       if (path === "memory") {
-        return fault === "unconsumed trigger" || (pending && ["early fragment", "catalog:delayed second"].includes(fault))
+        return fault === "unconsumed trigger" || (pending && ["early fragment", "early counts", "catalog:delayed second"].includes(fault))
           ? { size: 1n }
           : undefined;
       }
@@ -270,7 +273,7 @@ async function run(fault) {
       time += ms;
       if (pending) {
         result = Buffer.concat([result, Buffer.from(pending)]);
-        if (fault === "replaced fragment") inode++;
+        if (fault === "replaced fragment" || fault === "replaced counts") inode++;
         pending = "";
       }
       fn();
@@ -301,6 +304,8 @@ for (const [fault, expected] of [
   ["unconsumed trigger", ["invoke session_begin"]],
   ["early fragment", ["invoke session_begin"]],
   ["replaced fragment", ["invoke session_begin"]],
+  ["early counts", ["invoke session_begin", "invoke ae_counts"]],
+  ["replaced counts", ["invoke session_begin", "invoke ae_counts"]],
   ["replaced between requests", ["invoke session_begin"]],
   ["short read", ["invoke session_begin"]],
   ["shrink during inspection", ["invoke session_begin"]],
@@ -327,6 +332,13 @@ test("a pending second request can leave the first reply unchanged", async () =>
   const { commands, exitCode } = await run("catalog:delayed second");
   assert.equal(exitCode, 0);
   assert.equal(commands.filter(line => line.startsWith("invoke new_comp ")).length, 1);
+});
+
+test("split counts append to the first response without resending", async () => {
+  const { commands, exitCode } = await run("catalog:split counts");
+  assert.equal(exitCode, 0);
+  assert.deepEqual(commands.slice(0, 2), ["invoke session_begin", "invoke ae_counts"]);
+  assert.ok(commands[2].startsWith("invoke new_comp "));
 });
 
 test("verified input reaches the create button", async () => {
