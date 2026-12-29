@@ -2,6 +2,12 @@
 #[repr(transparent)]
 pub(crate) struct Generation([u32; 8]);
 
+impl Generation {
+    pub(crate) fn words(self) -> [u32; 8] {
+        self.0
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod darwin {
     use super::Generation;

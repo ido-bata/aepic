@@ -16,6 +16,8 @@ use std::sync::Mutex;
 
 use serde_json::Value;
 
+pub mod host_binding;
+
 /// Produces the JSON document `ui.state` returns to the harness.
 pub type StateProvider = fn() -> Value;
 
@@ -39,7 +41,7 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
 }
 
 /// Prefix for identity-scoped AE launch bindings.
-pub const TRIGGER_ENV_PREFIX: &str = "AE_E2E_TRIGGER_V2_";
+pub const TRIGGER_ENV_PREFIX: &str = "AE_E2E_TRIGGER_V3_";
 
 /// Scope AE's launch variable to the exact plugin ID and executable fingerprint.
 /// Legacy panels read only the bare variable used by the Node runner.
