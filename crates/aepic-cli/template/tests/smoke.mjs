@@ -163,6 +163,12 @@ async function invoke(name, args) {
   }
 }
 
+function validRect(r) {
+  return [r?.x, r?.y, r?.w, r?.h].every(Number.isFinite) &&
+    r.w > 0 && r.h > 0 &&
+    Number.isFinite(r.x + r.w / 2) && Number.isFinite(r.y + r.h / 2);
+}
+
 function center(rect) {
   return { x: Math.round(rect.x + rect.w / 2), y: Math.round(rect.y + rect.h / 2) };
 }
@@ -194,23 +200,23 @@ async function pollInvoke(name, pred, args, timeoutMs = POLL_TIMEOUT_MS) {
 
 // Baseline AE-side observation before any test mutation.
 const baseCounts = await invoke('ae_counts');
-if (baseCounts === null) {
-  console.log('FAIL  cannot observe AE state; aborting');
+if (baseCounts?.items !== 0 || baseCounts.comps !== 0) {
+  console.log(`FAIL  AE project baseline is not proven empty; aborting (${JSON.stringify(baseCounts)})`);
   process.exit(1);
 }
 console.log(`PASS  ae_counts baseline -> ${JSON.stringify(baseCounts)}`);
 
 // --- route C: typed TS result + real AE state ------------------------------
 
+let fixtureReady = false;
+
 // new_comp: typed stub result, then independent DOM observation.
 {
   const res = await invoke('new_comp', { name: 'E2E Comp', width: 320, height: 240, duration: 10 });
-  if (res !== null) {
-    if (res.created_comp === true) console.log('PASS  new_comp typed result');
-    else {
-      console.log(`FAIL  new_comp payload: ${JSON.stringify(res)}`);
-      failures++;
-    }
+  if (res?.created_comp === true) console.log('PASS  new_comp typed result');
+  else if (res !== null || failures === 0) {
+    console.log(`FAIL  new_comp payload: ${JSON.stringify(res)}`);
+    failures++;
   }
   const counts = await invoke('ae_counts');
   if (
@@ -218,6 +224,7 @@ console.log(`PASS  ae_counts baseline -> ${JSON.stringify(baseCounts)}`);
     counts.items === baseCounts.items + 1 &&
     counts.comps === baseCounts.comps + 1
   ) {
+    fixtureReady = res?.created_comp === true;
     console.log(`PASS  ae_counts observed new comp -> ${JSON.stringify(counts)}`);
   } else {
     console.log(`FAIL  ae_counts after new_comp: ${JSON.stringify(counts)} (expected items=${baseCounts.items + 1}, comps=${baseCounts.comps + 1})`);
@@ -228,6 +235,10 @@ console.log(`PASS  ae_counts baseline -> ${JSON.stringify(baseCounts)}`);
 // --- route A: UI input state changes ----------------------------------------
 
 const layerName = 'e2e-null';
+
+function nameInputReady(s) {
+  return s?.comp === 'E2E Comp' && s.view === 'labels' && validRect(s.rects?.name_input);
+}
 
 async function prepareNameInput(rect) {
   const { x, y } = center(rect);
@@ -256,20 +267,18 @@ let aeInputOk = false;
 
 // Wait for published widget rects (empty on the first rendered frame).
 let snap = null;
-{
+if (fixtureReady) {
   const deadline = Date.now() + CMD_TIMEOUT_MS;
   while (Date.now() < deadline) {
     snap = await state();
-    const r = snap?.rects?.name_input;
-    if (snap?.comp === 'E2E Comp' && snap.view === 'labels' && r?.w > 0 && r.h > 0) break;
+    if (nameInputReady(snap)) break;
     await sleep(300);
   }
 }
-if (snap?.comp !== 'E2E Comp' || snap.view !== 'labels' ||
-    !(snap.rects?.name_input?.w > 0 && snap.rects.name_input.h > 0)) {
+if (fixtureReady && !nameInputReady(snap)) {
   console.log('FAIL  state never published widget rects');
   failures++;
-} else {
+} else if (fixtureReady) {
   console.log(`PASS  state publishes widget rects -> ${JSON.stringify(snap.rects)}`);
 
   let typed = await prepareNameInput(snap.rects.name_input);
@@ -459,7 +468,7 @@ async function runLayerCases() {
     await waitSelection([4, 2]);
     for (const slot of [7, 0]) {
       const chip = (await state())?.rects?.[`label_${slot}`];
-      if (!(chip?.w > 0 && chip.h > 0)) throw new Error(`missing chip ${slot}`);
+      if (!validRect(chip)) throw new Error(`missing or invalid chip rect ${slot}`);
       const { x, y } = center(chip);
       if (!expectOk(await cmd(`click ${x} ${y}`), 'label click')) return;
       const expected = `Control=6;Second=${slot};e2e-null=${slot}`;
@@ -554,13 +563,13 @@ async function runLayerCases() {
   }
 }
 
-const layersBefore = await invoke('comp_layer_count');
-snap = await state();
+const layersBefore = aeInputOk ? await invoke('comp_layer_count') : null;
+if (aeInputOk) snap = await state();
 if (aeInputOk && (
   snap?.view !== 'labels' ||
   snap.comp !== 'E2E Comp' ||
   snap.layer_name !== layerName ||
-  !(snap.rects?.create_button?.w > 0 && snap.rects.create_button.h > 0) ||
+  !validRect(snap.rects?.create_button) ||
   layersBefore?.layers !== 0
 )) {
   console.log('FAIL  create target or input changed before click');
@@ -581,7 +590,7 @@ if (!aeInputOk) {
 // click a checkbox and a button and read the widget state back from the
 // `state` snapshot. No AE objects are touched by this section.
 
-{
+if (fixtureReady) {
   const waitView = async (name) => {
     const deadline = Date.now() + POLL_TIMEOUT_MS;
     while (Date.now() < deadline) {
@@ -596,7 +605,7 @@ if (!aeInputOk) {
     while (Date.now() < deadline) {
       const s = await state();
       const r = s?.rects?.[key];
-      if (r?.w > 0 && r.h > 0) {
+      if (validRect(r)) {
         const c = center(r);
         return expectOk(await cmd(`click ${c.x} ${c.y}`), key);
       }

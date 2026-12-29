@@ -11,6 +11,9 @@ const rects = Object.fromEntries([
 ].map((key, i) => [key, { x: i * 20, y: 0, w: 10, h: 10 }]));
 
 async function run(fault) {
+  const widgets = structuredClone(rects);
+  if (fault === "missing button coordinate") delete widgets.create_button.x;
+  if (fault === "missing input coordinate") delete widgets.name_input.y;
   let time = 0, count = 0, name = "", fullReads = 0, clicks = 0;
   let checked = false, view = "labels", result = Buffer.alloc(0);
   const commands = [];
@@ -20,10 +23,11 @@ async function run(fault) {
   function reply(line) {
     commands.push(line);
     if (line === "invoke session_begin") return { session: "begun" };
-    if (line === "invoke ae_counts") return { items: count, comps: count };
+    if (line === "invoke ae_counts") return { items: count, comps: fault === "wrong counts" ? 0 : count };
     if (line.startsWith("invoke new_comp ") && count === 0) {
       count++;
-      return { created_comp: true };
+      if (fault === "null comp result") return null;
+      return fault === "comp rejected" ? "err rejected" : { created_comp: true };
     }
     if (line === "invoke comp_layer_count") return { layers: 0 };
     if (line === "invoke comp_context") return {};
@@ -35,7 +39,7 @@ async function run(fault) {
         fault === "stale name" && commands.includes("invoke comp_layer_count");
       const changed = fault === "changed comp" && commands.includes("invoke comp_layer_count");
       return {
-        comp: changed ? "Other" : "E2E Comp", view, rects,
+        comp: changed ? "Other" : "E2E Comp", view, rects: widgets,
         layer_name: stale ? "other" : name, catalog: { checked, clicks },
       };
     }
@@ -92,12 +96,16 @@ test("verified input reaches the create button", async () => {
 });
 
 for (const fault of ["focus", "select all", "clear", "reject", "drop", "malformed",
-  "final mismatch", "stale name", "changed comp"]) {
+  "final mismatch", "stale name", "changed comp", "comp rejected", "wrong counts",
+  "missing button coordinate", "missing input coordinate", "null comp result"]) {
   test(`${fault}: diagnose and close without dependent writes`, async () => {
     const { commands, exitCode } = await run(fault);
     assert.equal(exitCode, 1);
     assert.ok(commands.includes("invoke comp_context"));
     assert.equal(commands.at(-1), "invoke session_end");
     assert.equal(commands.includes("click 25 5"), false);
+    if (["comp rejected", "wrong counts", "null comp result"].includes(fault)) {
+      assert.equal(commands.some(line => /^(click|key) /.test(line)), false);
+    }
   });
 }
