@@ -79,20 +79,6 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
-/// Path of the executable inside the bundle `install` would place in
-/// the resolved plug-in dir — used by `aepic test` to fingerprint the
-/// installed build for the E2E ready-marker check.
-pub fn installed_exe_path(cfg: &ProjectConfig, plugins_dir: Option<PathBuf>) -> Option<PathBuf> {
-    let dir = plugins_dir
-        .or_else(|| cfg.ae_plugins_dir.clone())
-        .or_else(bundle::default_plugins_dir)?;
-    Some(
-        dir.join(format!("{}.bundle", cfg.plugin_name))
-            .join("Contents/MacOS")
-            .join(cfg.crate_name.replace('-', "_")),
-    )
-}
-
 /// Maps a semver `x.y.z` (any `-pre`/`+build` suffix ignored) onto the
 /// PiPL `vers` LongInt `major<<16 | minor<<8 | patch`. Components that
 /// cannot be represented fall back to the 1.0.0 default.

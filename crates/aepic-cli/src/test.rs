@@ -42,6 +42,7 @@ use std::time::{Duration, Instant};
 use aepic_build::bundle;
 use aepic_core::harness::host_binding;
 
+use crate::placement::InstallGuard;
 use crate::process_generation::Generation;
 use crate::project::ProjectConfig;
 
@@ -217,27 +218,28 @@ fn run_e2e_session(
     ready: &Path,
     log_path: &Path,
 ) -> bool {
-    // Protect any pre-existing same-named bundle, then install the
-    // e2e build and verify the installed executable is byte-identical
-    // to the build output so a stale install cannot fake a pass.
-    let (guard, plugins_dir) = match InstallGuard::arm(cfg) {
-        Ok(v) => v,
+    let Some(plugins_dir) = cfg
+        .ae_plugins_dir
+        .clone()
+        .or_else(bundle::default_plugins_dir)
+    else {
+        eprintln!("error: no home directory for default plug-in path");
+        return true;
+    };
+    let guard = match InstallGuard::arm_at(&cfg.plugin_name, &plugins_dir) {
+        Ok(guard) => guard,
         Err(e) => {
             eprintln!("error: {e}");
             return true;
         }
     };
-    session.install = Some(guard);
-    if let Err(e) = install_e2e_bundle(bundle_path, cfg, &plugins_dir) {
-        eprintln!("error: {e}");
-        return true;
-    }
-    let Some(expected_build) = crate::build::installed_exe_path(cfg, Some(plugins_dir.clone()))
-        .and_then(|p| std::fs::read(p).ok())
-        .map(|bytes| format!("{:016x}", aepic_core::harness::fnv1a64(&bytes)))
-    else {
-        eprintln!("error: installed e2e plugin binary is unreadable; refusing to launch AE");
-        return true;
+    let guard = session.install.insert(guard);
+    let expected_build = match guard.install(bundle_path, &cfg.crate_name.replace('-', "_")) {
+        Ok(bytes) => format!("{:016x}", aepic_core::harness::fnv1a64(&bytes)),
+        Err(e) => {
+            eprintln!("error: {e}");
+            return true;
+        }
     };
 
     // The build above can take minutes — AE may have been started in
@@ -386,112 +388,6 @@ fn run_smoke(cfg: &ProjectConfig, trigger: &Path) -> bool {
             .status(),
         Ok(s) if s.success()
     )
-}
-
-/// Installs the assembled e2e bundle into `plugins_dir` and verifies
-/// the placed executable is byte-identical to the build output.
-fn install_e2e_bundle(
-    bundle_path: &Path,
-    cfg: &ProjectConfig,
-    plugins_dir: &Path,
-) -> Result<(), String> {
-    let dest = bundle::install(bundle_path, plugins_dir).map_err(|e| e.to_string())?;
-    let exe = cfg.crate_name.replace('-', "_");
-    let src = bundle_path.join("Contents/MacOS").join(&exe);
-    let dst = dest.join("Contents/MacOS").join(&exe);
-    let same = std::fs::read(&src)
-        .ok()
-        .zip(std::fs::read(&dst).ok())
-        .is_some_and(|(a, b)| a == b);
-    if !same {
-        return Err(format!(
-            "installed executable at {} does not match the build output",
-            dst.display()
-        ));
-    }
-    println!("installed {}", dest.display());
-    Ok(())
-}
-
-/// Protects a pre-existing same-named bundle in the shared plugins
-/// dir: `arm` moves it aside before `bundle::install` can replace it,
-/// `restore` removes the e2e bundle and moves the original back.
-/// Restoration is verified, not warned — a failure is reported to the
-/// caller so the run cannot end as a silent success.
-struct InstallGuard {
-    dest: PathBuf,
-    backup: Option<PathBuf>,
-}
-
-impl InstallGuard {
-    fn arm(cfg: &ProjectConfig) -> Result<(Self, PathBuf), String> {
-        Self::arm_at(&cfg.plugin_name, cfg.ae_plugins_dir.clone())
-    }
-
-    fn arm_at(
-        plugin_name: &str,
-        ae_plugins_dir: Option<PathBuf>,
-    ) -> Result<(Self, PathBuf), String> {
-        let dir = ae_plugins_dir
-            .or_else(bundle::default_plugins_dir)
-            .ok_or("no home directory for default plug-in path")?;
-        let dest = dir.join(format!("{plugin_name}.bundle"));
-        let mut guard = Self { dest, backup: None };
-        let backup = dir.join(format!("{plugin_name}.aepic-e2e-backup"));
-        if backup.symlink_metadata().is_ok() {
-            return Err(format!(
-                "stale e2e backup {} exists — a previous run did not restore; \
-                 remove it manually before retrying",
-                backup.display()
-            ));
-        }
-        if guard.dest.symlink_metadata().is_err() {
-            return Ok((guard, dir));
-        }
-        std::fs::rename(&guard.dest, &backup).map_err(|e| {
-            format!(
-                "cannot protect existing plugin {}: {e}",
-                guard.dest.display()
-            )
-        })?;
-        guard.backup = Some(backup);
-        Ok((guard, dir))
-    }
-
-    fn restore(self) -> Result<(), String> {
-        if self.dest.symlink_metadata().is_ok() {
-            remove_path(&self.dest)
-                .map_err(|e| format!("cannot remove e2e bundle {}: {e}", self.dest.display()))?;
-        }
-        if let Some(backup) = self.backup {
-            if self.dest.symlink_metadata().is_ok() {
-                return Err(format!(
-                    "refusing to restore over {} — a bundle appeared during the run",
-                    self.dest.display()
-                ));
-            }
-            std::fs::rename(&backup, &self.dest).map_err(|e| {
-                format!(
-                    "cannot restore {} from {}: {e} — the previous plugin \
-                     remains at {}",
-                    self.dest.display(),
-                    backup.display(),
-                    backup.display()
-                )
-            })?;
-        }
-        Ok(())
-    }
-}
-
-/// Removes a file, symlink, or directory tree at `path`.
-fn remove_path(path: &Path) -> std::io::Result<()> {
-    let meta = path.symlink_metadata()?;
-    if meta.is_dir() && !meta.file_type().is_symlink() {
-        std::fs::remove_dir_all(path)
-    } else {
-        std::fs::remove_file(path)
-    }
 }
 
 /// An AE candidate observed with this run's log as writable stderr.
@@ -969,21 +865,24 @@ fn tmp_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into()))
 }
 
-/// `$TMPDIR/<prefix>-<cli pid>-<nanos>` — unique per invocation so
+/// `<parent>/<prefix>-<cli pid>-<nanos>` — unique per invocation so
 /// channels and preserved diagnostics never collide across runs.
-fn unique_tmp_dir(prefix: &str) -> PathBuf {
+fn unique_tmp_dir(parent: &Path, prefix: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    tmp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()))
+    parent.join(format!("{prefix}-{}-{nanos}", std::process::id()))
 }
 
 /// Moves a failed run's directory to a preserved, triageable location
 /// so trigger/result/ready markers and the AE stderr log survive.
 /// Falls back to a recursive copy when rename cannot work.
 fn preserve_run_dir(run_dir: &Path) -> Result<PathBuf, String> {
-    let dest = unique_tmp_dir("aepic-e2e-failed");
+    let dest = unique_tmp_dir(
+        run_dir.parent().ok_or("missing run directory parent")?,
+        "aepic-e2e-failed",
+    );
     if std::fs::rename(run_dir, &dest).is_ok() {
         return Ok(dest);
     }
@@ -1028,7 +927,7 @@ fn require_idle_ae() -> Result<(), String> {
 /// `$TMPDIR/aepic-e2e-run-<cli pid>-<nanos>/`. Independent runs do not
 /// share trigger, result, or ready files.
 fn fresh_run_dir() -> PathBuf {
-    unique_tmp_dir("aepic-e2e-run")
+    unique_tmp_dir(&tmp_dir(), "aepic-e2e-run")
 }
 
 fn create_run_dir(path: &Path) -> std::io::Result<()> {
@@ -1476,64 +1375,76 @@ mod tests {
         assert_eq!(fd_owned_candidates(&[601, 602], &[601, 602]).len(), 2);
     }
 
-    // --- InstallGuard ---------------------------------------------------
-
-    fn temp_plugins_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("aepic-guard-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("MediaCore")).unwrap();
-        dir.join("MediaCore")
-    }
-
-    #[test]
-    fn install_guard_restores_preexisting_bundle() {
-        let plugins = temp_plugins_dir("restore");
-        std::fs::create_dir_all(plugins.join("Prev.bundle/Contents")).unwrap();
-        std::fs::write(plugins.join("Prev.bundle/Contents/x"), b"old").unwrap();
-
-        let (guard, resolved) = InstallGuard::arm_at("Prev", Some(plugins.clone())).unwrap();
-        assert_eq!(resolved, plugins);
-        // Original moved aside; destination free for the e2e bundle.
-        assert!(!plugins.join("Prev.bundle").exists());
-        assert!(plugins.join("Prev.aepic-e2e-backup/Contents/x").exists());
-
-        // Simulate the e2e install, then restore.
-        std::fs::create_dir_all(plugins.join("Prev.bundle")).unwrap();
-        std::fs::write(plugins.join("Prev.bundle/e2e"), b"new").unwrap();
-        guard.restore().unwrap();
-        assert!(plugins.join("Prev.bundle/Contents/x").exists());
-        assert!(!plugins.join("Prev.bundle/e2e").exists());
-        assert!(!plugins.join("Prev.aepic-e2e-backup").exists());
-        let _ = std::fs::remove_dir_all(plugins.parent().unwrap());
-    }
-
-    #[test]
-    fn install_guard_refuses_stale_backup() {
-        let plugins = temp_plugins_dir("stale");
-        std::fs::create_dir_all(plugins.join("Prev.aepic-e2e-backup")).unwrap();
-        let err = InstallGuard::arm_at("Prev", Some(plugins.clone()))
-            .map(|_| ())
-            .unwrap_err();
-        assert!(err.contains("stale e2e backup"), "{err}");
-        // Nothing moved: the pre-existing bundle is untouched.
-        assert!(plugins.join("Prev.aepic-e2e-backup").exists());
-        let _ = std::fs::remove_dir_all(plugins.parent().unwrap());
-    }
-
-    #[test]
-    fn install_guard_removes_empty_dest_on_restore() {
-        let plugins = temp_plugins_dir("empty");
-        std::fs::create_dir_all(plugins.join("Prev.bundle")).unwrap();
-        std::fs::write(plugins.join("Prev.bundle/marker"), b"old").unwrap();
-        let (guard, _) = InstallGuard::arm_at("Prev", Some(plugins.clone())).unwrap();
-        // E2e bundle was never installed (launch failed): dest absent.
-        guard.restore().unwrap();
-        assert!(plugins.join("Prev.bundle/marker").exists());
-        assert!(!plugins.join("Prev.aepic-e2e-backup").exists());
-        let _ = std::fs::remove_dir_all(plugins.parent().unwrap());
-    }
-
     // --- diagnostics preservation -------------------------------------
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn session_finish_restores_bundle_and_handles_diagnostics() {
+        use std::fs;
+
+        let artifacts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.tmp");
+        fs::create_dir_all(&artifacts).unwrap();
+        let temp = unique_tmp_dir(&artifacts, "placement-fixture");
+        fs::create_dir(&temp).unwrap();
+
+        for (case, published, failed) in [
+            ("pre-publication", false, true),
+            ("post-publication", true, true),
+            ("success", true, false),
+        ] {
+            let root = temp.join(case);
+            fs::create_dir(&root).unwrap();
+            let plugins = root.join("plugins");
+            let dest = plugins.join("Demo.bundle");
+            let binary = Path::new("Contents/MacOS/demo");
+            fs::create_dir_all(dest.join("Contents/MacOS")).unwrap();
+            fs::write(dest.join(binary), b"old").unwrap();
+            let mut install = InstallGuard::arm_at("Demo", &plugins).unwrap();
+            assert!(!dest.exists());
+            if published {
+                let source = root.join("new.bundle");
+                fs::create_dir_all(source.join("Contents/MacOS")).unwrap();
+                fs::write(source.join(binary), b"new").unwrap();
+                assert_eq!(install.install(&source, "demo").unwrap(), b"new");
+                assert_eq!(fs::read(dest.join(binary)).unwrap(), b"new");
+            }
+            let run_dir = root.join("run");
+            fs::create_dir(&run_dir).unwrap();
+            fs::write(run_dir.join("result.txt"), case).unwrap();
+            let session = E2eSession {
+                run_dir: run_dir.clone(),
+                ae: None,
+                app_nap: None,
+                install: Some(install),
+            };
+            let expected = if failed {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            };
+            assert_eq!(session.finish(failed), expected);
+            assert_eq!(fs::read(dest.join(binary)).unwrap(), b"old");
+            assert_eq!(plugins.read_dir().unwrap().count(), 1);
+            assert!(!run_dir.exists());
+            let preserved = root
+                .read_dir()
+                .unwrap()
+                .map(|entry| entry.unwrap())
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("aepic-e2e-failed-")
+                })
+                .filter(|entry| {
+                    fs::read(entry.path().join("result.txt")).ok().as_deref()
+                        == Some(case.as_bytes())
+                })
+                .count();
+            assert_eq!(preserved, usize::from(failed), "{case}");
+        }
+        fs::remove_dir_all(&temp).unwrap();
+    }
 
     #[test]
     fn preserve_run_dir_keeps_diagnostics() {
