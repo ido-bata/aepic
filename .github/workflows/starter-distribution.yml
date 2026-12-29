@@ -39,6 +39,11 @@ jobs:
           proof=$(mktemp -d "$PWD/.tmp/starter-distribution.XXXXXX")
           echo "STARTER_PROOF=$proof" >> "$GITHUB_ENV"
           cargo fetch --locked
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            TMPDIR="$proof" rustc --edition 2021 --test crates/aepic-cli/src/process_generation.rs -o "$proof/generation-test"
+            "$proof/generation-test" --exact generation_is_live_only_for_its_child | tee "$proof/generation.log"
+            grep -F 'test generation_is_live_only_for_its_child ... ok' "$proof/generation.log"
+          fi
           CARGO_TARGET_DIR="$proof/pack" cargo package --workspace --no-verify --locked --offline
           bun scripts/check/starter-registry.mts "$proof/pack/package/tmp-registry" "$proof/registry"
           mkdir "$proof/cargo-home"
@@ -48,6 +53,14 @@ jobs:
           [source.candidate]
           local-registry = "$proof/registry"
           EOF
+      - name: Test panel channel isolation without launching AE
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -eo pipefail
+          export TMPDIR="$STARTER_PROOF"
+          CARGO_TARGET_DIR="$STARTER_PROOF/target" cargo test --locked --offline -p aepic-panel --features e2e --lib harness::tests:: | tee "$STARTER_PROOF/harness.log"
+          grep -F 'test harness::tests::only_exact_id_and_build_bind_the_trigger ... ok' "$STARTER_PROOF/harness.log"
       - name: Verify generated projects and refuse plugin bundles without the SDK
         shell: bash
         env:

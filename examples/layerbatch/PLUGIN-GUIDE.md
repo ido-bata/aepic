@@ -66,12 +66,17 @@ verifies release binaries carry no test-boundary strings. Never ship an
 
 ## E2E file protocol (e2e builds only)
 
-The protocol is bound to this plugin's `plugin.identifier`: the panel
-polls `$TMPDIR/aepic-e2e-<sanitized id>.trigger` (override the whole
-path with `AE_E2E_TRIGGER`) every 0.4 s and writes a
-`ready <id> <version>` marker that `aepic test` verifies before driving
-commands — stale markers and foreign plugins are rejected. Results
-append to `<trigger>.result` as `ok <payload>` / `err <message>`:
+`aepic test --e2e` passes a run-scoped trigger path to After Effects as
+`AE_E2E_TRIGGER_V2_<build>_<hex UTF-8 plugin id>`, where `build` is the
+executable fingerprint. The panel only polls the path when the binding
+matches its exact plugin ID and build. The CLI sets `AE_E2E_TRIGGER`
+only for `tests/smoke.mjs`. Use a matching CLI and panel; rebuild the
+panel when upgrading from the unscoped binding.
+
+Before sending commands, the CLI checks the panel's
+`ready <id> <version> <build hash> <host pid>` marker against the
+expected ID, build, and launched host. Results append to
+`<trigger>.result` as `ok <payload>` / `err <message>`:
 
 - `click <x> <y>` — primary-button click at logical panel coords
 - `key <name> [mods] [text]` — e.g. `key z cmd`, `key a hello`

@@ -16,14 +16,10 @@
 //! Result lines are `ok <payload>` or `err <message>`; `state`/`invoke`
 //! payloads are compact single-line JSON.
 //!
-//! Target isolation: [`identify`] binds the protocol to one plugin
-//! build (id + version + executable hash in the ready marker), and the
-//! channel itself is granted per launch — `aepic test --e2e` passes a
-//! run-scoped `AE_E2E_TRIGGER` path through the environment of the AE
-//! instance it owns. Without that variable the protocol is fully
-//! inert: no ready marker, no trigger drain, no result writes, so an
-//! After Effects instance the run did not launch can never consume,
-//! overwrite, or answer another run's channel.
+//! `aepic test --e2e` passes a run-scoped trigger path to AE via
+//! `AE_E2E_TRIGGER_V2_<build>_<hex UTF-8 plugin id>`. The panel uses
+//! [`identify`] to select its own binding; without it the protocol is
+//! inert (no ready marker, trigger drain, or result writes).
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -36,7 +32,7 @@ static IDENTITY: Mutex<Option<(String, String, String)>> = Mutex::new(None);
 /// (`PLUGIN_ID`/`PLUGIN_VERSION`); the build hash fingerprints the
 /// loaded executable so `aepic test` can reject stale builds, not just
 /// foreign plugins. The channel path is *not* set here — it arrives
-/// per launch via `AE_E2E_TRIGGER` (see [`bound_trigger`]).
+/// per launch via the identity-scoped environment (see [`bound_trigger`]).
 pub fn identify(plugin_id: &str, version: &str) {
     let build = own_build_hash();
     if let Ok(mut slot) = IDENTITY.lock() {
@@ -87,22 +83,13 @@ fn own_exe_path() -> Option<PathBuf> {
     None
 }
 
-/// The run-scoped trigger path granted by `aepic test --e2e` through
-/// the `AE_E2E_TRIGGER` environment variable of the AE launch it owns.
-/// `None` means this AE instance is not the test target: the protocol
-/// stays inert (no ready marker, no drain, no results) so a foreign or
-/// user-launched instance can never consume another run's channel.
-///
-/// Every aepic plugin loaded in the test-launched AE sees the same
-/// environment variable, so the path alone does not prove the channel
-/// belongs to *this* plugin: the file name must be
-/// `<sanitized plugin id>.trigger` (the same name `aepic test`
-/// derives). A foreign e2e build stays inert inside the run's AE —
-/// it can neither write a ready marker that fails the run nor drain
-/// the run's commands.
+/// The run-scoped trigger bound to this exact plugin ID and build.
+/// The filename must also be `<sanitized plugin id>.trigger`, but it
+/// cannot disambiguate IDs that sanitize to the same name.
 fn bound_trigger() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("AE_E2E_TRIGGER")?);
-    let (id, ..) = IDENTITY.lock().ok().and_then(|slot| slot.clone())?;
+    let (id, _, build) = IDENTITY.lock().ok()?.clone()?;
+    let key = aepic_core::harness::trigger_env_key(&id, &build);
+    let path = PathBuf::from(std::env::var_os(key)?);
     let expected = format!("{}.trigger", aepic_core::harness::sanitize_trigger_id(&id));
     if path.file_name()?.to_str()? != expected {
         return None;
@@ -166,16 +153,14 @@ pub fn mark_ready() {
     }
 }
 
-/// Reads pending trigger commands and clears the trigger file.
-/// Returns `None` when no commands are pending or no run channel is
-/// bound.
+/// Takes complete trigger commands only after removing their file.
 pub fn take_commands() -> Option<Vec<String>> {
     let path = trigger_path()?;
     let text = std::fs::read_to_string(&path).ok()?;
-    if text.trim().is_empty() {
+    if !text.ends_with('\n') || text.trim().is_empty() {
         return None;
     }
-    let _ = std::fs::remove_file(&path);
+    std::fs::remove_file(&path).ok()?;
     Some(
         text.lines()
             .map(str::trim)
@@ -271,18 +256,16 @@ fn reset_identity() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aepic_core::harness::trigger_env_key;
 
-    /// Serializes tests that mutate `AE_E2E_TRIGGER` — cargo runs test
-    /// threads in parallel and env is process-global.
+    /// Serializes tests that mutate the process environment or identity.
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn unbound_protocol_is_inert() {
         let _guard = ENV_LOCK.lock().unwrap();
-        std::env::remove_var("AE_E2E_TRIGGER");
-        // Without a run binding there is no channel at all: nothing to
-        // poll, drain, mark, or append — an AE instance the test run
-        // did not launch can never touch another run's protocol.
+        identify("com.example.test", "0.0.0");
+        std::env::remove_var(trigger_env_key("com.example.test", &own_build_hash()));
         assert!(trigger_path().is_none());
         assert!(result_path().is_none());
         assert!(ready_path().is_none());
@@ -297,10 +280,11 @@ mod tests {
     fn bound_trigger_comes_from_env() {
         let _guard = ENV_LOCK.lock().unwrap();
         identify("com.example.test", "0.0.0");
+        let key = trigger_env_key("com.example.test", &own_build_hash());
         let dir = std::env::temp_dir().join(format!("aepic-harness-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let trigger = dir.join("com.example.test.trigger");
-        std::env::set_var("AE_E2E_TRIGGER", &trigger);
+        std::env::set_var(&key, &trigger);
 
         assert_eq!(trigger_path(), Some(trigger.clone()));
         let mut expected_result = trigger.clone().into_os_string();
@@ -325,34 +309,32 @@ mod tests {
         assert_eq!(take_commands(), Some(vec!["invoke ping".to_string()]));
         assert!(!trigger.exists(), "trigger file must be consumed");
 
-        std::env::remove_var("AE_E2E_TRIGGER");
+        std::env::remove_var(&key);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn foreign_trigger_name_stays_inert() {
         let _guard = ENV_LOCK.lock().unwrap();
-        identify("com.example.test", "0.0.0");
+        let id = "com.example.weird id";
+        identify(id, "0.0.0");
+        let key = trigger_env_key(id, &own_build_hash());
         let dir =
             std::env::temp_dir().join(format!("aepic-harness-foreign-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        // Another plugin's run channel: the env var is process-global,
-        // so every aepic plugin in the test-launched AE sees it. Only
-        // the plugin whose id matches the trigger file name may bind.
+        // Even a matching key must point to the expected file name.
         let foreign = dir.join("com.example.other.trigger");
-        std::env::set_var("AE_E2E_TRIGGER", &foreign);
+        std::env::set_var(&key, &foreign);
         assert!(trigger_path().is_none());
         assert!(ready_path().is_none());
         mark_ready();
         assert!(!dir.join("com.example.other.trigger.ready").exists());
 
-        // Same plugin id with characters the CLI sanitizes still binds.
-        identify("com.example.weird id", "0.0.0");
         let own = dir.join("com.example.weird_id.trigger");
-        std::env::set_var("AE_E2E_TRIGGER", &own);
+        std::env::set_var(&key, &own);
         assert_eq!(trigger_path(), Some(own));
 
-        std::env::remove_var("AE_E2E_TRIGGER");
+        std::env::remove_var(&key);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -365,12 +347,67 @@ mod tests {
         // Env present but `identify` never ran (foreign build, or a
         // poll before panel init): the channel must stay unbound.
         let trigger = dir.join("com.example.test.trigger");
-        std::env::set_var("AE_E2E_TRIGGER", &trigger);
+        let key = trigger_env_key("com.example.test", "0123456789abcdef");
+        std::env::set_var(&key, &trigger);
         assert!(trigger_path().is_none());
         assert!(ready_path().is_none());
         mark_ready();
         assert!(!dir.join("com.example.test.trigger.ready").exists());
+        std::env::remove_var(&key);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_exact_id_and_build_bind_the_trigger() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let id = "a/b";
+        let build = "0123456789abcdef";
+        let dir =
+            std::env::temp_dir().join(format!("aepic-harness-binding-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let trigger = dir.join("a_b.trigger");
+        let ready = dir.join("a_b.trigger.ready");
+        let result = dir.join("a_b.trigger.result");
+        let key = trigger_env_key(id, build);
+        let set_identity = |id: &str, build: &str| {
+            *IDENTITY.lock().unwrap() = Some((id.into(), "0.0.0".into(), build.into()));
+        };
+        let assert_inert = || {
+            mark_ready();
+            append_result("ok ping");
+            assert!(take_commands().is_none());
+            assert!(!ready.exists());
+            assert!(!result.exists());
+            assert_eq!(std::fs::read_to_string(&trigger).unwrap(), "invoke ping\n");
+        };
+
+        std::fs::write(&trigger, "invoke ping\n").unwrap();
+        std::env::set_var(&key, &trigger);
+        set_identity("a_b", build);
+        assert_inert();
+        set_identity(id, "fedcba9876543210");
+        assert_inert();
+
+        set_identity(id, build);
+        std::env::remove_var(&key);
+        std::env::set_var("AE_E2E_TRIGGER", &trigger);
+        assert_inert();
         std::env::remove_var("AE_E2E_TRIGGER");
+
+        std::env::set_var(&key, &trigger);
+        mark_ready();
+        append_result("ok ping");
+        assert!(ready.is_file());
+        assert_eq!(std::fs::read_to_string(&result).unwrap(), "ok ping\n");
+        std::fs::write(&trigger, "invoke pi").unwrap();
+        assert!(take_commands().is_none());
+        assert_eq!(std::fs::read_to_string(&trigger).unwrap(), "invoke pi");
+        std::fs::write(&trigger, "invoke ping\n").unwrap();
+        assert_eq!(take_commands(), Some(vec!["invoke ping".to_string()]));
+        assert!(!trigger.exists());
+        assert!(take_commands().is_none());
+        std::env::remove_var(&key);
+        reset_identity();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
