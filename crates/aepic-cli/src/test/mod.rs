@@ -7,8 +7,9 @@
 //! project's `tests/smoke.mjs` protocol assertions.
 //!
 //! Session safety contract:
-//! - one `aepic test --e2e` per machine at a time (shared AE host is
-//!   used exclusively via `$TMPDIR/aepic-e2e.lock`);
+//! - one `aepic test --e2e` per user at a time via a persistent lock
+//!   file in the Darwin user temp directory, independent of `TMPDIR`;
+//!   do not run older CLI versions in parallel;
 //! - an already-running After Effects is refused before install: the
 //!   run launches its own disposable instance, and the running check
 //!   fails closed on any `pgrep` error;
@@ -33,8 +34,6 @@
 //! - the plugin-side `session_begin` invoker refuses to run against a
 //!   project that already has content, so user work is never modified.
 
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
@@ -47,6 +46,7 @@ use crate::process_generation::Generation;
 use crate::project::ProjectConfig;
 
 mod ready;
+mod session_lock;
 use ready::wait_ready;
 
 const USAGE: &str = "\
@@ -122,7 +122,7 @@ fn unit(cfg: &ProjectConfig) -> ExitCode {
 }
 
 fn e2e(cfg: &ProjectConfig) -> ExitCode {
-    let _lock = match SessionLock::acquire() {
+    let _lock = match session_lock::acquire(&tmp_dir()) {
         Ok(lock) => lock,
         Err(e) => {
             eprintln!("error: {e}");
@@ -901,60 +901,6 @@ fn ready_timeout() -> Duration {
         .unwrap_or(READY_TIMEOUT)
 }
 
-/// Exclusive session lock for the shared AE host. Stale locks (dead
-/// pid) are reclaimed; a live holder fails the run before any change.
-struct SessionLock {
-    path: PathBuf,
-}
-
-impl SessionLock {
-    fn acquire() -> Result<Self, String> {
-        let path = tmp_dir().join("aepic-e2e.lock");
-        match Self::try_create(&path) {
-            Ok(()) => Ok(Self { path }),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                if lock_holder_alive(&path) {
-                    let pid = std::fs::read_to_string(&path)
-                        .unwrap_or_default()
-                        .trim()
-                        .to_string();
-                    return Err(format!(
-                        "another `aepic test --e2e` is running (pid {pid}); \
-                         the shared AE host is used exclusively"
-                    ));
-                }
-                let _ = std::fs::remove_file(&path);
-                Self::try_create(&path)
-                    .map(|()| Self { path })
-                    .map_err(|e| format!("e2e session lock: {e}"))
-            }
-            Err(e) => Err(format!("e2e session lock: {e}")),
-        }
-    }
-
-    fn try_create(path: &Path) -> std::io::Result<()> {
-        let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
-        writeln!(f, "{}", std::process::id())?;
-        Ok(())
-    }
-}
-
-impl Drop for SessionLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-fn lock_holder_alive(path: &Path) -> bool {
-    let Ok(content) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(pid) = content.trim().parse::<u32>() else {
-        return false;
-    };
-    pid_present(pid).unwrap_or(true)
-}
-
 #[cfg(test)]
 mod tests {
     #[cfg(target_os = "macos")]
@@ -1001,17 +947,6 @@ mod tests {
         assert!(a
             .to_string_lossy()
             .contains(&format!("aepic-e2e-run-{}-", std::process::id())));
-    }
-
-    #[test]
-    fn session_lock_excludes_concurrent_runs() {
-        let dir = std::env::temp_dir().join(format!("aepic-lock-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("aepic-e2e.lock");
-        SessionLock::try_create(&path).unwrap();
-        // Holder pid is this (live) process -> acquire must fail.
-        assert!(lock_holder_alive(&path));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // --- termination-time ownership re-verification --------------------
