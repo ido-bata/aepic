@@ -9,6 +9,16 @@ The panel also requires the run-local `<trigger>.owner` record that
 the CLI writes after verifying the launched AE generation. This does
 not distinguish duplicate panels in that same process. Rebuild the
 panel with a framework version that matches the CLI.
+
+The Starter driver allows one outstanding request at a time. It
+creates the trigger without overwriting an existing file and accepts
+one complete reply line only after the trigger is gone. If a timeout,
+unexpected response bytes, or a filesystem error makes the response
+uncertain, the driver exits without sending anything else, including
+diagnostics or session cleanup. Replies have no request IDs: these
+checks cannot detect a same-length replacement or a forged reply
+that arrives after the pre-send check.
+
 Add assertions by appending `cmd(...)` calls — `expectOk(...)` checks
 the `ok`/`err` envelope but does not unwrap the payload (parse it out
 of the result line yourself). Keep assertions non-intrusive (no focus
@@ -16,8 +26,9 @@ stealing).
 
 The name-input test requires an active comp, not just a recently used
 one. The panel must report input focus before clearing, throughout
-typing, and before clicking Create. If input cannot be verified, the
-driver runs only diagnostics, the state check, and session cleanup.
+typing, and before clicking Create. If input cannot be verified and
+the response channel is still intact, the driver runs only diagnostics,
+the state check, and session cleanup.
 Layer label checks require successful layer setup and Undo; catalog and
 negative-path checks run only if no earlier assertions failed.
 
