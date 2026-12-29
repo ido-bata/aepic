@@ -1,7 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 #[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -21,23 +21,23 @@ pub(crate) fn start_smoke(
         result,
         timeout,
         std::thread::sleep,
-        |path| fs::remove_file(path),
+        |src, dst| fs::rename(src, dst),
         verify_owner,
         smoke,
     )
 }
 
-fn start_with(
+pub(crate) fn start_with(
     trigger: &Path,
     result: &Path,
     timeout: Duration,
     mut poll_wait: impl FnMut(Duration),
-    remove: impl FnOnce(&Path) -> io::Result<()>,
+    detach: impl FnOnce(&Path, &Path) -> io::Result<()>,
     verify_owner: impl FnOnce() -> bool,
     smoke: impl FnOnce() -> bool,
 ) -> Result<bool, String> {
     let mut pong = wait_pong(trigger, result, timeout, &mut poll_wait)?;
-    handoff_with(result, &mut pong, remove)?;
+    handoff_with(result, &mut pong, detach)?;
     if !verify_owner() {
         return Err("could not verify AE ownership before smoke".into());
     }
@@ -166,37 +166,69 @@ fn verify_unlinked_pong(file: &mut File) -> Result<(), String> {
     Ok(())
 }
 
-fn handoff_with(
-    result: &Path,
-    file: &mut File,
-    remove: impl FnOnce(&Path) -> io::Result<()>,
-) -> Result<(), String> {
-    verify_pong(file)?;
-    let entry = fs::symlink_metadata(result).map_err(|e| {
-        format!(
-            "cannot inspect ping result before handoff {}: {e}",
-            result.display()
-        )
-    })?;
-    if !entry.is_file() {
+fn verify_entry(path: &Path, file: &File) -> Result<(), String> {
+    let entry = fs::symlink_metadata(path)
+        .map_err(|e| format!("cannot inspect ping result {}: {e}", path.display()))?;
+    let pinned = file
+        .metadata()
+        .map_err(|e| format!("cannot inspect pinned ping result: {e}"))?;
+    if !entry.is_file() || !pinned.is_file() {
         return Err(format!(
             "ping result is not a regular file: {}",
-            result.display()
+            path.display()
         ));
     }
     #[cfg(unix)]
-    {
-        let pinned = file
-            .metadata()
-            .map_err(|e| format!("cannot inspect pinned ping result: {e}"))?;
-        if (entry.dev(), entry.ino()) != (pinned.dev(), pinned.ino()) {
-            return Err(format!(
-                "ping result replaced before handoff: {}",
-                result.display()
-            ));
-        }
+    if (entry.dev(), entry.ino()) != (pinned.dev(), pinned.ino()) {
+        return Err(format!("ping result identity changed: {}", path.display()));
     }
-    remove(result).map_err(|e| format!("cannot clear ping result {}: {e}", result.display()))?;
+    Ok(())
+}
+
+fn handoff_with(
+    result: &Path,
+    file: &mut File,
+    detach: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<(), String> {
+    verify_pong(file)?;
+    verify_entry(result, file)?;
+    let dir = result.with_extension("handoff");
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        let mut builder = builder;
+        builder.mode(0o700);
+        builder
+    };
+    builder.create(&dir).map_err(|e| {
+        format!(
+            "cannot create ping handoff directory {}: {e}",
+            dir.display()
+        )
+    })?;
+    let retired = dir.join("pong");
+    detach(result, &retired).map_err(|e| {
+        format!(
+            "cannot detach ping result {} to {}: {e}",
+            result.display(),
+            retired.display()
+        )
+    })?;
+    verify_entry(&retired, file)?;
+    verify_pong(file)?;
+    absent(result)?;
+    fs::remove_file(&retired).map_err(|e| {
+        format!(
+            "cannot remove detached ping result {}: {e}",
+            retired.display()
+        )
+    })?;
+    fs::remove_dir(&dir).map_err(|e| {
+        format!(
+            "cannot remove ping handoff directory {}: {e}",
+            dir.display()
+        )
+    })?;
     verify_unlinked_pong(file)?;
     absent(result)
 }
@@ -347,12 +379,13 @@ mod tests {
                         _ => panic!("unexpected poll {polls}"),
                     }
                 },
-                |path| fs::remove_file(path),
+                |src, dst| fs::rename(src, dst),
                 || true,
                 || {
                     starts.set(starts.get() + 1);
                     assert!(absent(&f.trigger).is_ok());
                     assert!(absent(&f.result).is_ok());
+                    assert!(absent(&f.result.with_extension("handoff")).is_ok());
                     let response = b"ok {\"session\":\"begun\"}\n";
                     OpenOptions::new()
                         .create_new(true)
@@ -371,9 +404,9 @@ mod tests {
         }
     }
 
-    fn start_with_removal(
+    fn start_with_detach(
         f: &Fixture,
-        remove: impl FnOnce(&Path) -> io::Result<()>,
+        detach: impl FnOnce(&Path, &Path) -> io::Result<()>,
         verify_owner: impl FnOnce() -> bool,
         starts: &Cell<u32>,
     ) -> Result<bool, String> {
@@ -385,7 +418,7 @@ mod tests {
                 f.drain_ping();
                 fs::write(&f.result, PONG).unwrap();
             },
-            remove,
+            detach,
             verify_owner,
             || {
                 starts.set(starts.get() + 1);
@@ -395,40 +428,37 @@ mod tests {
     }
 
     #[test]
-    fn smoke_does_not_start_when_removal_fails_or_result_disappears() {
+    fn smoke_does_not_start_when_detach_fails_or_result_disappears() {
         for disappeared in [false, true] {
             let f = Fixture::new();
             let starts = Cell::new(0);
-            let run = start_with_removal(
+            let run = start_with_detach(
                 &f,
-                |path| {
+                |src, dst| {
                     if !disappeared {
                         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
                     }
-                    fs::remove_file(path)?;
-                    fs::remove_file(path)
+                    fs::remove_file(src)?;
+                    fs::rename(src, dst)
                 },
                 || true,
                 &starts,
             );
-            assert!(run.unwrap_err().contains("cannot clear ping result"));
+            assert!(run.unwrap_err().contains("cannot detach ping result"));
             assert_eq!(starts.get(), 0);
             assert_eq!(f.result.exists(), !disappeared);
         }
     }
 
     #[test]
-    fn smoke_does_not_start_when_a_reply_is_appended_during_removal() {
+    fn smoke_does_not_start_when_a_reply_is_appended_during_detach() {
         let f = Fixture::new();
         let starts = Cell::new(0);
-        let run = start_with_removal(
+        let run = start_with_detach(
             &f,
-            |path| {
-                OpenOptions::new()
-                    .append(true)
-                    .open(path)?
-                    .write_all(PONG)?;
-                fs::remove_file(path)
+            |src, dst| {
+                OpenOptions::new().append(true).open(src)?.write_all(PONG)?;
+                fs::rename(src, dst)
             },
             || true,
             &starts,
@@ -437,29 +467,64 @@ mod tests {
             .unwrap_err()
             .contains("ping result changed during handoff"));
         assert_eq!(starts.get(), 0);
+        assert_eq!(
+            fs::read(f.result.with_extension("handoff").join("pong")).unwrap(),
+            [PONG, PONG].concat()
+        );
     }
 
     #[cfg(unix)]
     #[test]
-    fn smoke_does_not_start_when_an_identical_replacement_is_removed() {
+    fn smoke_does_not_start_when_an_identical_replacement_is_detached() {
+        for remove_original in [false, true] {
+            let f = Fixture::new();
+            let starts = Cell::new(0);
+            let moved = f.dir.join("moved");
+            let run = start_with_detach(
+                &f,
+                |src, dst| {
+                    if remove_original {
+                        fs::remove_file(src)?;
+                    } else {
+                        fs::rename(src, &moved)?;
+                    }
+                    fs::write(src, PONG)?;
+                    fs::rename(src, dst)
+                },
+                || true,
+                &starts,
+            );
+            assert!(run.unwrap_err().contains("ping result identity changed"));
+            assert_eq!(starts.get(), 0);
+            assert_eq!(
+                fs::read(f.result.with_extension("handoff").join("pong")).unwrap(),
+                PONG
+            );
+            if !remove_original {
+                assert_eq!(fs::read(moved).unwrap(), PONG);
+            }
+        }
+    }
+
+    #[test]
+    fn smoke_does_not_start_when_handoff_directory_cannot_be_removed() {
         let f = Fixture::new();
         let starts = Cell::new(0);
-        let moved = f.dir.join("moved");
-        let run = start_with_removal(
+        let foreign = f.result.with_extension("handoff").join("foreign");
+        let run = start_with_detach(
             &f,
-            |path| {
-                fs::rename(path, &moved)?;
-                fs::write(path, PONG)?;
-                fs::remove_file(path)
+            |src, dst| {
+                fs::rename(src, dst)?;
+                fs::write(&foreign, b"keep")
             },
             || true,
             &starts,
         );
         assert!(run
             .unwrap_err()
-            .contains("original ping result is still linked"));
+            .contains("cannot remove ping handoff directory"));
         assert_eq!(starts.get(), 0);
-        assert_eq!(fs::read(moved).unwrap(), PONG);
+        assert_eq!(fs::read(foreign).unwrap(), b"keep");
     }
 
     #[cfg(unix)]
@@ -468,11 +533,11 @@ mod tests {
         let f = Fixture::new();
         let starts = Cell::new(0);
         let writer = std::cell::RefCell::new(None::<File>);
-        let run = start_with_removal(
+        let run = start_with_detach(
             &f,
-            |path| {
-                writer.replace(Some(OpenOptions::new().append(true).open(path)?));
-                fs::remove_file(path)
+            |src, dst| {
+                writer.replace(Some(OpenOptions::new().append(true).open(src)?));
+                fs::rename(src, dst)
             },
             || {
                 writer
@@ -616,11 +681,8 @@ mod tests {
         let mut pinned = File::open(&f.result).unwrap();
         fs::remove_file(&f.result).unwrap();
         let error =
-            handoff_with(&f.result, &mut pinned, |_| panic!("must not unlink")).unwrap_err();
-        assert!(
-            error.contains("cannot inspect ping result before handoff"),
-            "{error}"
-        );
+            handoff_with(&f.result, &mut pinned, |_, _| panic!("must not detach")).unwrap_err();
+        assert!(error.contains("cannot inspect ping result"), "{error}");
     }
 
     #[test]
@@ -630,7 +692,7 @@ mod tests {
         let mut pinned = File::open(&f.result).unwrap();
         fs::write(&f.result, b"ok\n").unwrap();
         let error =
-            handoff_with(&f.result, &mut pinned, |_| panic!("must not unlink")).unwrap_err();
+            handoff_with(&f.result, &mut pinned, |_, _| panic!("must not detach")).unwrap_err();
         assert!(error.contains("changed during handoff"), "{error}");
         assert_eq!(fs::read(&f.result).unwrap(), b"ok\n");
     }
@@ -644,14 +706,14 @@ mod tests {
         fs::rename(&f.result, &moved).unwrap();
         fs::create_dir(&f.result).unwrap();
         let error =
-            handoff_with(&f.result, &mut pinned, |_| panic!("must not unlink")).unwrap_err();
+            handoff_with(&f.result, &mut pinned, |_, _| panic!("must not detach")).unwrap_err();
         assert!(error.contains("not a regular file"), "{error}");
         assert!(f.result.is_dir());
     }
 
     #[cfg(unix)]
     #[test]
-    fn handoff_rejects_identical_replacement_before_unlink() {
+    fn handoff_rejects_identical_replacement_before_detach() {
         let f = Fixture::new();
         let moved = f.dir.join("moved");
         fs::write(&f.result, PONG).unwrap();
@@ -660,8 +722,8 @@ mod tests {
         fs::write(&f.result, PONG).unwrap();
 
         let error =
-            handoff_with(&f.result, &mut pinned, |_| panic!("must not unlink")).unwrap_err();
-        assert!(error.contains("replaced before handoff"), "{error}");
+            handoff_with(&f.result, &mut pinned, |_, _| panic!("must not detach")).unwrap_err();
+        assert!(error.contains("ping result identity changed"), "{error}");
         assert_eq!(fs::read(&f.result).unwrap(), PONG);
         assert_eq!(fs::read(moved).unwrap(), PONG);
     }
@@ -671,7 +733,7 @@ mod tests {
         let f = Fixture::new();
         fs::write(&f.result, PONG).unwrap();
         let mut pinned = File::open(&f.result).unwrap();
-        assert!(handoff_with(&f.result, &mut pinned, |_| Ok(())).is_err());
+        assert!(handoff_with(&f.result, &mut pinned, |_, _| Ok(())).is_err());
         assert_eq!(fs::read(&f.result).unwrap(), PONG);
     }
 
