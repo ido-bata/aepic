@@ -114,6 +114,7 @@ jobs:
               test -s src/generated/scripts.bundle.js
               if [[ "$RUNNER_OS" == macOS ]]; then
                 "$cli" test
+                cargo rustc --locked --lib --features aepic-panel/e2e -- --cfg 'feature="e2e"'
               fi
               install_dir="$STARTER_PROOF/$variant-install"
               if "$cli" build --release --install --plugins-dir "$install_dir" > "$STARTER_PROOF/$variant-build.log" 2>&1; then
