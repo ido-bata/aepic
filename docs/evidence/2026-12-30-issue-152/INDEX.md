@@ -37,6 +37,41 @@
 実 SDK ビルド・署名検証済み。作例本体は `.tmp/runs/152.CAlVrX/` の
 `preview-sample` / `properties-sample`（検証用スクラッチ。Starter 反映は別途）。
 
+## 反映に向けた計測値（同用途部品・既定値の検討材料）
+
+再現で確定した AE 純正の論理寸法。スケール判定と `ThemeMetrics`
+（`crates/aepic-core/src/host_settings/resolution.rs`）への対応を記録する。
+個別配置は本件（#152）、複数の同用途で再現した既定値の差は #149 の範囲。
+
+### スケール判定（px ≈ pt の根拠）
+
+- `main3.png` は 1366×857。高さ 857 は奇数で、2× Retina 取得が与える
+  偶数寸法と合わない → 1×（論理=画素）の可能性が高い。
+- AE 純正テキストの実測キャップ高は約 9.5〜10 px。2× なら論理約 5 pt で
+  AE の UI 文字（約 10 pt）として小さすぎる → 1× と整合。
+- したがって以下の px 値はほぼ AE の論理 pt とみなせるが、確定は
+  #93 の実機計測待ち。#149 で既定値へ反映する際の入力値として保持する。
+
+### 計測値 → ThemeMetrics 対応（scale=1 前提の候補値）
+
+| 対象 | AE 実測 | 現行既定 | 対応フィールド |
+| --- | --- | --- | --- |
+| 本文/行テキスト | Font::ui(9.5) 相当 | font_size_base 13 / small 11 | `font_size_*` |
+| タブ/見出し | Font::ui(10.0) 相当 | font_size_large 15 | `font_size_large` |
+| 行ピッチ（プロパティ） | 約 20〜21 px | row_height 24 | `row_height` |
+| 左ラベル列 | x9〜10（padding≈9） | panel_padding 12 / spacing 8 | `panel_padding`, `spacing` |
+| パネル背景 | rgb 29（0x1d1d1d） | Dark fallback bg 0x333333 | `colors.background`（実行時は AE 値で上書き） |
+| 行区切り | 1〜3 px の薄いセパレータ | `list_row` は区切りを描かない | ウィジェット構造（#149 検討） |
+
+### 注意
+
+- 色は実行時に AE ホスト設定から解決されるため既定値の変更対象外。
+  上表の背景色はオフスクリーン既定（フォールバック）の話であり、
+  実機では `native.panel_background` が優先される。
+- `list_row`・`label_chip` 等の寸法は `snapshot.metrics` を参照するため、
+  既定値を変えると全パネルの行高・文字・余白が一括で変わる。#149 で
+  複数パネルの同一差分を確認してから適用するのが安全。
+
 ## 残る視覚差・未着手
 
 - 文字グリフはフォント制約により完全一致しない（上記）。
