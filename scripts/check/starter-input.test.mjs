@@ -132,7 +132,10 @@ async function run(fault) {
     }
     if (line === "invoke comp_layer_count") return { layers: 0 };
     if (line === "invoke comp_context") return {};
-    if (line === "invoke session_end") return { closed: true };
+    if (line === "invoke session_end") {
+      if (fault === "catalog:saved") return "err E2E fixture requires an unsaved project";
+      return { closed: fault !== "catalog:close refused" };
+    }
     if (line === "invoke definitely_not_registered") return "err missing";
     if (line === "state") {
       if (fault === "catalog:pending" && faultIndex < 0) {
@@ -218,6 +221,7 @@ async function run(fault) {
     }, { context });
   });
   await assert.rejects(script.evaluate(), (error) => error === stopped);
+  assert.ok(commands.filter(line => line === "invoke session_end").length <= 1);
   return { commands, exitCode, logs, faultIndex };
 }
 
@@ -309,6 +313,16 @@ test("wait for a resolved target, then observe true to false and 3 to 4 to 0", a
   assert.deepEqual(commands.filter(line => line.startsWith("click ")).slice(4),
     ["click 45 5", "click 65 5", "click 85 5", "click 105 5", "click 125 5"]);
 });
+
+for (const fault of ["catalog:saved", "catalog:close refused"]) {
+  test(`${fault}: refuse a false pass without retrying closure`, async () => {
+    const { commands, exitCode, logs } = await run(fault);
+    assert.equal(commands.at(-1), "invoke session_end");
+    assert.equal(exitCode, 1);
+    assert.ok(logs.includes("FAIL  session_end did not confirm closure"));
+    assert.ok(!logs.some(line => line.includes("E2E PASS")));
+  });
+}
 
 for (const fault of ["catalog:ignored checkbox", "catalog:wrong view", "catalog:double"]) {
   test(`${fault}: no dependent catalog actions`, async () => {

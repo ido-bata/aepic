@@ -200,14 +200,16 @@ exercise CPUI hit-testing, actions, AEGP calls and responder-chain
 forwarding, but not menu key equivalents or OS-level event delivery
 (`key_os` covers that level). The Starter smoke test and panel guard
 both verify that name-field focus has cleared before `key_os z cmd`.
-`session_begin` refuses to run against a project that already has
-items. The Starter records the open project
-and the comp it creates, then checks their in-process identities
-before editing or closing. Editing is refused when footage, a folder,
+`session_begin` accepts only an empty, unsaved project. The Starter
+records the project and the comp it creates, then checks their
+in-process identities before editing or closing. Saving the project
+during the test blocks further edits and closure. Editing is refused
+when footage, a folder,
 or another non-comp item is active. The recent comp is accepted only
 when both AEGP and ExtendScript report no active item.
-`session_end` closes only the verified
-project, without saving. Names and paths alone do not establish
+`session_end` attempts to close the verified unsaved project without
+saving. It reports success only if AE confirms the close, and it does
+not retry. Names and paths alone do not establish
 identity, and the test never persists addresses or item IDs. AE can
 reuse all identity hints, and edits within the same comp are not
 detected. Use a disposable session and do not switch projects or

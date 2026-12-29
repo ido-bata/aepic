@@ -733,6 +733,9 @@ mod harness {
     }
 
     fn observe_empty_fixture(ctx: &AeContext, script: &ScriptContext) -> Result<(Project, Option<Comp>), String> {
+        if !scripts::is_unsaved_project(script).map_err(|e| e.to_string())? {
+            return Err("E2E fixture requires an unsaved project".into());
+        }
         let counts = scripts::ae_counts(script).map_err(|e| e.to_string())?;
         let (project, comp) = observe_fixture(ctx)?;
         if counts.items != 0.0 || counts.comps != 0.0 || comp.is_some() {
@@ -752,6 +755,9 @@ mod harness {
             observed = true;
             with_plugin_state(|state| {
                 let ctx = state.context();
+                if !scripts::is_unsaved_project(&ScriptContext::new(state.ae())).map_err(|e| e.to_string())? {
+                    return Err("E2E fixture requires an unsaved project".into());
+                }
                 let (project, comp) = observe_fixture(ctx)?;
                 if command == Command::Edit {
                     let expected = comp.as_ref().ok_or("E2E fixture composition was not observed")?;
