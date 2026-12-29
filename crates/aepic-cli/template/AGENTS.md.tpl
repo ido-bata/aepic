@@ -38,6 +38,12 @@ only to reach the catalog), the `View::Components` match branch, the
 its `catalog.rects` loop and `catalog` JSON field, the catalog block
 in `tests/smoke.mjs`, and the `assets/` sample image.
 
+**Create Null Layer** requires an active composition and a confirmed
+selection. No layers need to be selected or unlocked. If the active
+composition or selection changes between the panel's observation and
+the edit, no layer is created. A recent but inactive composition is
+not a creation target.
+
 ## Extend the panel
 
 Add a view in `src/ui.rs` or use `src/catalog.rs` as a working example.
