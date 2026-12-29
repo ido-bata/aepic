@@ -23,6 +23,11 @@ async function run(fault) {
   function reply(line) {
     commands.push(line);
     if (line === "invoke session_begin") return { session: "begun" };
+    if (line === "invoke ae_counts" && count === 0) {
+      if (fault === "baseline rejected") return "err unavailable";
+      if (fault === "baseline malformed") return "ok {";
+      if (fault === "baseline occupied") return { items: 1, comps: 1 };
+    }
     if (line === "invoke ae_counts") return { items: count, comps: fault === "wrong counts" ? 0 : count };
     if (line.startsWith("invoke new_comp ") && count === 0) {
       count++;
@@ -94,6 +99,16 @@ test("verified input reaches the create button", async () => {
   const { commands } = await run("control");
   assert.equal(commands.at(-1), "click 25 5");
 });
+
+for (const fault of ["baseline rejected", "baseline malformed", "baseline occupied"]) {
+  test(`${fault}: diagnose without changing or closing the project`, async () => {
+    const { commands, exitCode } = await run(fault);
+    assert.equal(exitCode, 1);
+    assert.deepEqual(commands, [
+      "invoke session_begin", "invoke ae_counts", "invoke comp_context", "state",
+    ]);
+  });
+}
 
 for (const fault of ["focus", "select all", "clear", "reject", "drop", "malformed",
   "final mismatch", "stale name", "changed comp", "comp rejected", "wrong counts",

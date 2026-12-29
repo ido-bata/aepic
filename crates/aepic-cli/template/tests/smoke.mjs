@@ -202,6 +202,8 @@ async function pollInvoke(name, pred, args, timeoutMs = POLL_TIMEOUT_MS) {
 const baseCounts = await invoke('ae_counts');
 if (baseCounts?.items !== 0 || baseCounts.comps !== 0) {
   console.log(`FAIL  AE project baseline is not proven empty; aborting (${JSON.stringify(baseCounts)})`);
+  await dumpContext('unsafe_baseline');
+  console.log('SKIP  session_end: refusing to close an unverified project');
   process.exit(1);
 }
 console.log(`PASS  ae_counts baseline -> ${JSON.stringify(baseCounts)}`);
