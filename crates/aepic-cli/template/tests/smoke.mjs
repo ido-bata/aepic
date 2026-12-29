@@ -94,6 +94,46 @@ function payload(res) {
   return res.startsWith('ok ') ? res.slice(3) : null;
 }
 
+// Diagnostic variant of `cmd`: replies have no request ID, so a
+// timed-out command leaves a late reply that would be misattributed
+// to the next command — the run still cannot continue and exits.
+// An `err` reply, however, is reported without counting as a
+// failure: dumpContext must not inflate the failure count.
+async function diagCmd(line) {
+  writeFileSync(trigger, line + '\n');
+  const res = await waitLine(CMD_TIMEOUT_MS);
+  if (res === null) {
+    console.log(`FAIL  ${line}  (timeout)`);
+    process.exit(1);
+  }
+  return res;
+}
+
+async function diagState() {
+  const res = await diagCmd('state');
+  try {
+    return JSON.parse(payload(res) ?? 'null');
+  } catch {
+    return null;
+  }
+}
+
+// Cross-API correlation snapshot for failure triage: the
+// ExtendScript DOM's project/active item vs the AEGP project/comp
+// signals the panel tracks, plus the panel fields a failure is
+// about.
+async function dumpContext(label) {
+  const res = await diagCmd('invoke comp_context');
+  const s = await diagState();
+  console.log(
+    `      context(${label}): ${res} | ` +
+      `state comp=${s?.comp} layer_name=${JSON.stringify(s?.layer_name)} ` +
+      `view=${s?.view} catalog_clicks=${s?.catalog?.clicks} ` +
+      `button=${JSON.stringify(s?.rects?.catalog_button)} ` +
+      `reset=${JSON.stringify(s?.rects?.catalog_reset)}`
+  );
+}
+
 async function state() {
   const res = await cmd('state');
   if (!expectOk(res, 'state')) return null;
@@ -183,6 +223,13 @@ console.log(`PASS  ae_counts baseline -> ${JSON.stringify(baseCounts)}`);
 
 // --- route A: UI input state changes ----------------------------------------
 
+// `aeInputOk` gates every AE-mutating case that depends on the typed
+// name input. When key verification fails, the destination of the
+// earlier keystrokes is unproven — dependent writes are suppressed
+// (zero writes) and only read-only diagnostics plus AE-independent
+// cases run afterwards.
+let aeInputOk = false;
+
 // Wait for published widget rects (empty on the first rendered frame).
 let snap = null;
 {
@@ -217,15 +264,50 @@ if (snap?.comp !== 'E2E Comp' || !(snap.rects?.name_input?.w > 0)) {
     }
   }
   const layerName = 'e2e-null';
+  // Ack ≠ applied: after every `key` command, poll `state` until
+  // layer_name shows the expected prefix. The first divergence is
+  // reported with its index — a dropped char, a focus loss, or a
+  // stale snapshot stay distinguishable instead of collapsing into
+  // one opaque FAIL.
   let typed = true;
-  for (const ch of layerName) {
+  for (let i = 0; i < layerName.length; i++) {
+    const ch = layerName[i];
     const res = await cmd(`key ${ch}`);
-    if (res === null || !res.startsWith('ok')) typed = false;
+    if (res === null || !res.startsWith('ok')) {
+      console.log(`FAIL  key '${ch}' (index ${i}): ${res}`);
+      failures++;
+      typed = false;
+      break;
+    }
+    const expected = layerName.slice(0, i + 1);
+    const deadline = Date.now() + POLL_TIMEOUT_MS;
+    let applied = false;
+    while (Date.now() < deadline) {
+      // diagState: a transient `err` while AE is mid-switch must not
+      // count as a failure — the divergence check below reports it.
+      const s = await diagState();
+      if (s?.layer_name === expected) {
+        applied = true;
+        break;
+      }
+      await sleep(150);
+    }
+    if (!applied) {
+      const last = await state();
+      console.log(
+        `FAIL  key '${ch}' (index ${i}): layer_name never became "${expected}" ` +
+          `(last: ${JSON.stringify(last?.layer_name)})`
+      );
+      failures++;
+      typed = false;
+      break;
+    }
   }
   const after = await state();
-  if (typed && after?.layer_name === layerName) {
+  aeInputOk = typed && after?.layer_name === layerName;
+  if (aeInputOk) {
     console.log(`PASS  typed layer name via key path -> "${after.layer_name}"`);
-  } else {
+  } else if (typed) {
     console.log(`FAIL  layer_name after typing: ${JSON.stringify(after?.layer_name)} (expected "${layerName}")`);
     failures++;
   }
@@ -237,230 +319,241 @@ if (snap?.comp !== 'E2E Comp' || !(snap.rects?.name_input?.w > 0)) {
 // ExtendScript DOM (not the AEGP API under test) confirms the layer.
 const layersBefore = await invoke('comp_layer_count');
 snap = await state();
-if (snap?.rects?.create_button?.w > 0 && layersBefore !== null && layersBefore.layers >= 0) {
-  const btn = center(snap.rects.create_button);
-  await cmd(`click ${btn.x} ${btn.y}`);
-  const created = await pollInvoke(
-    'comp_layer_count',
-    (v) => v.layers === layersBefore.layers + 1
-  );
-  if (created !== null) {
-    const names = await invoke('comp_layer_names');
-    if (names !== null && names.names.split(';').includes('e2e-null')) {
-      console.log(`PASS  create_null via UI click -> layer observed in AE (${names.names})`);
-    } else {
-      console.log(`FAIL  layer names after create: ${JSON.stringify(names)}`);
-      failures++;
-    }
-  }
+if (!aeInputOk) {
+  // Input verification failed: the destination of the earlier
+  // keystrokes is unproven, so every mutation below — the create
+  // click, invoker creates, undo, and label writes — is a dependent
+  // write and is suppressed. Read-only diagnostics still run.
+  console.log('SKIP  route B + label sections: key-input verification failed — dependent AE writes suppressed');
+  await dumpContext('input_failure');
 } else {
-  console.log('FAIL  comp_layer_count baseline unavailable');
-  failures++;
-}
-
-// Same operation through the named-invoker route.
-{
-  const res = await invoke('create_null', { name: 'E2E Invoker' });
-  if (res !== null && res.created === 'E2E Invoker') {
-    console.log('PASS  create_null invoker typed result');
-  }
-  const layers = await pollInvoke(
-    'comp_layer_count',
-    (v) => layersBefore !== null && v.layers === layersBefore.layers + 2
-  );
-  if (layers !== null) console.log('PASS  invoker-created layer observed in AE');
-}
-
-// Typed bridge with richer I/O: nested nullable object return and an
-// array parameter, both through the generated stubs.
-{
-  const info = await invoke('comp_info');
-  if (
-    info !== null &&
-    info.name === 'E2E Comp' &&
-    info.width === 320 &&
-    info.height === 240 &&
-    typeof info.layerCount === 'number' &&
-    info.layerCount >= 2
-  ) {
-    console.log(`PASS  comp_info nested object (${info.name} ${info.width}x${info.height}, ${info.layerCount} layers)`);
-  } else {
-    console.log(`FAIL  comp_info payload: ${JSON.stringify(info)}`);
-    failures++;
-  }
-  const byName = await invoke('layers_by_name', { names: ['e2e-null', 'E2E Invoker'] });
-  // Results come back in comp stack order (top layer first): 'E2E
-  // Invoker' was created after 'e2e-null', so it sits above it.
-  if (byName !== null && byName.names === 'E2E Invoker;e2e-null') {
-    console.log('PASS  layers_by_name array param');
-  } else {
-    console.log(`FAIL  layers_by_name payload: ${JSON.stringify(byName)}`);
-    failures++;
-  }
-}
-
-// --- shortcut: real undo through OS-level delivery --------------------------
-
-// `key z cmd` (PanelBackend level) stops at the responder chain and
-// cannot reach menu key equivalents; `key_os` posts a CGEvent into
-// AE's event stream where Cmd+Z resolves to the real Undo command.
-// Verified by independent DOM observation of the layer count.
-{
-  await cmd('key tab');
-  const target = layersBefore !== null ? layersBefore.layers + 1 : null;
-  if (target !== null) {
-    await cmd('key_os z cmd');
-    const undone = await pollInvoke('comp_layer_count', (v) => v.layers === target);
-    if (undone !== null) {
-      console.log('PASS  cmd+z undid the AEGP layer creation (real AE undo)');
-    }
-  }
-}
-
-// --- layer labels: UI apply + independent AE-side readback ------------------
-//
-// The previous Undo left 'e2e-null'. Add two layers below for the batch test.
-
-// Negative paths first: invalid slot and empty selection must fail
-// before any AE mutation.
-{
-  for (const label of [-256, -1, 17, 99, 263, 1.5]) {
-    const bad = await cmd(`invoke apply_label ${JSON.stringify({ label })}`);
-    if (bad?.startsWith('err ') && bad.includes('invalid label slot')) {
-      console.log(`PASS  rejected invalid slot ${label}`);
-    } else { console.log(`FAIL  invalid slot ${label}: ${bad}`); failures++; }
-  }
-
-  await invoke('select_layers', { names: [] });
-  const none = await cmd('invoke apply_label {"label":3}');
-  if (none?.startsWith('err ') && none.includes('no layers selected')) console.log('PASS  apply_label rejects empty selection');
-  else { console.log(`FAIL  apply_label empty selection: ${none}`); failures++; }
-}
-
-// Use distinct initial labels so partial undo cannot pass. The third
-// layer is an unselected control, observed through the ExtendScript DOM.
-async function checkLabelBatch() {
-  await invoke('create_null', { name: 'Second' });
-  await invoke('create_null', { name: 'Control' });
-  for (const [name, label] of [['e2e-null', 2], ['Second', 4], ['Control', 6]]) {
-    const selected = await invoke('select_layers', { names: [name] });
-    if (selected?.selected !== 1) throw new Error(`cannot select ${name}`);
-    const result = await invoke('apply_label', { label });
-    if (result?.applied !== 1) throw new Error(`cannot initialize ${name}`);
-  }
-  const before = 'Control=6;Second=4;e2e-null=2';
-  if ((await invoke('layer_labels'))?.labels !== before) throw new Error('wrong label fixture');
-  const names = ['Second', 'e2e-null'];
-  if ((await invoke('select_layers', { names }))?.selected !== 2) throw new Error('wrong selection');
-
-  async function waitSelection(expected) {
-    const deadline = Date.now() + POLL_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      const s = await state();
-      if (s?.view === 'labels' && s.layers?.length === names.length &&
-          names.every((name, i) => s.layers.some(l => l.name === name && l.label === expected[i] && !l.locked))) {
-        return s;
+  if (snap?.rects?.create_button?.w > 0 && layersBefore !== null && layersBefore.layers >= 0) {
+    const btn = center(snap.rects.create_button);
+    await cmd(`click ${btn.x} ${btn.y}`);
+    const created = await pollInvoke(
+      'comp_layer_count',
+      (v) => v.layers === layersBefore.layers + 1
+    );
+    if (created !== null) {
+      const names = await invoke('comp_layer_names');
+      if (names !== null && names.names.split(';').includes('e2e-null')) {
+        console.log(`PASS  create_null via UI click -> layer observed in AE (${names.names})`);
+      } else {
+        console.log(`FAIL  layer names after create: ${JSON.stringify(names)}`);
+        failures++;
+        await dumpContext('layer_names');
       }
-      await sleep(300);
     }
-    throw new Error(`panel did not reflect selection labels ${expected}`);
+  } else {
+    console.log('FAIL  comp_layer_count baseline unavailable');
+    failures++;
   }
 
-  await waitSelection([4, 2]);
-  for (const slot of [7, 0]) {
-    const chip = (await state())?.rects?.[`label_${slot}`];
-    if (!(chip?.w > 0 && chip.h > 0)) throw new Error(`missing chip ${slot}`);
-    const { x, y } = center(chip);
-    if (!expectOk(await cmd(`click ${x} ${y}`), 'label click')) return;
-    const expected = `Control=6;Second=${slot};e2e-null=${slot}`;
-    if (!await pollInvoke('layer_labels', v => v.labels === expected)) return;
-    await waitSelection([slot, slot]);
-    if (!expectOk(await cmd('key_os z cmd'), 'Undo')) return;
-    if (!await pollInvoke('layer_labels', v => v.labels === before)) return;
-    await waitSelection([4, 2]);
-    console.log(`PASS  slot ${slot}: both labels changed and reverted in one Undo; control unchanged`);
-  }
-}
-
-try {
-  await checkLabelBatch();
-} catch (error) {
-  console.log(`FAIL  label batch: ${error.message}`);
-  failures++;
-}
-
-// --- label request counts across editable / mixed / locked selections -----
-//
-// The apply path must touch only editable selected layers: the report's
-// applied/skipped_locked counts are the request count, and layer_labels
-// is the independent readback proving locked and unselected layers kept
-// their labels.
-async function checkLabelCounts() {
-  const mixedNames = ['Second', 'e2e-null'];
-  const restore = async () => {
-    for (const [name, label] of [['Second', 4], ['e2e-null', 2]]) {
-      await invoke('set_layer_locked', { name, locked: false });
-      await invoke('select_layers', { names: [name] });
-      await invoke('apply_label', { label });
+  // Same operation through the named-invoker route.
+  {
+    const res = await invoke('create_null', { name: 'E2E Invoker' });
+    if (res !== null && res.created === 'E2E Invoker') {
+      console.log('PASS  create_null invoker typed result');
     }
+    const layers = await pollInvoke(
+      'comp_layer_count',
+      (v) => layersBefore !== null && v.layers === layersBefore.layers + 2
+    );
+    if (layers !== null) console.log('PASS  invoker-created layer observed in AE');
+  }
+
+  // Typed bridge with richer I/O: nested nullable object return and an
+  // array parameter, both through the generated stubs.
+  {
+    const info = await invoke('comp_info');
+    if (
+      info !== null &&
+      info.name === 'E2E Comp' &&
+      info.width === 320 &&
+      info.height === 240 &&
+      typeof info.layerCount === 'number' &&
+      info.layerCount >= 2
+    ) {
+      console.log(`PASS  comp_info nested object (${info.name} ${info.width}x${info.height}, ${info.layerCount} layers)`);
+    } else {
+      console.log(`FAIL  comp_info payload: ${JSON.stringify(info)}`);
+      failures++;
+      await dumpContext('comp_info');
+    }
+    const byName = await invoke('layers_by_name', { names: ['e2e-null', 'E2E Invoker'] });
+    // Results come back in comp stack order (top layer first): 'E2E
+    // Invoker' was created after 'e2e-null', so it sits above it.
+    if (byName !== null && byName.names === 'E2E Invoker;e2e-null') {
+      console.log('PASS  layers_by_name array param');
+    } else {
+      console.log(`FAIL  layers_by_name payload: ${JSON.stringify(byName)}`);
+      failures++;
+    }
+  }
+
+  // --- shortcut: real undo through OS-level delivery --------------------------
+
+  // `key z cmd` (PanelBackend level) stops at the responder chain and
+  // cannot reach menu key equivalents; `key_os` posts a CGEvent into
+  // AE's event stream where Cmd+Z resolves to the real Undo command.
+  // Verified by independent DOM observation of the layer count.
+  {
+    await cmd('key tab');
+    const target = layersBefore !== null ? layersBefore.layers + 1 : null;
+    if (target !== null) {
+      await cmd('key_os z cmd');
+      const undone = await pollInvoke('comp_layer_count', (v) => v.layers === target);
+      if (undone !== null) {
+        console.log('PASS  cmd+z undid the AEGP layer creation (real AE undo)');
+      }
+    }
+  }
+
+  // --- layer labels: UI apply + independent AE-side readback ------------------
+  //
+  // The previous Undo left 'e2e-null'. Add two layers below for the batch test.
+
+  // Negative paths first: invalid slot and empty selection must fail
+  // before any AE mutation.
+  {
+    for (const label of [-256, -1, 17, 99, 263, 1.5]) {
+      const bad = await cmd(`invoke apply_label ${JSON.stringify({ label })}`);
+      if (bad?.startsWith('err ') && bad.includes('invalid label slot')) {
+        console.log(`PASS  rejected invalid slot ${label}`);
+      } else { console.log(`FAIL  invalid slot ${label}: ${bad}`); failures++; }
+    }
+
     await invoke('select_layers', { names: [] });
-  };
-  try {
-    // Editable single selection: exactly one request reaches AE and
-    // nothing is skipped. Control is restored to label 6 afterwards.
-    await invoke('select_layers', { names: ['Control'] });
-    const editable = await invoke('apply_label', { label: 8 });
-    if (editable?.applied !== 1 || editable?.skipped_locked !== 0) {
-      console.log(`FAIL  editable counts: ${JSON.stringify(editable)}`);
-      failures++;
-    } else {
-      console.log('PASS  editable selection: applied=1 skipped_locked=0');
-    }
-    await invoke('apply_label', { label: 6 });
-
-    // Mixed selection: Second locked, e2e-null editable. Exactly one
-    // label request must reach AE; Second's label must not move.
-    await invoke('set_layer_locked', { name: 'Second', locked: true });
-    await invoke('select_layers', { names: mixedNames });
-    const mixed = await invoke('apply_label', { label: 9 });
-    if (mixed?.applied !== 1 || mixed?.skipped_locked !== 1) {
-      console.log(`FAIL  mixed counts: ${JSON.stringify(mixed)}`);
-      failures++;
-    } else {
-      console.log('PASS  mixed selection: applied=1 skipped_locked=1');
-    }
-    if ((await invoke('layer_labels'))?.labels !== 'Control=6;Second=4;e2e-null=9') {
-      console.log('FAIL  mixed selection changed a locked or wrong layer');
-      failures++;
-    } else {
-      console.log('PASS  mixed selection: locked layer kept its label');
-    }
-
-    // All locked: zero label requests reach AE.
-    await invoke('set_layer_locked', { name: 'e2e-null', locked: true });
-    const locked = await invoke('apply_label', { label: 10 });
-    if (locked?.applied !== 0 || locked?.skipped_locked !== 2) {
-      console.log(`FAIL  all-locked counts: ${JSON.stringify(locked)}`);
-      failures++;
-    } else {
-      console.log('PASS  all-locked selection: applied=0 skipped_locked=2');
-    }
-    if ((await invoke('layer_labels'))?.labels !== 'Control=6;Second=4;e2e-null=9') {
-      console.log('FAIL  all-locked selection changed a label');
-      failures++;
-    } else {
-      console.log('PASS  all-locked selection: no label changed');
-    }
-  } finally {
-    await restore();
+    const none = await cmd('invoke apply_label {"label":3}');
+    if (none?.startsWith('err ') && none.includes('no layers selected')) console.log('PASS  apply_label rejects empty selection');
+    else { console.log(`FAIL  apply_label empty selection: ${none}`); failures++; }
   }
-}
 
-try {
-  await checkLabelCounts();
-} catch (error) {
-  console.log(`FAIL  label counts: ${error.message}`);
-  failures++;
+  // Use distinct initial labels so partial undo cannot pass. The third
+  // layer is an unselected control, observed through the ExtendScript DOM.
+  async function checkLabelBatch() {
+    await invoke('create_null', { name: 'Second' });
+    await invoke('create_null', { name: 'Control' });
+    for (const [name, label] of [['e2e-null', 2], ['Second', 4], ['Control', 6]]) {
+      const selected = await invoke('select_layers', { names: [name] });
+      if (selected?.selected !== 1) throw new Error(`cannot select ${name}`);
+      const result = await invoke('apply_label', { label });
+      if (result?.applied !== 1) throw new Error(`cannot initialize ${name}`);
+    }
+    const before = 'Control=6;Second=4;e2e-null=2';
+    if ((await invoke('layer_labels'))?.labels !== before) throw new Error('wrong label fixture');
+    const names = ['Second', 'e2e-null'];
+    if ((await invoke('select_layers', { names }))?.selected !== 2) throw new Error('wrong selection');
+
+    async function waitSelection(expected) {
+      const deadline = Date.now() + POLL_TIMEOUT_MS;
+      while (Date.now() < deadline) {
+        const s = await state();
+        if (s?.view === 'labels' && s.layers?.length === names.length &&
+            names.every((name, i) => s.layers.some(l => l.name === name && l.label === expected[i] && !l.locked))) {
+          return s;
+        }
+        await sleep(300);
+      }
+      throw new Error(`panel did not reflect selection labels ${expected}`);
+    }
+
+    await waitSelection([4, 2]);
+    for (const slot of [7, 0]) {
+      const chip = (await state())?.rects?.[`label_${slot}`];
+      if (!(chip?.w > 0 && chip.h > 0)) throw new Error(`missing chip ${slot}`);
+      const { x, y } = center(chip);
+      if (!expectOk(await cmd(`click ${x} ${y}`), 'label click')) return;
+      const expected = `Control=6;Second=${slot};e2e-null=${slot}`;
+      if (!await pollInvoke('layer_labels', v => v.labels === expected)) return;
+      await waitSelection([slot, slot]);
+      if (!expectOk(await cmd('key_os z cmd'), 'Undo')) return;
+      if (!await pollInvoke('layer_labels', v => v.labels === before)) return;
+      await waitSelection([4, 2]);
+      console.log(`PASS  slot ${slot}: both labels changed and reverted in one Undo; control unchanged`);
+    }
+  }
+
+  try {
+    await checkLabelBatch();
+  } catch (error) {
+    console.log(`FAIL  label batch: ${error.message}`);
+    failures++;
+  }
+
+  // --- label request counts across editable / mixed / locked selections -----
+  //
+  // The apply path must touch only editable selected layers: the report's
+  // applied/skipped_locked counts are the request count, and layer_labels
+  // is the independent readback proving locked and unselected layers kept
+  // their labels.
+  async function checkLabelCounts() {
+    const mixedNames = ['Second', 'e2e-null'];
+    const restore = async () => {
+      for (const [name, label] of [['Second', 4], ['e2e-null', 2]]) {
+        await invoke('set_layer_locked', { name, locked: false });
+        await invoke('select_layers', { names: [name] });
+        await invoke('apply_label', { label });
+      }
+      await invoke('select_layers', { names: [] });
+    };
+    try {
+      // Editable single selection: exactly one request reaches AE and
+      // nothing is skipped. Control is restored to label 6 afterwards.
+      await invoke('select_layers', { names: ['Control'] });
+      const editable = await invoke('apply_label', { label: 8 });
+      if (editable?.applied !== 1 || editable?.skipped_locked !== 0) {
+        console.log(`FAIL  editable counts: ${JSON.stringify(editable)}`);
+        failures++;
+      } else {
+        console.log('PASS  editable selection: applied=1 skipped_locked=0');
+      }
+      await invoke('apply_label', { label: 6 });
+
+      // Mixed selection: Second locked, e2e-null editable. Exactly one
+      // label request must reach AE; Second's label must not move.
+      await invoke('set_layer_locked', { name: 'Second', locked: true });
+      await invoke('select_layers', { names: mixedNames });
+      const mixed = await invoke('apply_label', { label: 9 });
+      if (mixed?.applied !== 1 || mixed?.skipped_locked !== 1) {
+        console.log(`FAIL  mixed counts: ${JSON.stringify(mixed)}`);
+        failures++;
+      } else {
+        console.log('PASS  mixed selection: applied=1 skipped_locked=1');
+      }
+      if ((await invoke('layer_labels'))?.labels !== 'Control=6;Second=4;e2e-null=9') {
+        console.log('FAIL  mixed selection changed a locked or wrong layer');
+        failures++;
+      } else {
+        console.log('PASS  mixed selection: locked layer kept its label');
+      }
+
+      // All locked: zero label requests reach AE.
+      await invoke('set_layer_locked', { name: 'e2e-null', locked: true });
+      const locked = await invoke('apply_label', { label: 10 });
+      if (locked?.applied !== 0 || locked?.skipped_locked !== 2) {
+        console.log(`FAIL  all-locked counts: ${JSON.stringify(locked)}`);
+        failures++;
+      } else {
+        console.log('PASS  all-locked selection: applied=0 skipped_locked=2');
+      }
+      if ((await invoke('layer_labels'))?.labels !== 'Control=6;Second=4;e2e-null=9') {
+        console.log('FAIL  all-locked selection changed a label');
+        failures++;
+      } else {
+        console.log('PASS  all-locked selection: no label changed');
+      }
+    } finally {
+      await restore();
+    }
+  }
+
+  try {
+    await checkLabelCounts();
+  } catch (error) {
+    console.log(`FAIL  label counts: ${error.message}`);
+    failures++;
+  }
 }
 
 // --- components catalog ----------------------------------------------------
@@ -542,6 +635,7 @@ try {
         if (!ok) {
           console.log('FAIL  expected exactly one catalog click');
           failures++;
+          await dumpContext('catalog_click');
         } else if (await clickRect('catalog_reset') && (await state())?.catalog?.clicks === 0) {
           console.log('PASS  catalog counter increments and resets');
         } else {

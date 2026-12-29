@@ -121,6 +121,24 @@ export function compLayerNames(): string {
 }
 
 /**
+ * Active item's name and type, or null when no project/item is active.
+ * The ExtendScript-DOM counterpart to the AEGP comp the panel tracks —
+ * e2e correlates the two because they can diverge (MRU comp vs active
+ * item, multi-project sessions).
+ */
+export function activeItemInfo(): { name: string; type: string } | null {
+  var project = app.project;
+  if (!project) return null;
+  var item = project.activeItem;
+  if (!item) return null;
+  var type = "unknown";
+  if (item instanceof CompItem) type = "comp";
+  else if (item instanceof FootageItem) type = "footage";
+  else if (item instanceof FolderItem) type = "folder";
+  return { name: String(item.name), type: type };
+}
+
+/**
  * Active comp summary, or null when no comp is active. Exercises the
  * bridge's nested-object + nullable return path.
  */
