@@ -43,8 +43,8 @@
 ヒットテスト用のクリック判定（整列・オーディオ・エフェクト&プリセット、
 プレビューの各トランスポートボタン、コンポジションビューアの各プリセット
 カード）を試験内で確認済み。実 SDK ビルド・署名検証済み。作例本体は
-`.tmp/runs/152.CAlVrX/` の `preview-sample` / `properties-sample` /
-`compview-sample`（検証用スクラッチ。Starter 反映は別途）。
+[`samples/`](samples/README.md) に scaffold ソース一式を同梱
+（`preview` / `properties` / `compview`。Starter 反映は別途）。
 
 ## 反映に向けた計測値（同用途部品・既定値の検討材料）
 
