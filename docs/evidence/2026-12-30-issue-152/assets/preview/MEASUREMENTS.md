@@ -22,10 +22,10 @@ Panel bg `#1d1d1d` (rgb 29). All positions below are canvas px (origin = crop to
 
 ## Comparison metrics (253×47)
 
-- meanDiff 3.23, px>60: 187/11891 — residual is almost entirely the text
+- meanDiff 2.45, px>60: 165/11891 — residual is almost entirely the text
   glyphs: CPUI 0.1.4 offscreen uses the platform font; the AE font is
   recorded but not applied (documented limitation). Geometry/spacing/colors
   are matched.
 - An earlier revision of this record reported meanDiff 9.57 because the
   offscreen BMP was decoded bottom-up; the corrected top-down decode gives
-  3.23.
+  2.45 (component-based rewrite, per-button canvases).

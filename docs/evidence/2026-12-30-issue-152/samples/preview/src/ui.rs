@@ -3,9 +3,17 @@
 //! The panel reproduces the visible region of the native Preview panel
 //! captured in `.tmp/93-ae/main3.png`: the tab strip (panel name plus
 //! the tab-menu glyph) and the five transport buttons, with the
-//! surrounding separators. All geometry is drawn in one canvas at the
-//! reference pixel scale so the offscreen capture can be compared
-//! 1:1 against the native crop.
+//! surrounding separators.
+//!
+//! Structure follows the reusable parts rather than one fixed canvas:
+//! chrome (background, separators, tab title) is painted by plain
+//! canvases, while each transport control is its own `ui.canvas`
+//! element whose bounds are the hit region — a click can only reach
+//! the button that was drawn under the pointer, and the heading area
+//! above the transport row fires nothing.
+//!
+//! Reference crop: `main3.png` x1113..1365, y51..97 (253x47 px).
+//! The 2 px dock separator at x1111..1112 is frame chrome, not panel.
 
 use aepic_core::plugin::PluginState;
 use aepic_panel::host_settings::HostSettings;
@@ -15,14 +23,11 @@ use cpui::{App, Color, FillRule, Font, Path, Rect, Theme, Ui};
 use crate::generated::config::PLUGIN_MATCH_NAME;
 
 /// Reference crop: `main3.png` x1113..1365, y51..97 (253x47 px).
-/// The 2 px dock separator at x1111..1112 is frame chrome, not panel.
 const W: f32 = 253.0;
 const H: f32 = 47.0;
 
 const BG: u32 = 0x1d1d1d;
 const EDGE: u32 = 0x1f1f1f;
-const SEP_TOP: u32 = 0x030303;
-const SEP_BOTTOM: u32 = 0x000000;
 const TAB_TEXT: u32 = 0xf2f2f2;
 const ICON: Color = Color {
     r: 1.0,
@@ -39,6 +44,12 @@ const MENU: Color = Color {
     b: 1.0,
     a: 0.50,
 };
+
+/// Vertical bands: header (tab strip + top separators), transport row,
+/// bottom separator block.
+const HEADER_H: f32 = 22.0; // y0..22
+const ROW_H: f32 = 20.0; // y22..42 — transport buttons
+const EDGE_H: f32 = 5.0; // y42..47 — bottom separator block
 
 /// Transport button order in the native panel.
 const ORDER: [Transport; 5] = [
@@ -70,22 +81,25 @@ impl Transport {
     }
 }
 
-/// Ink-center x of each transport glyph in canvas coordinates, and the
-/// y center shared by all five (measured from `main3.png`).
-const ICON_CENTERS: [(f32, f32); 5] = [
-    (41.5, 32.0),
-    (60.0, 32.0),
-    (79.5, 32.0),
-    (99.5, 32.0),
-    (118.5, 32.0),
-];
+/// Each transport button is a 19x20 canvas; centers sit on the native
+/// ~19.25 px pitch starting at x41.5 (ink centers measured from
+/// `main3.png`; per-glyph ink offsets inside the 14 px icon box are
+/// reproduced by the glyph paths themselves).
+const BUTTON_W: f32 = 19.0;
+const BUTTON_H: f32 = ROW_H;
+const BUTTON_GAP: f32 = 0.25;
+const BUTTONS_X: f32 = 32.0; // first canvas left edge -> center 41.5
 
-/// Side length of each icon's 36x36 design box in canvas pixels.
+/// Side length of each icon's 36x36 design box inside a button canvas.
 const ICON_BOX: f32 = 14.0;
 
 struct Fields {
     playing: bool,
     last: &'static str,
+    /// Per-button fire counts, for hit-region proofs.
+    fires: [u32; 5],
+    /// Last frame's button rects.
+    rects: [Rect; 5],
 }
 
 impl Default for Fields {
@@ -93,6 +107,8 @@ impl Default for Fields {
         Self {
             playing: false,
             last: "none",
+            fires: [0; 5],
+            rects: [Rect::default(); 5],
         }
     }
 }
@@ -107,9 +123,9 @@ fn icon_point(x: f32, y: f32, bx: f32, by: f32, size: f32) -> (f32, f32) {
     (bx + x / 36.0 * size, by + y / 36.0 * size)
 }
 
-fn bar(p: &mut cpui::Painter<'_>, x: f32, y: f32, w: f32, h: f32, bx: f32, by: f32, size: f32) {
-    let (x0, y0) = icon_point(x, y, bx, by, size);
-    let (x1, y1) = icon_point(x + w, y + h, bx, by, size);
+fn bar(p: &mut cpui::Painter<'_>, x: f32, y: f32, w: f32, h: f32, b: (f32, f32, f32)) {
+    let (x0, y0) = icon_point(x, y, b.0, b.1, b.2);
+    let (x1, y1) = icon_point(x + w, y + h, b.0, b.1, b.2);
     p.rect(Rect::new(x0, y0, x1 - x0, y1 - y0), ICON);
 }
 
@@ -127,35 +143,36 @@ fn tri(p: &mut cpui::Painter<'_>, pts: &[(f32, f32)], bx: f32, by: f32, size: f3
     p.fill_path(&path, FillRule::NonZero, ICON);
 }
 
-/// Draws one transport glyph. `kind` selects the AE design; `Play`
-/// renders as Pause while `playing` is set (the native swap).
-fn draw_transport(p: &mut cpui::Painter<'_>, kind: Transport, playing: bool, cx: f32, cy: f32) {
+/// Draws one transport glyph inside a `BUTTON_W`x`BUTTON_H` canvas.
+/// `kind` selects the AE design; `Play` renders as Pause while
+/// `playing` is set (the native swap).
+fn draw_transport(p: &mut cpui::Painter<'_>, kind: Transport, playing: bool) {
     let s = ICON_BOX;
-    let bx = cx - s / 2.0;
-    let by = cy - s / 2.0;
+    let bx = (BUTTON_W - s) / 2.0;
+    let by = (BUTTON_H - s) / 2.0;
     match kind {
         Transport::FirstFrame => {
-            bar(p, 6.0, 8.0, 4.0, 18.0, bx, by, s);
+            bar(p, 6.0, 8.0, 4.0, 18.0, (bx, by, s));
             tri(p, &[(13.0, 17.0), (29.131, 8.064), (29.131, 25.936)], bx, by, s);
         }
         Transport::PreviousFrame => {
             tri(p, &[(19.5, 8.0), (3.0, 17.0), (19.131, 25.936)], bx, by, s);
-            bar(p, 24.0, 8.0, 4.0, 18.0, bx, by, s);
+            bar(p, 24.0, 8.0, 4.0, 18.0, (bx, by, s));
         }
         Transport::Play if playing => {
-            bar(p, 10.0, 8.0, 5.0, 18.0, bx, by, s);
-            bar(p, 21.0, 8.0, 5.0, 18.0, bx, by, s);
+            bar(p, 10.0, 8.0, 5.0, 18.0, (bx, by, s));
+            bar(p, 21.0, 8.0, 5.0, 18.0, (bx, by, s));
         }
         Transport::Play => {
             tri(p, &[(8.5, 8.064), (27.0, 17.0), (11.114, 25.936)], bx, by, s);
         }
         Transport::NextFrame => {
-            bar(p, 6.0, 8.0, 4.0, 18.0, bx, by, s);
+            bar(p, 6.0, 8.0, 4.0, 18.0, (bx, by, s));
             tri(p, &[(15.114, 8.064), (31.0, 17.0), (14.5, 25.936)], bx, by, s);
         }
         Transport::LastFrame => {
             tri(p, &[(7.114, 8.064), (23.0, 17.0), (6.869, 25.936)], bx, by, s);
-            bar(p, 26.0, 8.0, 4.0, 18.0, bx, by, s);
+            bar(p, 26.0, 8.0, 4.0, 18.0, (bx, by, s));
         }
     }
 }
@@ -170,44 +187,61 @@ fn draw_tab_menu(p: &mut cpui::Painter<'_>, x: f32) {
     }
 }
 
-impl App for Fields {
-    fn ui(&mut self, ui: &mut Ui<'_>) {
-        let playing = self.playing;
-        let response = ui.canvas(W, H).paint(move |p| {
-            p.rect(Rect::new(0.0, 0.0, W, H), color(BG));
-            p.rect(Rect::new(0.0, 0.0, W, 2.0), color(SEP_TOP));
-            p.rect(Rect::new(0.0, 2.0, W, 1.0), color(EDGE));
-            p.rect(Rect::new(0.0, 43.0, W, 4.0), color(SEP_BOTTOM));
-            p.text(Font::ui(9.5), (9.0, 5.0), "プレビュー", color(TAB_TEXT));
-            draw_tab_menu(p, 66.0);
-            for (i, kind) in ORDER.iter().enumerate() {
-                let (cx, cy) = ICON_CENTERS[i];
-                draw_transport(p, *kind, playing, cx, cy);
-            }
-        });
-        if response.clicked() {
-            if let Some((x, _y)) = ui.pointer() {
-                self.press(x);
-            }
-        }
+/// Header band (y0..22): background, top/bottom separators of the tab
+/// strip, panel title and the tab-menu glyph.
+fn paint_header(p: &mut cpui::Painter<'_>) {
+    p.rect(Rect::new(0.0, 0.0, W, HEADER_H), color(BG));
+    for (i, hex) in [0x030303u32, 0x080808, EDGE].iter().enumerate() {
+        p.rect(Rect::new(0.0, i as f32, W, 1.0), color(*hex));
+    }
+    p.text(Font::ui(9.5), (9.0, 5.0), "プレビュー", color(TAB_TEXT));
+    draw_tab_menu(p, 66.0);
+}
+
+/// Bottom band (y42..47): the separator block under the transport row.
+fn paint_bottom(p: &mut cpui::Painter<'_>) {
+    p.rect(Rect::new(0.0, 0.0, W, EDGE_H), color(BG));
+    for (i, hex) in [0x1e1e1eu32, 0x070707, 0x000000, 0x000000, 0x101010]
+        .iter()
+        .enumerate()
+    {
+        p.rect(Rect::new(0.0, i as f32, W, 1.0), color(*hex));
     }
 }
 
-impl Fields {
-    fn press(&mut self, x: f32) {
-        // Transport glyph centers are ~19.25 px apart starting at 41.5.
-        let index = ((x - 41.5) / 19.25).round() as isize;
-        if !(0..5).contains(&index) {
-            self.last = "outside";
-            return;
-        }
-        match ORDER[index as usize] {
-            Transport::Play => {
-                self.playing = !self.playing;
-                self.last = if self.playing { "pause" } else { "play" };
-            }
-            kind => self.last = kind.name(),
-        }
+impl App for Fields {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        let playing = self.playing;
+        ui.column().w(W).h(H).bg(color(BG)).children(|ui| {
+            ui.canvas(W, HEADER_H).paint(paint_header);
+            ui.row()
+                .h(ROW_H)
+                .pl(BUTTONS_X)
+                .gap(BUTTON_GAP)
+                .children(|ui| {
+                    for (i, kind) in ORDER.iter().enumerate() {
+                        let response = ui
+                            .canvas(BUTTON_W, BUTTON_H)
+                            .paint(move |p| draw_transport(p, *kind, playing));
+                        self.rects[i] = response.rect();
+                        if response.clicked() {
+                            self.fires[i] += 1;
+                            self.last = match kind {
+                                Transport::Play => {
+                                    self.playing = !self.playing;
+                                    if self.playing {
+                                        "pause"
+                                    } else {
+                                        "play"
+                                    }
+                                }
+                                kind => kind.name(),
+                            };
+                        }
+                    }
+                });
+            ui.canvas(W, EDGE_H).paint(paint_bottom);
+        });
     }
 }
 

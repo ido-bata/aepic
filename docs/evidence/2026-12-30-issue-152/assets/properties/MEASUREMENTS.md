@@ -30,7 +30,7 @@ separator above the panel.
   4.93 -> 4.84).
 
 ## Comparison metrics (253×104)
-- meanDiff 4.87, max 225, px>60: 763/26312
+- meanDiff 4.17, max 225, px>60: 736/26312
 - (Top-down BMP decode; an earlier bottom-up decode reported 4.84 — the
   panel is vertically near-uniform so the flip barely moved the score.)
 - Residual is almost entirely text glyphs: CPUI 0.1.4 offscreen uses

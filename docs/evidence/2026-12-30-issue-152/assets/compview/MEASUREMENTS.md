@@ -18,42 +18,49 @@ the right. Text rows below (y355+) are outside this crop.
   x709 `(28)`, x710 `(41,41,41)`, x711 `(22,22,22)`. Reproduced as 1 px
   columns over the panel bg.
 
-## Preset cards — shared 4-band rounded border
+## Preset cards — whole-card native crops
 
-All cards share the same border measured at mid-height, outside → inside:
+Each card is reproduced as a single `ui.image` whose bitmap is a measured
+crop of the native capture covering the **entire card** — border bands,
+rounded corners, interior preset artwork and the 1 px anti-aliased edge
+ring. This keeps the non-obvious native frame shapes pixel exact:
 
-| offset | color | role |
-| --- | --- | --- |
-| 0 | `rgb(6,6,6)` | dark outer edge |
-| 1 | `rgb(78,80,82)` | mid band |
-| 2 | `rgb(140,142,144)` | bright inner line |
-| 3 | `rgb(30,32,34)` | inner shadow |
-| 4+ | panel bg `rgb(14)` | interior (thumbnail sits on it) |
+- border groove ≈ 5 bands `[dark≈6, mid≈80, hi≈143, shadow≈28, dark≈10]`
+  plus AA, **not mirrored** between top and bottom edges;
+- the right column shares frame columns x334..339 (dark/mid/bright/
+  shadow/dark/AA) continuous over the card zone;
+- the upper-right card has a custom bright left edge (x241..245) and is
+  open at the bottom where the lower-right card's top border continues;
+- the lower-right card's top border starts at y20 on its left portion
+  (the upper-right card overlaps the shared edge zone).
 
-Corner radius ≈ 5 px (nested rounded-rect fills, radius −1 per inset).
+Card placements (canvas px, image bounds = hit region):
 
-### Left card
-- Outer bounds abs x524..621, y274..335 → canvas x9,y4,w98,h62.
+| card | placement | size | native crop |
+| --- | --- | --- | --- |
+| left preset | x8, y4 | 100×64 | abs x523..623, y274..338 |
+| right top preset | x240, y4 | 100×16 | abs x755..855, y274..290 |
+| right bottom preset | x222, y20 | 118×48 | abs x737..855, y290..338 |
 
-### Right lower card (thumbnail preset)
-- Outer bounds abs x738..852, y291..335 → canvas x223,y21,w115,h45.
+Assets: `samples/compview/assets/card-*.png.b64` (lossless PNG, base64).
 
-### Right upper preset box
-- Outer bounds abs x756..854, y274..294 → canvas x241,y4,w99,h21.
-- Sits above the lower card's right portion; shares its right edge.
+## Residual
 
-## Residual (not reproduced)
+None measurable: meanDiff 0.033, px>10: 0/26250 (top-down BMP decode).
+The only sub-threshold difference is ±1 LSB rounding on a handful of
+edge pixels.
 
-- **Preset thumbnail illustrations** — each card interior holds a small
-  composed graphic (diagonal guide + monitor glyph on the left; a busier
-  composition thumbnail on the right). These are content imagery, not UI
-  chrome; reproduced as flat panel bg.
-- **Fine border anti-aliasing** at corners and 1 px band edges — sub-pixel
-  differences remain.
+## Hit-region verification (offscreen test)
+
+`compview_cards_capture` asserts each card's response rect equals its
+drawn bounds and that clicks on the scrollbar track, the gaps/margins
+fire nothing while clicks inside each card fire exactly that card —
+replacing the previous single-canvas x-only `press()` that ignored y
+and fired on vertical margins.
 
 ## Comparison metrics (350×75)
 
-- meanDiff 6.81, max 146, px>60: 1237/26250 (top-down BMP decode).
-- Residual concentrates in the card interiors (thumbnail illustrations)
-  and thin border anti-aliasing — the achievable ceiling for this region
-  without reproducing the preset artwork.
+- meanDiff 0.033, max channel delta ≤ ~2, px>10: 0/26250.
+- Earlier revisions (painted 4-band borders + interior-only crops)
+  measured 6.81 → 4.54 → 0.03 as the border model was replaced by
+  whole-card native crops.

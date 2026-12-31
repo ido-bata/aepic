@@ -59,18 +59,65 @@ fn properties_panel_capture() {
     assert_eq!(fields.last, "none");
     capture("before", &target);
 
-    // Content rows record their region; outside clicks are ignored.
-    click(&mut ctx, &mut target, &mut fields, 18.0, 51.0);
+    // Row rects are the drawn bands: align y43..60, audio y64..81,
+    // effects y85..101, all stopping at x240 before the strip.
+    let (align, audio, fx) = (fields.rects[0], fields.rects[1], fields.rects[2]);
+    assert_eq!(
+        (align.y, align.y + align.h),
+        (43.0, 60.0),
+        "align row band"
+    );
+    assert_eq!(
+        (audio.y, audio.y + audio.h),
+        (64.0, 81.0),
+        "audio row band"
+    );
+    assert_eq!((fx.y, fx.y + fx.h), (85.0, 101.0), "fx row band");
+    for rect in [align, audio, fx] {
+        assert_eq!(rect.x, 0.0);
+        assert_eq!(rect.x + rect.w, ROW_W);
+    }
+
+    // Same x, different y: x=15 hits whichever row band contains y.
+    click(&mut ctx, &mut target, &mut fields, 15.0, 51.0);
     assert_eq!(fields.last, "align");
+    assert_eq!(fields.fires, [1, 0, 0]);
 
-    click(&mut ctx, &mut target, &mut fields, 30.0, 72.0);
+    click(&mut ctx, &mut target, &mut fields, 15.0, 72.0);
     assert_eq!(fields.last, "audio");
+    assert_eq!(fields.fires, [1, 1, 0]);
 
-    click(&mut ctx, &mut target, &mut fields, 60.0, 93.0);
+    click(&mut ctx, &mut target, &mut fields, 15.0, 93.0);
     assert_eq!(fields.last, "effects_presets");
+    assert_eq!(fields.fires, [1, 1, 1]);
 
-    click(&mut ctx, &mut target, &mut fields, 200.0, 20.0);
-    assert_eq!(fields.last, "outside");
+    // Margins and non-row bands fire nothing: tab strip area, the
+    // gaps between rows, separator blocks, the strip column and the
+    // area right of the last row's text.
+    for (x, y) in [
+        (15.0, 20.0),  // tab strip / header margin
+        (100.0, 30.0), // header margin
+        (15.0, 62.0),  // separator block between row 1 and 2
+        (200.0, 42.0), // separator block 1 right side
+        (245.0, 72.0), // right-edge strip over the audio row
+        (245.0, 51.0), // right-edge strip over the align row
+        (120.0, 102.0), // bottom edge band
+        (15.0, 59.0),  // last row-1 row still fires align (boundary)
+    ] {
+        let before = fields.fires;
+        click(&mut ctx, &mut target, &mut fields, x, y);
+        if (x, y) == (15.0, 59.0) {
+            assert_eq!(fields.fires[0], before[0] + 1, "row edge y59");
+        } else {
+            assert_eq!(fields.fires, before, "click ({x},{y}) fired a row");
+        }
+    }
+    assert_eq!(fields.fires[0], 2, "align fired once per row-band click");
+
+    // A second click on the same row fires exactly once more — no
+    // double-counting inside one press.
+    click(&mut ctx, &mut target, &mut fields, 20.0, 50.0);
+    assert_eq!(fields.fires[0], 3);
 
     capture("after", &target);
 }

@@ -59,16 +59,57 @@ fn preview_header_capture() {
     assert!(!fields.playing);
     capture("before", &target);
 
-    // Transport row: play toggles to pause; others record their name.
-    click(&mut ctx, &mut target, &mut fields, 79.5, 32.0);
+    // Each button's hit rect is its own drawn canvas: y22..42, on the
+    // 19.25 px pitch starting at x32.
+    let expected = [
+        (32.0, 51.0),
+        (51.25, 70.25),
+        (70.5, 89.5),
+        (89.75, 108.75),
+        (109.0, 128.0),
+    ];
+    for (i, (x0, x1)) in expected.iter().enumerate() {
+        let r = fields.rects[i];
+        assert_eq!((r.x, r.w), (*x0, x1 - x0));
+        assert_eq!((r.y, r.h), (22.0, 20.0));
+    }
+
+    // Header area (old bug: (80,10) counted as play) and separators
+    // fire nothing.
+    for (x, y) in [
+        (80.0, 10.0),  // heading strip
+        (20.0, 1.0),   // top separator
+        (150.0, 44.0), // bottom separator
+        (51.1, 32.0),  // 0.15 px gap between buttons
+        (200.0, 32.0), // empty transport area right of last button
+    ] {
+        click(&mut ctx, &mut target, &mut fields, x, y);
+        assert_eq!(fields.fires, [0; 5], "click ({x},{y}) must not fire");
+    }
+    assert_eq!(fields.last, "none");
+
+    // One click per button, at its measured center.
+    let centers = [41.5, 60.75, 80.0, 99.25, 118.5];
+    for (i, cx) in centers.iter().enumerate() {
+        click(&mut ctx, &mut target, &mut fields, *cx, 32.0);
+        assert_eq!(fields.fires[i], 1, "button {i} must fire once");
+    }
     assert!(fields.playing);
-    assert_eq!(fields.last, "pause");
+    assert_eq!(fields.last, "last_frame");
     capture("playing", &target);
 
+    // Same button clicked again fires exactly once more.
     click(&mut ctx, &mut target, &mut fields, 41.5, 32.0);
-    assert_eq!(fields.last, "first_frame");
-    assert!(fields.playing);
+    assert_eq!(fields.fires[0], 2);
+    click(&mut ctx, &mut target, &mut fields, 41.5, 32.0);
+    assert_eq!(fields.fires[0], 3);
 
-    click(&mut ctx, &mut target, &mut fields, 200.0, 20.0);
-    assert_eq!(fields.last, "outside");
+    // Back to the stopped state: the capture must match `before`.
+    click(&mut ctx, &mut target, &mut fields, 80.0, 32.0);
+    assert!(!fields.playing);
+    capture("after", &target);
+
+    let before = std::fs::read("before.bmp").unwrap();
+    let after = std::fs::read("after.bmp").unwrap();
+    assert_eq!(before, after, "stopped state must render identically");
 }

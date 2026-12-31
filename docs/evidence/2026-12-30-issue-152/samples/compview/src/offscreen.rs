@@ -59,15 +59,55 @@ fn compview_cards_capture() {
     assert_eq!(fields.last, "none");
     capture("before", &target);
 
-    // Each preset card records its region; outside clicks are ignored.
-    click(&mut ctx, &mut target, &mut fields, 40.0, 30.0);
+    // Each card's hit rect is its own drawn bounds (whole-card image
+    // incl. the anti-aliased edge ring).
+    let expected = [
+        (8.0, 4.0, 100.0, 64.0),
+        (240.0, 4.0, 100.0, 16.0),
+        (222.0, 20.0, 118.0, 48.0),
+    ];
+    for (i, (x, y, w, h)) in expected.iter().enumerate() {
+        let r = fields.rects[i];
+        assert_eq!((r.x, r.y, r.w, r.h), (*x, *y, *w, *h), "card {i}");
+    }
+
+    // Outside clicks fire nothing: the scrollbar track, the gap between
+    // the left card and the track, the panel margins, and the strip
+    // below the cards. (The old x-only press fired on the y-margins.)
+    for (x, y) in [
+        (170.0, 40.0), // track
+        (120.0, 40.0), // gap between left card and track
+        (280.0, 2.0),  // top margin
+        (349.0, 70.0), // right margin
+        (5.0, 40.0),   // left margin
+        (200.0, 70.0), // bottom margin
+    ] {
+        click(&mut ctx, &mut target, &mut fields, x, y);
+        assert_eq!(fields.fires, [0; 3], "click ({x},{y}) must not fire");
+    }
+    assert_eq!(fields.last, "none");
+
+    // One click per card, inside its artwork area.
+    click(&mut ctx, &mut target, &mut fields, 58.0, 35.0);
     assert_eq!(fields.last, "preset_left");
+    assert_eq!(fields.fires, [1, 0, 0]);
 
-    click(&mut ctx, &mut target, &mut fields, 280.0, 30.0);
-    assert_eq!(fields.last, "preset_right");
+    click(&mut ctx, &mut target, &mut fields, 280.0, 14.0);
+    assert_eq!(fields.last, "preset_right_top");
+    assert_eq!(fields.fires, [1, 1, 0]);
 
-    click(&mut ctx, &mut target, &mut fields, 180.0, 30.0);
-    assert_eq!(fields.last, "outside");
+    click(&mut ctx, &mut target, &mut fields, 280.0, 48.0);
+    assert_eq!(fields.last, "preset_right_bottom");
+    assert_eq!(fields.fires, [1, 1, 1]);
+
+    // Boundary clicks just inside each card still fire; just outside
+    // the bottom edge does not.
+    click(&mut ctx, &mut target, &mut fields, 50.0, 66.0);
+    assert_eq!(fields.fires[0], 2);
+    click(&mut ctx, &mut target, &mut fields, 50.0, 69.0);
+    assert_eq!(fields.fires[0], 2, "below left card must not fire");
+    click(&mut ctx, &mut target, &mut fields, 10.0, 30.0);
+    assert_eq!(fields.fires[0], 3, "left border of card must fire");
 
     capture("after", &target);
 }
