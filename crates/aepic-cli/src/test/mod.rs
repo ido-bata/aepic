@@ -499,6 +499,9 @@ fn run_smoke(cfg: &ProjectConfig, trigger: &Path, until: Instant) -> Result<(), 
 struct AeCandidate {
     pid: u32,
     generation: Option<Generation>,
+    /// The `.app` bundle this instance was launched from — the target
+    /// of the graceful quit Apple Event.
+    app: PathBuf,
     expected_exe: PathBuf,
     /// `ps -o lstart` captured at confirmation; a reused pid reports a
     /// different start time and fails re-verification.
@@ -512,6 +515,7 @@ impl AeCandidate {
         Self {
             pid,
             generation: Generation::capture(pid),
+            app: ae_app.to_path_buf(),
             expected_exe: ae_app.join("Contents/MacOS/After Effects"),
             started: process_started(pid, until).unwrap_or_default(),
             log: log.to_path_buf(),
@@ -814,11 +818,42 @@ fn signal_ae(ae: &AeCandidate, sig: &str, until: Instant) -> bool {
             .is_some_and(|generation| generation.signal(number))
 }
 
-/// Requests termination with `SIGTERM`, which does not guarantee a
-/// clean Adobe shutdown. Escalation to `SIGKILL` requires fresh proof.
+/// The AE main-process list contains exactly this run's candidate —
+/// the precondition for addressing a bundle-level Apple Event without
+/// risk of resolving to a sibling instance.
+fn single_ae_instance(ae: &AeCandidate, until: Instant) -> bool {
+    matches!(ae_pids(until), Ok(pids) if pids == [ae.pid])
+}
+
+/// One OS-mediated polite quit request: `tell application "<bundle>"
+/// to quit`, the same Apple Event ae-a8n's terminate path uses,
+/// addressed to the recorded `.app` rather than a name that could
+/// resolve to a different install. Sent at most once per run — a
+/// stalled quit (modal prompt, slow teardown) escalates to signals
+/// instead of being re-requested. AE may still raise its own dialogs;
+/// nothing here confirms them.
+fn request_graceful_quit(ae: &AeCandidate, until: Instant) -> bool {
+    let app = ae.app.to_string_lossy().replace('"', "\\\"");
+    Instant::now() < until
+        && child::status(
+            Command::new("osascript")
+                .arg("-e")
+                .arg(format!("tell application \"{app}\" to quit")),
+            phase_until(until, PROBE_TIMEOUT),
+        )
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// Requests a graceful quit first, then `SIGTERM`/`SIGKILL` escalation.
+/// The Apple Event is sent only while ownership and the single-instance
+/// census both hold, exactly once; every signal still requires fresh
+/// ownership proof, and an uncertain exit observation never escalates.
 fn quit_ae(ae: &AeCandidate, until: Instant) -> QuitOutcome {
     quit_with(
         || ae.still_owned(until),
+        || single_ae_instance(ae, until),
+        || request_graceful_quit(ae, until),
         |sig| signal_ae(ae, sig, until),
         |timeout| wait_pid_exit(ae.pid, phase_until(until, timeout)),
     )
@@ -826,16 +861,28 @@ fn quit_ae(ae: &AeCandidate, until: Instant) -> QuitOutcome {
 
 #[derive(Debug, PartialEq, Eq)]
 enum QuitOutcome {
+    /// Exited after the graceful quit Apple Event, before any signal.
+    Graceful,
     GoneAfterTerm,
     GoneAfterKill,
     Unconfirmed,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn quit_with(
     mut owned: impl FnMut() -> bool,
+    mut single: impl FnMut() -> bool,
+    mut graceful: impl FnMut() -> bool,
     mut signal: impl FnMut(&str) -> bool,
     mut exited: impl FnMut(Duration) -> Option<bool>,
 ) -> QuitOutcome {
+    if owned() && single() && graceful() {
+        match exited(QUIT_GRACE) {
+            Some(true) => return QuitOutcome::Graceful,
+            None => return QuitOutcome::Unconfirmed,
+            Some(false) => {}
+        }
+    }
     for (sig, timeout, outcome) in [
         ("TERM", QUIT_GRACE, QuitOutcome::GoneAfterTerm),
         ("KILL", QUIT_FORCE_WAIT, QuitOutcome::GoneAfterKill),
@@ -871,7 +918,7 @@ struct E2eSession {
 
 fn completion_code(failed: bool, quit: Option<QuitOutcome>) -> ExitCode {
     match (failed, quit) {
-        (false, None) => ExitCode::SUCCESS,
+        (false, None) | (false, Some(QuitOutcome::Graceful)) => ExitCode::SUCCESS,
         (false, Some(QuitOutcome::GoneAfterTerm)) => ExitCode::from(2),
         _ => ExitCode::FAILURE,
     }
@@ -905,6 +952,7 @@ impl E2eSession {
         };
         let quit_label = match quit {
             None => "not needed",
+            Some(QuitOutcome::Graceful) => "gone after graceful quit",
             Some(QuitOutcome::GoneAfterTerm) => "gone after TERM; clean shutdown not verified",
             Some(QuitOutcome::GoneAfterKill) => "gone after KILL",
             Some(QuitOutcome::Unconfirmed) => "unconfirmed",
@@ -1156,6 +1204,7 @@ mod tests {
         AeCandidate {
             pid: 601,
             generation: None,
+            app: PathBuf::from("/Applications/AE.app"),
             expected_exe: PathBuf::from("/Applications/AE.app/Contents/MacOS/After Effects"),
             started: started.to_string(),
             log: PathBuf::from("/nonexistent/run/ae-stderr.log"),
@@ -1181,11 +1230,14 @@ mod tests {
         assert!(candidate.ownership_lost.get());
         let mut signals = Vec::new();
         let mut checks = 0;
+        let census_clear = true;
         let quit = quit_with(
             || {
                 checks += 1;
                 checks == 1
             },
+            || census_clear,
+            || census_clear,
             |sig| {
                 signals.push(sig.to_owned());
                 true
@@ -1194,12 +1246,16 @@ mod tests {
         );
         assert_eq!(quit, QuitOutcome::Unconfirmed);
         assert_eq!(checks, 1);
-        assert_eq!(signals, ["TERM"]);
+        assert!(signals.is_empty());
     }
 
     #[test]
     fn term_is_a_distinct_non_success_outcome() {
         assert_eq!(completion_code(false, None), ExitCode::SUCCESS);
+        assert_eq!(
+            completion_code(false, Some(QuitOutcome::Graceful)),
+            ExitCode::SUCCESS
+        );
         assert_eq!(
             completion_code(false, Some(QuitOutcome::GoneAfterTerm)),
             ExitCode::from(2)
@@ -1265,8 +1321,11 @@ mod tests {
     fn quit_does_not_signal_without_stderr_proof() {
         let ae = candidate_without_generation("generation");
         let mut sent = Vec::new();
+        let census_clear = true;
         let outcome = quit_with(
             || ae.reverify(true, &[], Some("generation")),
+            || census_clear,
+            || panic!("must not request a graceful quit without ownership"),
             |sig| {
                 sent.push(sig.to_owned());
                 true
@@ -1280,18 +1339,25 @@ mod tests {
     #[test]
     fn quit_requires_proof_and_observed_exit() {
         let check = |ownership: &[bool],
-                     send_ok: bool,
+                     single: bool,
+                     graceful_ok: bool,
                      exits: &[bool],
                      expected_signals: &[&str],
                      expected_result: QuitOutcome| {
             let mut ownership = ownership.iter().copied();
             let mut exits = exits.iter().copied();
             let mut sent = Vec::new();
+            let mut graceful_sent = 0;
             let result = quit_with(
                 || ownership.next().expect("unexpected ownership check"),
+                || single,
+                || {
+                    graceful_sent += 1;
+                    graceful_ok
+                },
                 |sig| {
                     sent.push(sig.to_owned());
-                    send_ok
+                    true
                 },
                 |_| Some(exits.next().expect("unexpected exit wait")),
             );
@@ -1299,38 +1365,89 @@ mod tests {
             assert_eq!(sent, expected_signals);
             assert!(ownership.next().is_none(), "missing ownership check");
             assert!(exits.next().is_none(), "missing exit wait");
+            (graceful_sent, result)
         };
 
-        check(&[false], true, &[], &[], QuitOutcome::Unconfirmed);
+        // Ownership lost before anything: no quit request, no signal.
         check(
-            &[true, false],
+            &[false, false],
             true,
-            &[false],
-            &["TERM"],
+            true,
+            &[],
+            &[],
             QuitOutcome::Unconfirmed,
         );
-        check(
-            &[true],
+        // Graceful request accepted and the process exits in grace.
+        let (n, r) = check(&[true], true, true, &[true], &[], QuitOutcome::Graceful);
+        assert_eq!(n, 1);
+        assert_eq!(completion_code(false, Some(r)), ExitCode::SUCCESS);
+        // A sibling AE instance defeats the census: the Apple Event is
+        // never addressed and termination falls back to signals.
+        let (n, _) = check(
+            &[true, true],
+            false,
             true,
             &[true],
             &["TERM"],
             QuitOutcome::GoneAfterTerm,
         );
+        assert_eq!(n, 0);
+        // The quit request itself failing to send also falls back.
         check(
             &[true, true],
             true,
+            false,
+            &[true],
+            &["TERM"],
+            QuitOutcome::GoneAfterTerm,
+        );
+        // Graceful grace expires: escalate once, never resend the quit.
+        let (n, _) = check(
+            &[true, true],
+            true,
+            true,
             &[false, true],
+            &["TERM"],
+            QuitOutcome::GoneAfterTerm,
+        );
+        assert_eq!(n, 1);
+        check(
+            &[true, true, true],
+            true,
+            true,
+            &[false, false, true],
             &["TERM", "KILL"],
             QuitOutcome::GoneAfterKill,
         );
-        check(&[true], false, &[], &["TERM"], QuitOutcome::Unconfirmed);
-        check(
-            &[true, true],
+        // Ownership lost during the graceful wait: zero further sends.
+        let (n, _) = check(
+            &[true, false],
             true,
-            &[false, false],
+            true,
+            &[false],
+            &[],
+            QuitOutcome::Unconfirmed,
+        );
+        assert_eq!(n, 1);
+        // Graceful grace expires and both escalations time out.
+        check(
+            &[true, true, true],
+            true,
+            true,
+            &[false, false, false],
             &["TERM", "KILL"],
             QuitOutcome::Unconfirmed,
         );
+        // A failed send is not retried, and signals still need proof.
+        let (n, _) = check(
+            &[true, false],
+            true,
+            false,
+            &[],
+            &[],
+            QuitOutcome::Unconfirmed,
+        );
+        assert_eq!(n, 1);
     }
 
     // --- fd-based ownership proof -------------------------------------
