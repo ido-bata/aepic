@@ -42,8 +42,10 @@ pub struct CatalogState {
     pub clicks: u32,
     /// Image fit mode: 0 = contain, 1 = stretch, 2 = cover.
     pub fit: usize,
-    /// Last operation-group button pressed: index into [`OP_ACTIONS`].
-    pub op: usize,
+    /// Last operation-group button pressed: index into [`OP_ACTIONS`],
+    /// `None` until the first press so "no operation yet" stays
+    /// distinct from an applied one.
+    pub op: Option<usize>,
     /// Selected preset card, if any.
     pub preset: Option<usize>,
     /// Widget rects for offscreen tests and the e2e boundary.
@@ -67,7 +69,7 @@ impl Default for CatalogState {
             tab: 0,
             clicks: 0,
             fit: 0,
-            op: 0,
+            op: None,
             preset: None,
             #[cfg(any(test, feature = "e2e"))]
             rects: Vec::new(),
@@ -75,17 +77,9 @@ impl Default for CatalogState {
     }
 }
 
-const SELECT_OPTIONS: [(usize, &str); 3] = [
-    (0, "Compact"),
-    (1, "Comfortable"),
-    (2, "Spacious"),
-];
+const SELECT_OPTIONS: [(usize, &str); 3] = [(0, "Compact"), (1, "Comfortable"), (2, "Spacious")];
 
-const FIT_OPTIONS: [(usize, &str); 3] = [
-    (0, "Contain"),
-    (1, "Stretch"),
-    (2, "Cover"),
-];
+const FIT_OPTIONS: [(usize, &str); 3] = [(0, "Contain"), (1, "Stretch"), (2, "Cover")];
 
 const TAB_OPTIONS: [(usize, &str); 2] = [(0, "Overview"), (1, "Details")];
 
@@ -192,12 +186,9 @@ fn fields_section(ui: &mut Ui<'_>) {
             ("Frame rate", "24", "fps"),
             ("Resolution", "1920 × 1080", "px"),
         ] {
-            ui.row().w_fill().items_center().children(|ui| {
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
                 ui.text(name).text_sm();
-                ui.text(value)
-                    .text_sm()
-                    .w_fill()
-                    .text_align(cpui::Align::End);
+                ui.text(value).text_sm().w(72).text_align(cpui::Align::End);
                 ui.text(unit).text_sm().muted();
             });
         }
@@ -229,14 +220,13 @@ fn layout_section(ui: &mut Ui<'_>) {
             };
             card.gap(2).children(|ui| {
                 ui.text(format!("Cell {i}")).text_sm();
-                ui.text("auto-fit").text_sm().muted();
             });
         }
     });
     ui.row().gap(8).flex_wrap().children(|ui| {
-        ui.text("Row items flow left to right,").text_sm();
-        ui.text("wrapping when narrow,").text_sm();
-        ui.text("with gap() as spacing.").text_sm().muted();
+        for label in ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"] {
+            ui.text(label).text_sm();
+        }
     });
 }
 
@@ -244,18 +234,14 @@ fn layout_section(ui: &mut Ui<'_>) {
 /// box, stretch ignores it, cover fills the box and crops the overflow.
 fn media_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
     section(ui, "Media", "");
-    #[allow(unused_variables)]
-    let (_, row) = ui
-        .row()
-        .w_fill()
-        .gap(8)
-        .items_center()
-        .children_with_response(|ui| {
-            ui.select(&mut s.fit, &FIT_OPTIONS).w(160);
-            ui.text("fit mode").text_sm().muted();
-        });
-    #[cfg(any(test, feature = "e2e"))]
-    s.rects.push(("catalog_fit_select".into(), row.rect()));
+    ui.row().w_fill().gap(8).items_center().children(|ui| {
+        ui.text("Fit").text_sm();
+        let select = ui.select(&mut s.fit, &FIT_OPTIONS).w(160).response();
+        #[cfg(any(test, feature = "e2e"))]
+        s.rects.push(("catalog_fit_select".into(), select.rect()));
+        #[cfg(not(any(test, feature = "e2e")))]
+        let _ = select;
+    });
 
     let Some(bmp) = sample_bitmap() else {
         ui.text("sample.png failed to decode").text_sm().muted();
@@ -288,11 +274,15 @@ fn operations_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
             #[cfg(any(test, feature = "e2e"))]
             s.rects.push((format!("catalog_op_{i}"), button.rect()));
             if button.clicked() {
-                s.op = i;
+                s.op = Some(i);
             }
         }
     });
-    ui.text(format!("Last: {}", OP_ACTIONS[s.op].0)).text_sm().muted();
+    let last = s.op.map_or_else(
+        || "Last: —".to_string(),
+        |i| format!("Last: {}", OP_ACTIONS[i].0),
+    );
+    ui.text(last).text_sm().muted();
 }
 
 /// Preset thumbnails are self-painted motifs (no image asset), so each
@@ -417,9 +407,9 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
             ui.radio(&mut s.radio, 0u8, "Draft");
             ui.radio(&mut s.radio, 1u8, "Review");
         });
-        ui.row().w_fill().gap(8).items_center().children(|ui| {
+        ui.row().gap(8).items_center().children(|ui| {
+            ui.text("Density").text_sm();
             ui.select(&mut s.select, &SELECT_OPTIONS).w(160);
-            ui.text("select").text_sm().muted();
         });
     });
 
@@ -435,15 +425,21 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         #[cfg(not(feature = "e2e"))]
         let _ = resp;
         ui.row().gap(8).items_center().children(|ui| {
+            ui.text("Count").text_sm();
             ui.number_input(&mut s.count, 1.0..=99.0).w(80);
             ui.text("1–99").text_sm().muted();
         });
-        ui.row().w_fill().gap(8).items_center().children(|ui| {
-            let _slider = ui.slider(&mut s.level, 0.0..=100.0).w_fill().response();
-            #[cfg(any(test, feature = "e2e"))]
-            s.rects.push(("catalog_slider".into(), _slider.rect()));
-            ui.text(format!("{:.0}", s.level)).text_sm().muted();
-        });
+        ui.row()
+            .w_fill()
+            .max_w(360.0)
+            .gap(8)
+            .items_center()
+            .children(|ui| {
+                let _slider = ui.slider(&mut s.level, 0.0..=100.0).w_fill().response();
+                #[cfg(any(test, feature = "e2e"))]
+                s.rects.push(("catalog_slider".into(), _slider.rect()));
+                ui.text(format!("{:.0}", s.level)).text_sm().muted();
+            });
     });
 
     section_heading(ui, "Navigation & data");
@@ -472,9 +468,6 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         let mut off = false;
         ui.checkbox(&mut off, "Disabled checkbox");
         ghost_button(ui, "Disabled button", None, true);
-        ui.text("A disabled container dims everything inside it.")
-            .text_sm()
-            .muted();
     });
     ui.text("Empty state example:").text_sm().muted();
     ui.card().children(|ui| {
@@ -556,7 +549,13 @@ mod tests {
 
         /// Opens the fit select's popup and clicks option `index`,
         /// operating the real selection UI rather than writing `fit`.
-        fn choose_fit(&mut self, ctx: &mut Context, target: &mut Offscreen, index: usize, row: Rect) {
+        fn choose_fit(
+            &mut self,
+            ctx: &mut Context,
+            target: &mut Offscreen,
+            index: usize,
+            row: Rect,
+        ) {
             self.click_at(ctx, target, row.x + 16.0, row.y + row.h / 2.0);
             self.settle(ctx, target, 2);
             // The option list floats 4px off the select: below it when it
@@ -605,6 +604,8 @@ mod tests {
 
     #[test]
     fn slider_remains_visible_and_interactive_as_panel_resizes() {
+        // The slider row is capped at 360pt, so its width grows with the
+        // panel until the cap and then holds — never exceeding the panel.
         let mut previous_width = 0.0;
         for width in [230.0, 360.0, 640.0] {
             let mut gallery = Gallery::default();
@@ -705,7 +706,7 @@ mod tests {
                 "{width}: {op:?}"
             );
             gallery.click(&mut ctx, &mut target, "catalog_op_1");
-            assert_eq!(gallery.0.op, 1, "{width}pt");
+            assert_eq!(gallery.0.op, Some(1), "{width}pt");
             let op0 = gallery.rect("catalog_op_0");
             assert!(op0.y >= 0.0, "{width}pt: op group scrolled away {op0:?}");
 
@@ -722,10 +723,8 @@ mod tests {
             for i in 0..3 {
                 for j in i + 1..3 {
                     let (a, b) = (cards[i], cards[j]);
-                    let overlap = a.x < b.x + b.w
-                        && b.x < a.x + a.w
-                        && a.y < b.y + b.h
-                        && b.y < a.y + a.h;
+                    let overlap =
+                        a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
                     assert!(!overlap, "{width}pt: cards {i}/{j} overlap {a:?} {b:?}");
                 }
             }
@@ -765,21 +764,55 @@ mod tests {
             gallery.click(&mut ctx, &mut target, "catalog_preset_1");
             assert_eq!(gallery.0.preset, Some(1), "{width}pt: reselect");
 
-            // A click in the gap below a card — outside every card rect
-            // but inside the viewport — changes nothing.
+            // A click in a gap beside or below the cards — outside every
+            // card rect but inside the viewport — changes nothing. If no
+            // gap is on screen, scroll until one is; the click must
+            // actually land in the visible gap at every width.
             gallery.settle(&mut ctx, &mut target, 2);
-            let cards = card_rects(&gallery);
-            let height = target.snapshot().height as f32;
-            let gap_point = cards.iter().find_map(|r| {
-                let (x, y) = (r.x + r.w / 2.0, r.y + r.h + 2.0);
-                let inside_card = cards
-                    .iter()
-                    .any(|c| x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h);
-                (y > 0.0 && y < height && !inside_card).then_some((x, y))
+            let mut gap_point = None;
+            for _ in 0..12 {
+                let cards = card_rects(&gallery);
+                let (width_f, height) = (
+                    target.snapshot().width as f32,
+                    target.snapshot().height as f32,
+                );
+                let inside = |x: f32, y: f32| {
+                    cards
+                        .iter()
+                        .any(|c| x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h)
+                };
+                // Horizontal gap between two cards on the same row.
+                'outer: for (i, a) in cards.iter().enumerate() {
+                    for b in &cards[i + 1..] {
+                        if (a.y - b.y).abs() < 1.0 {
+                            let (x, y) = (a.x + a.w + (b.x - a.x - a.w) / 2.0, a.y + a.h / 2.0);
+                            if x > 0.0 && x < width_f && y > 0.0 && y < height && !inside(x, y) {
+                                gap_point = Some((x, y));
+                                break 'outer;
+                            }
+                        }
+                    }
+                }
+                // Vertical gap just below a card row.
+                if gap_point.is_none() {
+                    for r in &cards {
+                        let (x, y) = (r.x + r.w / 2.0, r.y + r.h + 4.0);
+                        if x > 0.0 && x < width_f && y > 0.0 && y < height && !inside(x, y) {
+                            gap_point = Some((x, y));
+                            break;
+                        }
+                    }
+                }
+                if gap_point.is_some() {
+                    break;
+                }
+                ctx.input.pointer = Some((30.0, 30.0));
+                ctx.input.scroll = 120.0;
+                ctx.frame(&mut target, &mut gallery);
+            }
+            let (gx, gy) = gap_point.unwrap_or_else(|| {
+                panic!("{width}pt: no visible gap beside or below the preset cards")
             });
-            let Some((gx, gy)) = gap_point else {
-                continue;
-            };
             ctx.input.pointer = Some((gx, gy));
             ctx.input.down = true;
             ctx.input.pressed = true;
