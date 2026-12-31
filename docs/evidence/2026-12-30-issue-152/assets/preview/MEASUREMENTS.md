@@ -22,10 +22,15 @@ Panel bg `#1d1d1d` (rgb 29). All positions below are canvas px (origin = crop to
 
 ## Comparison metrics (253×47)
 
-- meanDiff 2.45, px>60: 165/11891 — residual is almost entirely the text
-  glyphs: CPUI 0.1.4 offscreen uses the platform font; the AE font is
+- meanDiff 3.29, px>30: 646/11891（IconName グリフへ置換後）。
+- 残差は文字グリフに加え、トランスポートアイコンの形状差を含む:
+  純正は独自の棒＋三角グリフ、aepic は配布可能な `cpui::IconName`
+  （SkipBack/Rewind/Play/Pause/FastForward/SkipForward）を同じ
+  19.25 px ピッチ・同じ中心に配置する。監査指摘により純正由来の
+  トレース素材は同梱しない。
+- CPUI 0.1.4 offscreen uses the platform font; the AE font is
   recorded but not applied (documented limitation). Geometry/spacing/colors
   are matched.
 - An earlier revision of this record reported meanDiff 9.57 because the
   offscreen BMP was decoded bottom-up; the corrected top-down decode gives
-  2.45 (component-based rewrite, per-button canvases).
+  the current value (component-based rewrite, per-button canvases).

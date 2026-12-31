@@ -59,8 +59,7 @@ fn compview_cards_capture() {
     assert_eq!(fields.last, "none");
     capture("before", &target);
 
-    // Each card's hit rect is its own drawn bounds (whole-card image
-    // incl. the anti-aliased edge ring).
+    // Each card's hit rect is its own drawn bounds.
     let expected = [
         (8.0, 4.0, 100.0, 64.0),
         (240.0, 4.0, 100.0, 16.0),
@@ -88,26 +87,51 @@ fn compview_cards_capture() {
     assert_eq!(fields.last, "none");
 
     // One click per card, inside its artwork area.
+    let before_pixels = target.snapshot().pixels.clone();
     click(&mut ctx, &mut target, &mut fields, 58.0, 35.0);
     assert_eq!(fields.last, "preset_left");
     assert_eq!(fields.fires, [1, 0, 0]);
+    assert_eq!(fields.selected, Some(0));
+    // Selection is a visual state: the card's border turns accent.
+    let mut changed = false;
+    for y in 3..10usize {
+        for x in 8..108usize {
+            let i = y * W as usize + x;
+            if target.snapshot().pixels[i] != before_pixels[i] {
+                changed = true;
+            }
+        }
+    }
+    assert!(changed, "selected card must paint a different border");
 
     click(&mut ctx, &mut target, &mut fields, 280.0, 14.0);
     assert_eq!(fields.last, "preset_right_top");
     assert_eq!(fields.fires, [1, 1, 0]);
+    assert_eq!(fields.selected, Some(1), "selection moves, not adds");
 
     click(&mut ctx, &mut target, &mut fields, 280.0, 48.0);
     assert_eq!(fields.last, "preset_right_bottom");
     assert_eq!(fields.fires, [1, 1, 1]);
+    assert_eq!(fields.selected, Some(2));
+
+    // Clicking the selected card again deselects it.
+    click(&mut ctx, &mut target, &mut fields, 280.0, 48.0);
+    assert_eq!(fields.selected, None);
+    assert_eq!(fields.fires, [1, 1, 2]);
+
+    // Re-select card 0 for the boundary checks below.
+    click(&mut ctx, &mut target, &mut fields, 58.0, 35.0);
+    assert_eq!(fields.selected, Some(0));
+    assert_eq!(fields.fires, [2, 1, 2]);
 
     // Boundary clicks just inside each card still fire; just outside
     // the bottom edge does not.
     click(&mut ctx, &mut target, &mut fields, 50.0, 66.0);
-    assert_eq!(fields.fires[0], 2);
+    assert_eq!(fields.fires[0], 3);
     click(&mut ctx, &mut target, &mut fields, 50.0, 69.0);
-    assert_eq!(fields.fires[0], 2, "below left card must not fire");
+    assert_eq!(fields.fires[0], 3, "below left card must not fire");
     click(&mut ctx, &mut target, &mut fields, 10.0, 30.0);
-    assert_eq!(fields.fires[0], 3, "left border of card must fire");
+    assert_eq!(fields.fires[0], 4, "left border of card must fire");
 
     capture("after", &target);
 }

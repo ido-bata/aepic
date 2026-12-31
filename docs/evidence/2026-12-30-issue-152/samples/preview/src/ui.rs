@@ -18,7 +18,7 @@
 use aepic_core::plugin::PluginState;
 use aepic_panel::host_settings::HostSettings;
 use aepic_sys::AEGP_GlobalRefcon;
-use cpui::{App, Color, FillRule, Font, Path, Rect, Theme, Ui};
+use cpui::{App, Color, Font, IconName, Rect, Theme, Ui};
 
 use crate::generated::config::PLUGIN_MATCH_NAME;
 
@@ -82,15 +82,15 @@ impl Transport {
 }
 
 /// Each transport button is a 19x20 canvas; centers sit on the native
-/// ~19.25 px pitch starting at x41.5 (ink centers measured from
-/// `main3.png`; per-glyph ink offsets inside the 14 px icon box are
-/// reproduced by the glyph paths themselves).
+/// ~19.25 px pitch starting at x41.5 (positions measured from
+/// `main3.png`). The glyphs are the distributable `cpui::IconName`
+/// set — no traced or captured artwork ships in the sample.
 const BUTTON_W: f32 = 19.0;
 const BUTTON_H: f32 = ROW_H;
 const BUTTON_GAP: f32 = 0.25;
 const BUTTONS_X: f32 = 32.0; // first canvas left edge -> center 41.5
 
-/// Side length of each icon's 36x36 design box inside a button canvas.
+/// Side length of each icon's design box inside a button canvas.
 const ICON_BOX: f32 = 14.0;
 
 struct Fields {
@@ -117,63 +117,16 @@ fn color(hex: u32) -> Color {
     Color::hex(hex)
 }
 
-/// Maps one point of the 36x36 AE icon design space into a `size`x`size`
-/// box whose top-left is `(x, y)` in canvas coordinates.
-fn icon_point(x: f32, y: f32, bx: f32, by: f32, size: f32) -> (f32, f32) {
-    (bx + x / 36.0 * size, by + y / 36.0 * size)
-}
-
-fn bar(p: &mut cpui::Painter<'_>, x: f32, y: f32, w: f32, h: f32, b: (f32, f32, f32)) {
-    let (x0, y0) = icon_point(x, y, b.0, b.1, b.2);
-    let (x1, y1) = icon_point(x + w, y + h, b.0, b.1, b.2);
-    p.rect(Rect::new(x0, y0, x1 - x0, y1 - y0), ICON);
-}
-
-fn tri(p: &mut cpui::Painter<'_>, pts: &[(f32, f32)], bx: f32, by: f32, size: f32) {
-    let mut path = Path::new();
-    for (i, &(sx, sy)) in pts.iter().enumerate() {
-        let (x, y) = icon_point(sx, sy, bx, by, size);
-        if i == 0 {
-            path.move_to(x, y);
-        } else {
-            path.line_to(x, y);
-        }
-    }
-    path.close();
-    p.fill_path(&path, FillRule::NonZero, ICON);
-}
-
-/// Draws one transport glyph inside a `BUTTON_W`x`BUTTON_H` canvas.
-/// `kind` selects the AE design; `Play` renders as Pause while
-/// `playing` is set (the native swap).
-fn draw_transport(p: &mut cpui::Painter<'_>, kind: Transport, playing: bool) {
-    let s = ICON_BOX;
-    let bx = (BUTTON_W - s) / 2.0;
-    let by = (BUTTON_H - s) / 2.0;
+/// The distributable icon for each transport control. `Play` renders
+/// as Pause while `playing` is set (the native swap).
+fn transport_icon(kind: Transport, playing: bool) -> IconName {
     match kind {
-        Transport::FirstFrame => {
-            bar(p, 6.0, 8.0, 4.0, 18.0, (bx, by, s));
-            tri(p, &[(13.0, 17.0), (29.131, 8.064), (29.131, 25.936)], bx, by, s);
-        }
-        Transport::PreviousFrame => {
-            tri(p, &[(19.5, 8.0), (3.0, 17.0), (19.131, 25.936)], bx, by, s);
-            bar(p, 24.0, 8.0, 4.0, 18.0, (bx, by, s));
-        }
-        Transport::Play if playing => {
-            bar(p, 10.0, 8.0, 5.0, 18.0, (bx, by, s));
-            bar(p, 21.0, 8.0, 5.0, 18.0, (bx, by, s));
-        }
-        Transport::Play => {
-            tri(p, &[(8.5, 8.064), (27.0, 17.0), (11.114, 25.936)], bx, by, s);
-        }
-        Transport::NextFrame => {
-            bar(p, 6.0, 8.0, 4.0, 18.0, (bx, by, s));
-            tri(p, &[(15.114, 8.064), (31.0, 17.0), (14.5, 25.936)], bx, by, s);
-        }
-        Transport::LastFrame => {
-            tri(p, &[(7.114, 8.064), (23.0, 17.0), (6.869, 25.936)], bx, by, s);
-            bar(p, 26.0, 8.0, 4.0, 18.0, (bx, by, s));
-        }
+        Transport::FirstFrame => IconName::SkipBack,
+        Transport::PreviousFrame => IconName::Rewind,
+        Transport::Play if playing => IconName::Pause,
+        Transport::Play => IconName::Play,
+        Transport::NextFrame => IconName::FastForward,
+        Transport::LastFrame => IconName::SkipForward,
     }
 }
 
@@ -220,9 +173,16 @@ impl App for Fields {
                 .gap(BUTTON_GAP)
                 .children(|ui| {
                     for (i, kind) in ORDER.iter().enumerate() {
-                        let response = ui
-                            .canvas(BUTTON_W, BUTTON_H)
-                            .paint(move |p| draw_transport(p, *kind, playing));
+                        let response = ui.canvas(BUTTON_W, BUTTON_H).paint(move |p| {
+                            let s = ICON_BOX;
+                            let r = Rect::new(
+                                (BUTTON_W - s) / 2.0,
+                                (BUTTON_H - s) / 2.0,
+                                s,
+                                s,
+                            );
+                            p.icon(transport_icon(*kind, playing), r, ICON);
+                        });
                         self.rects[i] = response.rect();
                         if response.clicked() {
                             self.fires[i] += 1;

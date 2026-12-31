@@ -1,30 +1,21 @@
-//! CPUI panel UI — AE 2026 Composition-viewer preset cards reproduction
-//! (#152).
+//! CPUI panel UI — preset-card picker inspired by the AE 2026
+//! composition viewer capture (#152).
 //!
-//! Reproduces the preset-card region of the native composition viewer
-//! captured in `.tmp/93-ae/main3.png`. Structure follows reusable parts:
-//! the backdrop (panel bg + scrollbar track) is one canvas, and each
-//! preset card is a real `ui.image` element placed by
-//! `ui.overlay(Place::At)` — the float layer's bounds are the card's
-//! drawn bounds, so a click lands on the card under the pointer and the
-//! margins between cards fire nothing.
-//!
-//! Each card image is a measured crop of the native capture covering
-//! the full card — border bands, rounded corners, interior artwork and
-//! the anti-aliased edge ring — shipped as base64 PNG assets
-//! (`assets/card-*.png.b64`). This keeps the non-obvious native frame
-//! shapes (the shared right column frame, the upper-right card's
-//! custom left edge, the open bottom of the upper-right card) pixel
-//! exact instead of approximating them with painted bands.
+//! The native capture (`.tmp/93-ae/main3.png`, crop x515..864,
+//! y270..344) is reference material only: it is not shipped and none
+//! of its pixels are embedded. The cards here are aepic's own parts —
+//! `ui.card` containers placed by `ui.overlay(Place::At)` over a
+//! backdrop canvas, each holding a self-painted thumbnail canvas.
+//! Clicking a card selects it (accent border); clicks in the margins
+//! between cards fire nothing because each card's response rect is
+//! exactly its drawn bounds.
 //!
 //! Reference crop: `main3.png` x515..864, y270..344 (350x75 px).
-
-use std::sync::OnceLock;
 
 use aepic_core::plugin::PluginState;
 use aepic_panel::host_settings::HostSettings;
 use aepic_sys::AEGP_GlobalRefcon;
-use cpui::{App, Bitmap, Color, Rect, Theme, Ui};
+use cpui::{App, Color, Rect, Theme, Ui};
 
 use crate::generated::config::PLUGIN_MATCH_NAME;
 
@@ -37,105 +28,50 @@ const H: f32 = 75.0;
 const BG: u32 = 0x0e0e0e;
 const TRACK: u32 = 0x1d1d1d;
 
-/// Whole-card artwork cropped from the native capture (base64 PNG,
-/// same convention as the catalog's sample asset).
-const CARD_LEFT_B64: &str = include_str!("../assets/card-left.png.b64");
-const CARD_RIGHT_TOP_B64: &str = include_str!("../assets/card-right-top.png.b64");
-const CARD_RIGHT_BOTTOM_B64: &str = include_str!("../assets/card-right-bottom.png.b64");
-
-fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    fn val(b: u8) -> Option<u32> {
-        match b {
-            b'A'..=b'Z' => Some((b - b'A') as u32),
-            b'a'..=b'z' => Some((b - b'a' + 26) as u32),
-            b'0'..=b'9' => Some((b - b'0' + 52) as u32),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
-    let mut acc: u32 = 0;
-    let mut nbits = 0u32;
-    for &b in text.as_bytes() {
-        if b.is_ascii_whitespace() {
-            continue;
-        }
-        if b == b'=' {
-            break;
-        }
-        acc = (acc << 6) | val(b)?;
-        nbits += 6;
-        if nbits >= 8 {
-            nbits -= 8;
-            out.push((acc >> nbits) as u8);
-        }
-    }
-    Some(out)
-}
-
-fn card_bitmap(b64: &'static str) -> Option<&'static Bitmap> {
-    static LEFT: OnceLock<Option<Bitmap>> = OnceLock::new();
-    static RIGHT_TOP: OnceLock<Option<Bitmap>> = OnceLock::new();
-    static RIGHT_BOTTOM: OnceLock<Option<Bitmap>> = OnceLock::new();
-    let slot = if b64 == CARD_LEFT_B64 {
-        &LEFT
-    } else if b64 == CARD_RIGHT_TOP_B64 {
-        &RIGHT_TOP
-    } else {
-        &RIGHT_BOTTOM
-    };
-    slot.get_or_init(|| {
-        let bytes = base64_decode(b64)?;
-        Bitmap::from_png(&bytes).ok()
-    })
-    .as_ref()
-}
-
-/// One preset card: its whole-card artwork and placement. The image
-/// bounds double as the card's hit region.
+/// One preset card: placement and thumbnail variant. The card's own
+/// bounds are its hit region.
 struct Card {
     name: &'static str,
-    b64: &'static str,
     x: f32,
     y: f32,
     w: f32,
     h: f32,
+    thumb: usize,
 }
 
-// Crop boxes in native-crop coordinates (include the 1px anti-aliased
-// edge ring). The right column shares the frame columns x334..339; the
-// upper-right card is open at the bottom where the lower-right card's
-// top border continues the frame.
+// Card placements in crop coordinates (include the 1px anti-aliased
+// edge ring of the reference frames).
 const CARDS: &[Card] = &[
     Card {
         name: "preset_left",
-        b64: CARD_LEFT_B64,
         x: 8.0,
         y: 4.0,
         w: 100.0,
         h: 64.0,
+        thumb: 0,
     },
     Card {
         name: "preset_right_top",
-        b64: CARD_RIGHT_TOP_B64,
         x: 240.0,
         y: 4.0,
         w: 100.0,
         h: 16.0,
+        thumb: 1,
     },
     Card {
         name: "preset_right_bottom",
-        b64: CARD_RIGHT_BOTTOM_B64,
         x: 222.0,
         y: 20.0,
         w: 118.0,
         h: 48.0,
+        thumb: 2,
     },
 ];
 
 struct Fields {
     last: &'static str,
+    /// Index of the selected card, shown by the accent border.
+    selected: Option<usize>,
     /// Last frame's card rects, for hit-region proofs.
     rects: [Rect; 3],
     fires: [u32; 3],
@@ -145,6 +81,7 @@ impl Default for Fields {
     fn default() -> Self {
         Self {
             last: "none",
+            selected: None,
             rects: [Rect::default(); 3],
             fires: [0; 3],
         }
@@ -168,23 +105,88 @@ fn paint_backdrop(p: &mut cpui::Painter<'_>) {
     p.rect(Rect::new(196.0, 0.0, 1.0, H), color(0x161616));
 }
 
+/// Self-painted preset thumbnails. Three simple, distinct motifs so
+/// the cards read as different presets without any image asset.
+fn paint_thumb(p: &mut cpui::Painter<'_>, variant: usize) {
+    let (w, h) = p.size();
+    let t = *p.theme();
+    p.rect(Rect::new(0.0, 0.0, w, h), t.surface);
+    match variant {
+        // Stacked bars, like a layer stack.
+        0 => {
+            for i in 0..3 {
+                let y = 4.0 + i as f32 * 8.0;
+                p.rect(Rect::new(5.0, y, w - 10.0, 5.0), t.muted);
+                p.rect(Rect::new(5.0, y, (w - 10.0) * (0.9 - i as f32 * 0.25), 5.0), t.accent);
+            }
+        }
+        // Diagonal split.
+        1 => {
+            p.rect(Rect::new(0.0, 0.0, w, h), t.muted);
+            let mut path = cpui::Path::new();
+            path.move_to(0.0, h);
+            path.line_to(w, 0.0);
+            path.line_to(w, h);
+            path.close();
+            p.fill_path(&path, cpui::FillRule::NonZero, t.accent);
+        }
+        // 2x2 tile grid.
+        _ => {
+            let (gw, gh) = ((w - 14.0) / 2.0, (h - 14.0) / 2.0);
+            for (ix, iy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let accent = (ix + iy) % 2 == 0;
+                let c = if accent { t.accent } else { t.muted };
+                p.rounded(
+                    Rect::new(
+                        5.0 + ix as f32 * (gw + 4.0),
+                        5.0 + iy as f32 * (gh + 4.0),
+                        gw,
+                        gh,
+                    ),
+                    2.0,
+                    c,
+                );
+            }
+        }
+    }
+}
+
 impl App for Fields {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        let (border, accent) = {
+            let t = ui.theme();
+            (t.border, t.accent)
+        };
         ui.canvas(W, H).paint(paint_backdrop);
         for (i, card) in CARDS.iter().enumerate() {
-            // The image is a decoration, so presses pass through to
-            // the float layer whose bounds are the card's drawn rect.
-            let (_, response) = ui
+            let selected = self.selected == Some(i);
+            // The card is the click target. Its thumbnail canvas is a
+            // widget of its own, so a press on the artwork resolves to
+            // the canvas, not the card — the hit test is the union of
+            // both responses, which still equals the drawn card bounds.
+            // Clicks in the margins between cards hit neither.
+            let ((thumb, card_response), _) = ui
                 .overlay(cpui::Place::At(card.x, card.y))
                 .children_with_response(|ui| {
-                    if let Some(bmp) = card_bitmap(card.b64) {
-                        ui.image(bmp).size(card.w, card.h);
-                    }
+                    ui.card()
+                        .size(card.w, card.h)
+                        .p(3.0)
+                        .gap(0.0)
+                        .rounded_md()
+                        .border(1.0, if selected { accent } else { border })
+                        .shadow_sm()
+                        .items_center()
+                        .justify_center()
+                        .children_with_response(|ui| {
+                            let (tw, th) = (card.w - 8.0, card.h - 8.0);
+                            ui.canvas(tw, th).paint(move |p| paint_thumb(p, card.thumb))
+                        })
                 });
-            self.rects[i] = response.rect();
-            if response.clicked() {
+            self.rects[i] = card_response.rect();
+            if card_response.clicked() || thumb.clicked() {
                 self.fires[i] += 1;
                 self.last = card.name;
+                self.selected = if selected { None } else { Some(i) };
             }
         }
     }

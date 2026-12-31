@@ -30,14 +30,16 @@ separator above the panel.
   4.93 -> 4.84).
 
 ## Comparison metrics (253×104)
-- meanDiff 4.17, max 225, px>60: 736/26312
+- meanDiff 4.51, px>30: 1666/26312（IconName グリフへ置換後）
 - (Top-down BMP decode; an earlier bottom-up decode reported 4.84 — the
   panel is vertically near-uniform so the flip barely moved the score.)
-- Residual is almost entirely text glyphs: CPUI 0.1.4 offscreen uses
+- Residual is text glyphs plus the row icons: CPUI 0.1.4 offscreen uses
   the platform font; the AE font is recorded but not applied
   (documented limitation). Row text widths therefore differ a few px
   (row2 label runs wider, row3 link runs narrower) while baselines and
-  x-anchors match. Separators, strip, tab glyph and audio icon
-  geometry/colors are matched. The remaining diff rows (y8-16 title,
-  y47-55 row1, y68-76 row2 icon+label, y89-97 row3) are all in text
-  regions — the achievable ceiling under the font constraint.
+  x-anchors match. Separators, strip and tab glyph geometry/colors are
+  matched. Row icons are distributable `cpui::IconName` glyphs placed
+  with `ui.icon` — the native speaker/`S_Audio_Md_N_D` trace is not
+  shipped (audit requirement). The remaining diff rows (y8-16 title,
+  y47-55 row1, y68-76 row2 icon+label, y89-97 row3) are all in text or
+  icon regions — the achievable ceiling under the font constraint.

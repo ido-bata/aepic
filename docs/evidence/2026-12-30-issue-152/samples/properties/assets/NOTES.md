@@ -15,3 +15,8 @@ build at `include_str!` time; a corrupt or non-PNG payload decodes to
 `None` and the catalog shows a muted "failed to decode" note instead
 of crashing. To add artwork, drop a PNG here, base64-encode it, and
 decode it the same way in Rust.
+
+Row icons in `src/ui.rs` are not image assets: they are the
+distributable `cpui::IconName` glyphs placed with `ui.icon`, a
+pointer-transparent decoration, so no captured or third-party artwork
+is embedded in this sample.

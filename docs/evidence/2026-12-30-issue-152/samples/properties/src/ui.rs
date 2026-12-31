@@ -11,17 +11,16 @@
 //! painted by plain canvases, while each property row is a real
 //! `ui.row()` container whose response rect *is* the hit region —
 //! clicks can only land on the row band that was drawn. Row icons are
-//! the native glyphs bundled as PNG assets and shown through
-//! `ui.image`, the same image path the Components catalog uses.
+//! the distributable `cpui::IconName` glyphs placed with `ui.icon` —
+//! pointer-transparent decorations, so no captured or third-party
+//! artwork ships in the sample.
 //!
 //! Reference crop: `main3.png` x1113..1365, y94..198 (253x104 px).
-
-use std::sync::OnceLock;
 
 use aepic_core::plugin::PluginState;
 use aepic_panel::host_settings::HostSettings;
 use aepic_sys::AEGP_GlobalRefcon;
-use cpui::{App, Bitmap, Color, Font, Rect, Response, Theme, Ui};
+use cpui::{App, Color, Font, IconName, Rect, Response, Theme, Ui};
 
 use crate::generated::config::PLUGIN_MATCH_NAME;
 
@@ -49,57 +48,6 @@ const FX_H: f32 = 16.0; // effects row (y85..101)
 const EDGE_H: f32 = 3.0; // bottom edge (y101..104)
 /// Rows stop before the right-edge strip; the strip is host chrome.
 const ROW_W: f32 = 240.0;
-
-/// Bundled native glyphs (PNG inside base64 text, same convention as
-/// `assets/sample.png.b64` in the Components catalog).
-const AUDIO_ICON_B64: &str = include_str!("../assets/audio-icon.png.b64");
-const FX_ICON_B64: &str = include_str!("../assets/fx-icon.png.b64");
-
-fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    fn val(b: u8) -> Option<u32> {
-        match b {
-            b'A'..=b'Z' => Some((b - b'A') as u32),
-            b'a'..=b'z' => Some((b - b'a' + 26) as u32),
-            b'0'..=b'9' => Some((b - b'0' + 52) as u32),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
-    let mut acc: u32 = 0;
-    let mut nbits = 0u32;
-    for &b in text.as_bytes() {
-        if b.is_ascii_whitespace() {
-            continue;
-        }
-        if b == b'=' {
-            break;
-        }
-        acc = (acc << 6) | val(b)?;
-        nbits += 6;
-        if nbits >= 8 {
-            nbits -= 8;
-            out.push((acc >> nbits) as u8);
-        }
-    }
-    Some(out)
-}
-
-fn icon_bitmap(b64: &'static str) -> Option<&'static Bitmap> {
-    static AUDIO: OnceLock<Option<Bitmap>> = OnceLock::new();
-    static FX: OnceLock<Option<Bitmap>> = OnceLock::new();
-    let slot = if b64 == AUDIO_ICON_B64 {
-        &AUDIO
-    } else {
-        &FX
-    };
-    slot.get_or_init(|| {
-        let bytes = base64_decode(b64)?;
-        Bitmap::from_png(&bytes).ok()
-    })
-    .as_ref()
-}
 
 struct Fields {
     last: &'static str,
@@ -215,13 +163,14 @@ fn paint_strip(p: &mut cpui::Painter<'_>) {
 
 /// One property row: a real container whose bounds are the hit
 /// region. `index` selects the fire counter; `icon` is an optional
-/// bundled glyph shown before the label.
+/// cpui glyph shown before the label. `ui.icon` is a decoration, so
+/// presses pass through to the row like they do for the text.
 fn property_row(
     ui: &mut Ui<'_>,
     fields: &mut Fields,
     index: usize,
     name: &'static str,
-    icon: Option<&Bitmap>,
+    icon: Option<IconName>,
     label: &str,
     height: f32,
 ) -> Response {
@@ -233,9 +182,8 @@ fn property_row(
         .gap(0.0)
         .items_center()
         .children_with_response(|ui| {
-            if let Some(bmp) = icon {
-                let (w, h) = bmp.size();
-                ui.image(bmp).size(w as f32, h as f32);
+            if let Some(name) = icon {
+                ui.icon(name).size(10.0).text_color(ICON);
             }
             ui.text(label).text_size(9.5).text_color(color(ROW_TEXT));
         });
@@ -249,8 +197,6 @@ fn property_row(
 
 impl App for Fields {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        let audio = icon_bitmap(AUDIO_ICON_B64);
-        let fx = icon_bitmap(FX_ICON_B64);
         // Root row: the content column (240 px) plus the right-edge
         // strip canvas (13 px). The strip is a normal flow sibling, so
         // it spans the row bands without an overlay and stays clear of
@@ -262,7 +208,7 @@ impl App for Fields {
                 ui.canvas(ROW_W, SEP_H).paint(|p| {
                     paint_separator(p, &[0x1b1b1b, 0x000000, 0x0d0d0d, 0x1f1f1f])
                 });
-                property_row(ui, self, 1, "audio", audio, "オーディオ", ROW_H);
+                property_row(ui, self, 1, "audio", Some(IconName::VolumeHigh), "オーディオ", ROW_H);
                 ui.canvas(ROW_W, SEP_H).paint(|p| {
                     paint_separator(p, &[0x151515, 0x000000, 0x141414, 0x1f1f1f])
                 });
@@ -271,7 +217,7 @@ impl App for Fields {
                     self,
                     2,
                     "effects_presets",
-                    fx,
+                    Some(IconName::Sparkle),
                     "エフェクト&プリセット",
                     FX_H,
                 );

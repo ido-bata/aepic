@@ -37,10 +37,10 @@ use crate::logic;
 /// that timeline clicks feel live, slow enough that idle polling is cheap.
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 
-/// AEGP project/item/comp reads only return live data inside AEGP's own
-/// callbacks (the idle hook the dispatcher drains, panel hooks). Calls
-/// made inline from CPUI's `ui()` — an NSView timer/event context — see
-/// an empty project list, so all AE reads run on [`AePoller`] instead.
+// AEGP project/item/comp reads only return live data inside AEGP's own
+// callbacks (the idle hook the dispatcher drains, panel hooks). Calls
+// made inline from CPUI's `ui()` — an NSView timer/event context — see
+// an empty project list, so all AE reads run on [`AePoller`] instead.
 
 /// Top-level panel screens: the label tool (the app) and the components
 /// catalog (the widget gallery).
@@ -477,9 +477,11 @@ impl PanelApp {
             }
         });
 
-        // Per-layer rows: name, current label, lock marker. The section
-        // keeps its heading and row alignment in the empty state too —
-        // an empty selection is a state to display, not a missing block.
+        // Per-layer rows: name, current label, lock marker. An empty
+        // selection is a state, not a selected row — it gets a plain
+        // muted line with no selection or hover styling, and only when
+        // the selection was actually read (other states already explain
+        // themselves above).
         section_heading(ui, "Selected layers");
         if !self.ae.layers.is_empty() {
             ui.scroll()
@@ -501,10 +503,16 @@ impl PanelApp {
                         });
                     }
                 });
-        } else {
-            list_row(ui, self.host_settings.snapshot(), true, |ui| {
-                ui.text("No layers selected").text_sm().muted().w_fill();
-            });
+        } else if matches!(self.ae.selection, SelectionState::Ready) {
+            let snapshot = self.host_settings.snapshot();
+            ui.row()
+                .w_fill()
+                .h(f32::from(snapshot.metrics.row_height))
+                .px(f32::from(snapshot.metrics.spacing))
+                .items_center()
+                .children(|ui| {
+                    ui.text("No layers selected").text_sm().muted();
+                });
         }
 
         // Label chips: click applies to the whole selection in one

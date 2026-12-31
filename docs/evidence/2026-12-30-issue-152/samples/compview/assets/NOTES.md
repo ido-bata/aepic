@@ -15,3 +15,8 @@ build at `include_str!` time; a corrupt or non-PNG payload decodes to
 `None` and the catalog shows a muted "failed to decode" note instead
 of crashing. To add artwork, drop a PNG here, base64-encode it, and
 decode it the same way in Rust.
+
+The preset cards in `src/ui.rs` embed no image assets: their
+thumbnails are painted procedurally with `Painter` inside `ui.canvas`,
+so no captured or third-party artwork ships in this sample. The AE
+capture the layout references stays outside the repository.

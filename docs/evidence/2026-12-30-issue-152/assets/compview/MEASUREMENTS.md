@@ -34,21 +34,32 @@ ring. This keeps the non-obvious native frame shapes pixel exact:
 - the lower-right card's top border starts at y20 on its left portion
   (the upper-right card overlaps the shared edge zone).
 
-Card placements (canvas px, image bounds = hit region):
+## Preset cards — self-painted parts (no native pixels shipped)
 
-| card | placement | size | native crop |
-| --- | --- | --- | --- |
-| left preset | x8, y4 | 100×64 | abs x523..623, y274..338 |
-| right top preset | x240, y4 | 100×16 | abs x755..855, y274..290 |
-| right bottom preset | x222, y20 | 118×48 | abs x737..855, y290..338 |
+監査指摘により、純正切出し画像の同梱はやめた。カードは aepic 自身の
+部品で構成する: 背景 canvas（パネル背景＋スクロールトラックの実測
+rgb）＋ `ui.overlay(Place::At)` 上の `ui.card` 3 枚。各カードは
+`ui.card`（角丸・枠・影）と自作サムネイル canvas（`paint_thumb`、
+3 種のモチーフ: バー積層／斜め分割／2×2 タイル）だけで描く。
+クリックで選択状態になり枠がアクセント色に変わる（視覚状態）。
 
-Assets: `samples/compview/assets/card-*.png.b64` (lossless PNG, base64).
+ネイティブの枠バンド構造（上記の計測値）は再現の参照として残すが、
+出荷コードには純正由来のピクセルを一切含めない。
+
+Card placements (canvas px, card bounds = hit region):
+
+| card | placement | size |
+| --- | --- | --- |
+| left preset | x8, y4 | 100×64 |
+| right top preset | x240, y4 | 100×16 |
+| right bottom preset | x222, y20 | 118×48 |
 
 ## Residual
 
-None measurable: meanDiff 0.033, px>10: 0/26250 (top-down BMP decode).
-The only sub-threshold difference is ±1 LSB rounding on a handful of
-edge pixels.
+カード内部図版と枠の微細な帯構造は自作モチーフのため純正と一致しない。
+現行スコアは「比較 metrics」節を参照。差分の大半はカード内部（旧版で
+純正切出しを貼っていた領域）に集中し、背景・トラック・配置・当たり判定は
+一致する。これは監査が求めた「素材化ではなく構成の再現」の意図的な差。
 
 ## Hit-region verification (offscreen test)
 
@@ -56,11 +67,14 @@ edge pixels.
 drawn bounds and that clicks on the scrollbar track, the gaps/margins
 fire nothing while clicks inside each card fire exactly that card —
 replacing the previous single-canvas x-only `press()` that ignored y
-and fired on vertical margins.
+and fired on vertical margins. Selection paints an accent border
+(pixel-diff asserted) and re-clicking deselects.
 
 ## Comparison metrics (350×75)
 
-- meanDiff 0.033, max channel delta ≤ ~2, px>10: 0/26250.
-- Earlier revisions (painted 4-band borders + interior-only crops)
-  measured 6.81 → 4.54 → 0.03 as the border model was replaced by
-  whole-card native crops.
+- meanDiff 26.02, px>30: 13176/26250（自作サムネイル導入後）。
+- 内訳: カード内部図版と枠バンドの差が支配的。背景 rgb(14,14,14)、
+  トラックの 1 px カラム、カード配置は一致。
+- 旧版（純正切出し画像を `ui.image` で貼付）は meanDiff 0.033 だったが、
+  監査で「貼り付けは構成の再現ではない」と差し戻されたため撤去した。
+  meanDiff は合否指標ではなく差分位置の確認用。
