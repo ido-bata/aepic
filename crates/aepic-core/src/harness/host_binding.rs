@@ -8,6 +8,14 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const VERSION: usize = b"aepic-e2e-owner\0".len();
+/// Owner-record layout version. v3 binds the grant to the issuing
+/// process generation (pid + start token) in addition to the host
+/// generation, plugin key, trigger path, and work deadline, so a grant
+/// left behind by a dead issuer cannot authorize queued commands.
+const RECORD_VERSION: u8 = 3;
+/// Suffix length after the trigger path: expiry (8) + issuer pid (4)
+/// + issuer start token (8).
+const SUFFIX_LEN: u64 = 20;
 
 #[cfg(target_os = "macos")]
 fn uptime_ns() -> io::Result<u64> {
@@ -55,6 +63,88 @@ fn uptime_ns() -> io::Result<u64> {
     ))
 }
 
+/// Start-time token identifying one OS process generation. Two
+/// processes never share `(pid, start)` while both could be observed,
+/// so a matching token proves the recorded issuer is still the same
+/// process — a reused pid reports a different start.
+#[cfg(target_os = "macos")]
+fn process_start_token(pid: u32) -> Option<u64> {
+    use std::ffi::c_void;
+
+    const PROC_PIDTBSDINFO: i32 = 3;
+    // `struct proc_bsdinfo` from <sys/proc_info.h>: twelve u32 head
+    // fields, 16-byte comm, 32-byte name, six u32 tail fields, then
+    // the two u64 start-time fields at offsets 120/128.
+    #[repr(C)]
+    struct ProcBsdInfo {
+        _head: [u32; 12],
+        _comm: [u8; 16],
+        _name: [u8; 32],
+        _fields: [u32; 6],
+        start_sec: u64,
+        start_usec: u64,
+    }
+    unsafe extern "C" {
+        fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut c_void, size: i32) -> i32;
+    }
+    let mut info = ProcBsdInfo {
+        _head: [0; 12],
+        _comm: [0; 16],
+        _name: [0; 32],
+        _fields: [0; 6],
+        start_sec: 0,
+        start_usec: 0,
+    };
+    // SAFETY: `info` is a valid out-buffer of the requested size; the
+    // pid is only read.
+    let written = unsafe {
+        proc_pidinfo(
+            pid as i32,
+            PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut ProcBsdInfo).cast::<c_void>(),
+            std::mem::size_of::<ProcBsdInfo>() as i32,
+        )
+    };
+    if written < std::mem::size_of::<ProcBsdInfo>() as i32 {
+        return None;
+    }
+    Some(info.start_sec * 1_000_000 + info.start_usec)
+}
+
+/// Linux: field 22 of `/proc/<pid>/stat` is the process start time in
+/// clock ticks since boot — stable per process and independent of the
+/// wall clock.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+fn process_start_token(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // comm (field 2) may contain spaces and parens; everything after
+    // the last ')' is fields 3.., so starttime (field 22) is index 19.
+    let rest = stat.rsplit_once(')')?.1;
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    all(target_os = "linux", target_pointer_width = "64")
+)))]
+fn process_start_token(_pid: u32) -> Option<u64> {
+    None
+}
+
+/// `(pid, start token)` of the calling process — the issuer identity
+/// recorded in every v3 grant.
+fn own_issuer() -> io::Result<(u32, u64)> {
+    let pid = std::process::id();
+    let start = process_start_token(pid).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "cannot prove issuer process generation on this platform",
+        )
+    })?;
+    Ok((pid, start))
+}
+
 /// Owner record alongside the run's trigger file.
 pub fn grant_path(trigger: &Path) -> PathBuf {
     let mut path = trigger.as_os_str().to_os_string();
@@ -98,9 +188,11 @@ impl Drop for Grant {
 }
 
 /// Grants the exact plugin binding to one host generation in a private,
-/// fresh run directory. Never replaces an existing owner record.
+/// fresh run directory, bound to the calling process as issuer. Never
+/// replaces an existing owner record. Test/dev convenience — production
+/// issuance goes through [`grant_until`].
 pub fn grant(trigger: &Path, key: &str, token: [u32; 8]) -> io::Result<Grant> {
-    write_grant(trigger, record(trigger, key, token))
+    write_grant_v3(trigger, key, token, u64::MAX, own_issuer()?)
 }
 
 /// Grants access only until the monotonic work deadline.
@@ -110,6 +202,31 @@ pub fn grant_until(
     token: [u32; 8],
     until: Instant,
 ) -> io::Result<Grant> {
+    let expiry = grant_expiry(until)?;
+    write_grant_v3(trigger, key, token, expiry, own_issuer()?)
+}
+
+/// [`grant_until`] bound to an arbitrary issuer pid — lets tests hold a
+/// grant whose issuer can be stopped independently of the test process.
+#[doc(hidden)]
+pub fn grant_until_issuer(
+    trigger: &Path,
+    key: &str,
+    token: [u32; 8],
+    until: Instant,
+    issuer_pid: u32,
+) -> io::Result<Grant> {
+    let expiry = grant_expiry(until)?;
+    let start = process_start_token(issuer_pid).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "issuer process generation cannot be proven",
+        )
+    })?;
+    write_grant_v3(trigger, key, token, expiry, (issuer_pid, start))
+}
+
+fn grant_expiry(until: Instant) -> io::Result<u64> {
     let uptime = uptime_ns()?;
     let remaining = until.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
@@ -118,13 +235,24 @@ pub fn grant_until(
             "E2E grant deadline expired",
         ));
     }
-    let expiry = u64::try_from(remaining.as_nanos())
+    u64::try_from(remaining.as_nanos())
         .ok()
         .and_then(|ns| uptime.checked_add(ns))
-        .ok_or_else(|| io::Error::other("E2E grant deadline overflow"))?;
+        .ok_or_else(|| io::Error::other("E2E grant deadline overflow"))
+}
+
+fn write_grant_v3(
+    trigger: &Path,
+    key: &str,
+    token: [u32; 8],
+    expiry: u64,
+    issuer: (u32, u64),
+) -> io::Result<Grant> {
     let mut bytes = record(trigger, key, token);
-    bytes[VERSION] = 2;
+    bytes[VERSION] = RECORD_VERSION;
     bytes.extend(expiry.to_le_bytes());
+    bytes.extend(issuer.0.to_le_bytes());
+    bytes.extend(issuer.1.to_le_bytes());
     write_grant(trigger, bytes)
 }
 
@@ -140,16 +268,19 @@ fn write_grant(trigger: &Path, bytes: Vec<u8>) -> io::Result<Grant> {
     Ok(grant)
 }
 
-/// Requires the complete owner record for this path, plugin binding, and host.
+/// Requires the complete v3 owner record for this path, plugin binding,
+/// host generation, unexpired deadline, and a live issuer process
+/// generation. v1/v2 records carry no issuer identity and are refused:
+/// an issuer that cannot be proven alive authorizes nothing.
 pub fn permits(trigger: &Path, key: &str, token: [u32; 8]) -> bool {
     let path = grant_path(trigger);
     let mut expected = record(trigger, key, token);
-    let v1 = expected.len() as u64;
-    let v2 = v1 + 8;
+    expected[VERSION] = RECORD_VERSION;
+    let expected_len = expected.len() as u64 + SUFFIX_LEN;
     let Ok(entry) = fs::symlink_metadata(&path) else {
         return false;
     };
-    if !entry.is_file() || ![v1, v2].contains(&entry.len()) {
+    if !entry.is_file() || entry.len() != expected_len {
         return false;
     }
     let Ok(file) = File::open(&path) else {
@@ -165,8 +296,10 @@ pub fn permits(trigger: &Path, key: &str, token: [u32; 8]) -> bool {
     if (entry.dev(), entry.ino()) != (opened.dev(), opened.ino()) {
         return false;
     }
-    let mut bytes = Vec::with_capacity(v2 as usize);
-    if file.take(v2 + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 != entry.len() {
+    let mut bytes = Vec::with_capacity(expected_len as usize);
+    if file.take(expected_len + 1).read_to_end(&mut bytes).is_err()
+        || bytes.len() as u64 != entry.len()
+    {
         return false;
     }
     let Ok(current) = fs::symlink_metadata(&path) else {
@@ -179,13 +312,17 @@ pub fn permits(trigger: &Path, key: &str, token: [u32; 8]) -> bool {
     if (current.dev(), current.ino()) != (entry.dev(), entry.ino()) {
         return false;
     }
-    if bytes.len() as u64 == v1 {
-        return bytes == expected;
+    let (prefix, suffix) = bytes.split_at(expected.len());
+    if prefix != expected {
+        return false;
     }
-    expected[VERSION] = 2;
-    let (prefix, expiry) = bytes.split_at(expected.len());
-    prefix == expected
-        && uptime_ns().is_ok_and(|now| now < u64::from_le_bytes(expiry.try_into().unwrap()))
+    let expiry = u64::from_le_bytes(suffix[..8].try_into().unwrap());
+    if !uptime_ns().is_ok_and(|now| now < expiry) {
+        return false;
+    }
+    let issuer_pid = u32::from_le_bytes(suffix[8..12].try_into().unwrap());
+    let issuer_start = u64::from_le_bytes(suffix[12..20].try_into().unwrap());
+    process_start_token(issuer_pid) == Some(issuer_start)
 }
 
 /// Returns the audit token of the process running the panel.
@@ -300,16 +437,16 @@ mod tests {
         .unwrap();
         let path = grant_path(&trigger);
         let bytes = fs::read(&path).unwrap();
-        let cutoff = bytes.len() - 8;
-        assert_eq!(bytes[VERSION], 2);
-        let expiry = u64::from_le_bytes(bytes[cutoff..].try_into().unwrap());
+        let cutoff = bytes.len() - SUFFIX_LEN as usize;
+        assert_eq!(bytes[VERSION], RECORD_VERSION);
+        let expiry = u64::from_le_bytes(bytes[cutoff..cutoff + 8].try_into().unwrap());
         assert!(expiry > uptime_ns().unwrap());
         assert!(permits(&trigger, KEY, TOKEN));
         assert!(!permits(&trigger, "foreign", TOKEN));
         fs::write(&path, &bytes[..cutoff]).unwrap();
         assert!(!permits(&trigger, KEY, TOKEN));
         let mut expired = bytes.clone();
-        expired[cutoff..].copy_from_slice(&uptime_ns().unwrap().to_le_bytes());
+        expired[cutoff..cutoff + 8].copy_from_slice(&uptime_ns().unwrap().to_le_bytes());
         fs::write(&path, expired).unwrap();
         assert!(!permits(&trigger, KEY, TOKEN));
         fs::write(&path, bytes).unwrap();
@@ -343,6 +480,55 @@ mod tests {
         let bytes = record(&trigger, KEY, TOKEN);
         fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
         assert!(!permits(&trigger, KEY, TOKEN));
+    }
+
+    /// #153: a grant whose issuer died must not authorize, even with
+    /// the deadline far from expiry. The issuer is a real child process
+    /// so its generation is provable while alive and gone after kill.
+    #[cfg(all(
+        unix,
+        any(
+            target_os = "macos",
+            all(target_os = "linux", target_pointer_width = "64")
+        )
+    ))]
+    #[test]
+    fn dead_issuer_cannot_permit() {
+        let f = Fixture::new();
+        let trigger = f.0.join("issuer.trigger");
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let owner = grant_until_issuer(
+            &trigger,
+            KEY,
+            TOKEN,
+            Instant::now() + std::time::Duration::from_secs(30),
+            pid,
+        )
+        .unwrap();
+        assert!(permits(&trigger, KEY, TOKEN), "live issuer permits");
+
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(
+            !permits(&trigger, KEY, TOKEN),
+            "dead issuer must not permit"
+        );
+
+        // An issuer pid whose generation cannot be proven fails closed
+        // at issuance, not just at check time.
+        assert!(grant_until_issuer(
+            &trigger,
+            KEY,
+            TOKEN,
+            Instant::now() + std::time::Duration::from_secs(30),
+            u32::MAX,
+        )
+        .is_err());
+        drop(owner);
     }
 
     #[cfg(unix)]
