@@ -366,8 +366,11 @@ impl PanelApp {
     }
 
     /// Apply `label` to the observed selection and report the outcome.
-    /// The edit runs only while AE's editing target still matches the
-    /// snapshot the user saw; a changed selection is rejected instead
+    /// `self.ae` is the last *rendered* snapshot — the target the user
+    /// actually saw — even if the poller has already published a newer
+    /// one. The edit runs only while AE's editing target still matches
+    /// that snapshot inside the dispatch; a changed selection,
+    /// swapped project/comp, or lost active item is rejected instead
     /// of touching unrelated layers.
     fn apply_label(&mut self, label: LabelId) {
         let Some(observed) = self.ae.observed.clone() else {
@@ -376,9 +379,22 @@ impl PanelApp {
         };
         self.status = match actions::apply_label_to_observed(self.state(), &observed, label) {
             Ok(Some(report)) => {
-                let mut msg = format!("Label {} applied to {} layer(s)", logic::label_name(label), report.applied);
+                let mut msg = format!(
+                    "Label {}: {} applied",
+                    logic::label_name(label),
+                    report.applied
+                );
                 if report.skipped_locked > 0 {
                     msg.push_str(&format!(", {} locked skipped", report.skipped_locked));
+                }
+                if report.stopped.is_some() {
+                    // A partial batch is not a bare failure: name the
+                    // confirmed/unknown/unprocessed split so the user
+                    // can re-check the selection and retry or Undo.
+                    msg.push_str(&format!(
+                        "; {} unconfirmed, {} not attempted — re-check the selection, then retry or Undo",
+                        report.unconfirmed, report.unprocessed
+                    ));
                 }
                 msg
             }
@@ -1089,9 +1105,13 @@ mod harness {
                 };
                 actions::apply_label_to_observed(state, &selection, label)
                     .map(|outcome| match outcome {
-                        Some(r) => {
-                            json!({ "applied": r.applied, "skipped_locked": r.skipped_locked })
-                        }
+                        Some(r) => json!({
+                            "applied": r.applied,
+                            "skipped_locked": r.skipped_locked,
+                            "unconfirmed": r.unconfirmed,
+                            "unprocessed": r.unprocessed,
+                            "stopped": r.stopped,
+                        }),
                         None => json!({ "stale": true }),
                     })
                     .map_err(|e| e.to_string())
