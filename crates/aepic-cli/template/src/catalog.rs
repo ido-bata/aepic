@@ -42,6 +42,10 @@ pub struct CatalogState {
     pub clicks: u32,
     /// Image fit mode: 0 = contain, 1 = stretch, 2 = cover.
     pub fit: usize,
+    /// Last operation-group button pressed: index into [`OP_ACTIONS`].
+    pub op: usize,
+    /// Selected preset card, if any.
+    pub preset: Option<usize>,
     /// Widget rects for offscreen tests and the e2e boundary.
     #[cfg(any(test, feature = "e2e"))]
     pub rects: Vec<(String, cpui::Rect)>,
@@ -63,6 +67,8 @@ impl Default for CatalogState {
             tab: 0,
             clicks: 0,
             fit: 0,
+            op: 0,
+            preset: None,
             #[cfg(any(test, feature = "e2e"))]
             rects: Vec::new(),
         }
@@ -82,6 +88,14 @@ const FIT_OPTIONS: [(usize, &str); 3] = [
 ];
 
 const TAB_OPTIONS: [(usize, &str); 2] = [(0, "Overview"), (1, "Details")];
+
+/// Labels and icons for the operation-group buttons in
+/// [`operations_section`].
+const OP_ACTIONS: [(&str, IconName); 3] = [
+    ("Apply", IconName::Check),
+    ("Duplicate", IconName::Copy),
+    ("Reset", IconName::RotateCcw),
+];
 
 /// The bundled sample image, base64-encoded. The repo's
 /// public-boundary check forbids binary files in the source tree, so
@@ -152,14 +166,42 @@ pub fn render(ui: &mut Ui<'_>, s: &mut CatalogState, snapshot: &ThemeSnapshot) {
             // targets are never clipped below the fold).
             widgets_section(ui, s);
             labels_section(ui, snapshot);
+            fields_section(ui);
             layout_section(ui);
             media_section(ui, s);
+            operations_section(ui, s);
+            preset_cards_section(ui, s);
         });
 }
 
 fn section(ui: &mut Ui<'_>, title: &str, note: &str) {
     section_heading(ui, title);
-    ui.text(note).text_sm().muted();
+    if !note.is_empty() {
+        ui.text(note).text_sm().muted();
+    }
+}
+
+/// Item name + value/unit rows: the label stays left, the value and
+/// its unit align on the right edge — the arrangement property and
+/// text panels use for readouts.
+fn fields_section(ui: &mut Ui<'_>) {
+    section_heading(ui, "Fields");
+    ui.column().w_fill().gap(2).children(|ui| {
+        for (name, value, unit) in [
+            ("Opacity", "100", "%"),
+            ("Frame rate", "24", "fps"),
+            ("Resolution", "1920 × 1080", "px"),
+        ] {
+            ui.row().w_fill().items_center().children(|ui| {
+                ui.text(name).text_sm();
+                ui.text(value)
+                    .text_sm()
+                    .w_fill()
+                    .text_align(cpui::Align::End);
+                ui.text(unit).text_sm().muted();
+            });
+        }
+    });
 }
 
 fn labels_section(ui: &mut Ui<'_>, snapshot: &ThemeSnapshot) {
@@ -175,12 +217,7 @@ fn labels_section(ui: &mut Ui<'_>, snapshot: &ThemeSnapshot) {
 /// columns as the width allows, so the same code handles narrow and
 /// wide panels; `col_span` lets one cell take extra columns.
 fn layout_section(ui: &mut Ui<'_>) {
-    section(
-        ui,
-        "Layout",
-        "ui.grid(min_px) auto-fits columns; ui.row/column compose; \
-         gap/padding/scroll handle the rest.",
-    );
+    section(ui, "Layout", "Grid auto-fits columns to the panel width.");
     ui.grid(96.0).gap(8).children(|ui| {
         for i in 1..=6 {
             let card = if i == 1 {
@@ -206,12 +243,7 @@ fn layout_section(ui: &mut Ui<'_>) {
 /// Bundled-image examples: contain preserves aspect inside a fixed
 /// box, stretch ignores it, cover fills the box and crops the overflow.
 fn media_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
-    section(
-        ui,
-        "Media",
-        "Change the fit mode below. To replace the image, edit \
-         assets/sample.png.b64 and rebuild.",
-    );
+    section(ui, "Media", "");
     #[allow(unused_variables)]
     let (_, row) = ui
         .row()
@@ -219,7 +251,7 @@ fn media_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         .gap(8)
         .items_center()
         .children_with_response(|ui| {
-            ui.select(&mut s.fit, &FIT_OPTIONS).w_fill();
+            ui.select(&mut s.fit, &FIT_OPTIONS).w(160);
             ui.text("fit mode").text_sm().muted();
         });
     #[cfg(any(test, feature = "e2e"))]
@@ -229,11 +261,10 @@ fn media_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         ui.text("sample.png failed to decode").text_sm().muted();
         return;
     };
-    let (bw, bh) = bmp.size();
     let (fit, note) = match s.fit {
-        1 => (ImageFit::Stretch, "Stretch: fills the box without preserving aspect"),
-        2 => (ImageFit::Cover, "Cover: preserves aspect and crops overflow"),
-        _ => (ImageFit::Contain, "Contain: preserves aspect and fits inside the box"),
+        1 => (ImageFit::Stretch, "Stretch fills the box"),
+        2 => (ImageFit::Cover, "Cover crops the overflow"),
+        _ => (ImageFit::Contain, "Contain fits inside the box"),
     };
     #[allow(unused_variables)]
     let (_, preview) = ui
@@ -244,20 +275,118 @@ fn media_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
     #[cfg(any(test, feature = "e2e"))]
     s.rects.push(("catalog_fit_preview".into(), preview.rect()));
     ui.text(note).text_sm().muted();
-    ui.text(format!("intrinsic {bw}x{bh}px — decoded once via OnceLock"))
-        .text_sm()
-        .muted();
+}
+
+/// Related actions as a short row of buttons — the arrangement AE
+/// panels use for transport/preset action clusters. Each button stays
+/// its own hit target; the last pressed action is shown in one line.
+fn operations_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
+    section_heading(ui, "Operations");
+    ui.row().gap(6).flex_wrap().children(|ui| {
+        for (i, &(label, icon)) in OP_ACTIONS.iter().enumerate() {
+            let button = ghost_button(ui, label, Some(icon), false);
+            #[cfg(any(test, feature = "e2e"))]
+            s.rects.push((format!("catalog_op_{i}"), button.rect()));
+            if button.clicked() {
+                s.op = i;
+            }
+        }
+    });
+    ui.text(format!("Last: {}", OP_ACTIONS[s.op].0)).text_sm().muted();
+}
+
+/// Preset thumbnails are self-painted motifs (no image asset), so each
+/// card looks different and nothing captured ships in the project.
+fn paint_preset_thumb(p: &mut cpui::Painter<'_>, variant: usize) {
+    let (w, h) = p.size();
+    let t = *p.theme();
+    p.rect(cpui::Rect::new(0.0, 0.0, w, h), t.surface);
+    match variant {
+        0 => {
+            for i in 0..3 {
+                let y = 6.0 + i as f32 * 14.0;
+                p.rect(cpui::Rect::new(8.0, y, w - 16.0, 8.0), t.muted);
+                p.rect(
+                    cpui::Rect::new(8.0, y, (w - 16.0) * (0.85 - i as f32 * 0.2), 8.0),
+                    t.accent,
+                );
+            }
+        }
+        1 => {
+            p.rect(cpui::Rect::new(0.0, 0.0, w, h), t.muted);
+            let mut path = cpui::Path::new();
+            path.move_to(0.0, h);
+            path.line_to(w, 0.0);
+            path.line_to(w, h);
+            path.close();
+            p.fill_path(&path, cpui::FillRule::NonZero, t.accent);
+        }
+        _ => {
+            let (gw, gh) = ((w - 20.0) / 2.0, (h - 20.0) / 2.0);
+            for (ix, iy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let c = if (ix + iy) % 2 == 0 {
+                    t.accent
+                } else {
+                    t.muted
+                };
+                p.rounded(
+                    cpui::Rect::new(
+                        10.0 + ix as f32 * (gw + 6.0),
+                        10.0 + iy as f32 * (gh + 6.0),
+                        gw,
+                        gh,
+                    ),
+                    3.0,
+                    c,
+                );
+            }
+        }
+    }
+}
+
+const PRESET_NAMES: [&str; 3] = ["Bug", "Lower third", "Title card"];
+
+/// Selectable preset list: `ui.grid` auto-fits the cards to the panel
+/// width, each card pairs a painted thumbnail with a name, and the
+/// selection is shown by the card's accent border — not by extra
+/// text. The thumbnail canvas is a widget of its own, so the hit test
+/// is the union of the card and thumbnail responses; both lie inside
+/// the card's drawn bounds.
+fn preset_cards_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
+    section_heading(ui, "Presets");
+    let (border, accent) = {
+        let t = ui.theme();
+        (t.border, t.accent)
+    };
+    ui.grid(104.0).gap(8).children(|ui| {
+        for (i, name) in PRESET_NAMES.iter().enumerate() {
+            let selected = s.preset == Some(i);
+            let (thumb, card) = ui
+                .card()
+                .gap(4)
+                .p(6)
+                .border(1, if selected { accent } else { border })
+                .children_with_response(|ui| {
+                    let thumb = ui
+                        .canvas(cpui::Sizing::FILL, 56.0)
+                        .paint(move |p| paint_preset_thumb(p, i));
+                    ui.text(*name).text_sm();
+                    thumb
+                });
+            #[cfg(any(test, feature = "e2e"))]
+            s.rects.push((format!("catalog_preset_{i}"), card.rect()));
+            if card.clicked() || thumb.clicked() {
+                s.preset = if selected { None } else { Some(i) };
+            }
+        }
+    });
 }
 
 /// Interactive widget samples grouped by category, with representative
 /// states (default / toggled / disabled). Every control is live — the
 /// catalog is a working demo, not a static mock.
 fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
-    section(
-        ui,
-        "Widgets",
-        "Try the controls, then find their code in src/catalog.rs.",
-    );
+    section(ui, "Widgets", "");
 
     section_heading(ui, "Buttons");
     ui.row().gap(8).flex_wrap().children(|ui| {
@@ -289,7 +418,7 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
             ui.radio(&mut s.radio, 1u8, "Review");
         });
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.select(&mut s.select, &SELECT_OPTIONS).w_fill();
+            ui.select(&mut s.select, &SELECT_OPTIONS).w(160);
             ui.text("select").text_sm().muted();
         });
     });
@@ -298,6 +427,7 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
     ui.column().w_fill().gap(6).children(|ui| {
         let resp = ui
             .text_input(&mut s.text)
+            .w(200)
             .placeholder("Text input")
             .response();
         #[cfg(feature = "e2e")]
@@ -305,7 +435,7 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
         #[cfg(not(feature = "e2e"))]
         let _ = resp;
         ui.row().gap(8).items_center().children(|ui| {
-            ui.number_input(&mut s.count, 1.0..=99.0);
+            ui.number_input(&mut s.count, 1.0..=99.0).w(80);
             ui.text("1–99").text_sm().muted();
         });
         ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -395,23 +525,33 @@ mod tests {
             }
         }
 
-        /// Scrolls the catalog body to its end so the media section is
-        /// on screen, then returns the fit select's rect.
+        /// Scrolls to the media section so the fit select is on screen,
+        /// then returns its rect.
         fn reveal_media(&mut self, ctx: &mut Context, target: &mut Offscreen) -> Rect {
             self.settle(ctx, target, 4);
-            ctx.input.pointer = Some((30.0, 30.0));
-            for _ in 0..8 {
-                ctx.input.scroll = 480.0;
+            self.reveal(ctx, target, "catalog_fit_select")
+        }
+
+        /// Scrolls (in the needed direction) until `id`'s rect is fully
+        /// inside the viewport, then returns it.
+        fn reveal(&mut self, ctx: &mut Context, target: &mut Offscreen, id: &str) -> Rect {
+            for _ in 0..16 {
+                self.settle(ctx, target, 2);
+                let r = self.rect(id);
+                let h = target.snapshot().height as f32;
+                if r.y >= 0.0 && r.y + r.h <= h {
+                    return r;
+                }
+                ctx.input.pointer = Some((30.0, 30.0));
+                ctx.input.scroll = if r.y + r.h > h { 240.0 } else { -240.0 };
                 ctx.frame(target, self);
             }
-            ctx.input.scroll = 0.0;
-            self.settle(ctx, target, 4);
-            let row = self.rect("catalog_fit_select");
+            let r = self.rect(id);
             assert!(
-                row.y >= 0.0 && row.y + row.h <= target.snapshot().height as f32,
-                "fit select not visible after scroll: {row:?}"
+                r.y >= 0.0 && r.y + r.h <= target.snapshot().height as f32,
+                "{id} not visible: {r:?}"
             );
-            row
+            r
         }
 
         /// Opens the fit select's popup and clicks option `index`,
@@ -445,6 +585,20 @@ mod tests {
             let (w, h) = (rect.w as usize, rect.h as usize);
             (y0..y0 + h)
                 .flat_map(|y| (x0..x0 + w).map(move |x| pixels[y * width + x]))
+                .collect()
+        }
+
+        /// Pixels inside `rect` of the current frame.
+        fn region_pixels(&self, target: &Offscreen, rect: Rect) -> Vec<u32> {
+            let snapshot = target.snapshot();
+            let width = snapshot.width as usize;
+            let (x0, y0) = (rect.x.max(0.0) as usize, rect.y.max(0.0) as usize);
+            let (x1, y1) = (
+                (rect.x + rect.w).min(width as f32) as usize,
+                (rect.y + rect.h).min(snapshot.height as f32) as usize,
+            );
+            (y0..y1)
+                .flat_map(|y| (x0..x1).map(move |x| snapshot.pixels[y * width + x]))
                 .collect()
         }
     }
@@ -487,7 +641,7 @@ mod tests {
 
         let before = gallery.rect("catalog_button").y;
         ctx.input.pointer = Some((100.0, 40.0));
-        ctx.input.scroll = 96.0;
+        ctx.input.scroll = 48.0;
         ctx.frame(&mut target, &mut gallery);
         ctx.frame(&mut target, &mut gallery);
         let after = gallery.rect("catalog_button").y;
@@ -503,8 +657,16 @@ mod tests {
             let mut ctx = Context::new(gallery.1.cpui_theme());
             let mut target = Offscreen::new_transparent(width, 560.0, 1.0).unwrap();
             // Scroll to the media section first: the fit select must be
-            // operable after scrolling, not only at the top.
-            let row = gallery.reveal_media(&mut ctx, &mut target);
+            // operable after scrolling, not only at the top. Reveal the
+            // preview too so its pixels are readable, then re-fetch the
+            // select's rect — scrolling moved it.
+            gallery.reveal_media(&mut ctx, &mut target);
+            gallery.reveal(&mut ctx, &mut target, "catalog_fit_preview");
+            let row = gallery.rect("catalog_fit_select");
+            assert!(
+                row.y >= 0.0 && row.y + row.h <= target.snapshot().height as f32,
+                "fit select scrolled off after preview reveal: {row:?}"
+            );
             let mut previews = vec![gallery.preview_pixels(&target)];
             for index in [1usize, 2] {
                 gallery.choose_fit(&mut ctx, &mut target, index, row);
@@ -514,6 +676,123 @@ mod tests {
             assert_ne!(previews[0], previews[1], "{width}pt: contain vs stretch");
             assert_ne!(previews[0], previews[2], "{width}pt: contain vs cover");
             assert_ne!(previews[1], previews[2], "{width}pt: stretch vs cover");
+        }
+    }
+
+    /// All three preset-card rects from the same frame — they share one
+    /// coordinate space even when some are scrolled out of view.
+    fn card_rects(gallery: &Gallery) -> [Rect; 3] {
+        [
+            gallery.rect("catalog_preset_0"),
+            gallery.rect("catalog_preset_1"),
+            gallery.rect("catalog_preset_2"),
+        ]
+    }
+
+    #[test]
+    fn operation_group_and_preset_cards_work_at_three_widths() {
+        for width in [230.0, 360.0, 640.0] {
+            let mut gallery = Gallery::default();
+            let mut ctx = Context::new(gallery.1.cpui_theme());
+            let mut target = Offscreen::new_transparent(width, 720.0, 1.0).unwrap();
+            gallery.settle(&mut ctx, &mut target, 4);
+
+            // Operation group: each button is its own hit target, and
+            // only the pressed one is recorded.
+            let op = gallery.reveal(&mut ctx, &mut target, "catalog_op_1");
+            assert!(
+                op.w > 0.0 && op.h > 0.0 && op.x + op.w <= width,
+                "{width}: {op:?}"
+            );
+            gallery.click(&mut ctx, &mut target, "catalog_op_1");
+            assert_eq!(gallery.0.op, 1, "{width}pt");
+            let op0 = gallery.rect("catalog_op_0");
+            assert!(op0.y >= 0.0, "{width}pt: op group scrolled away {op0:?}");
+
+            // Preset cards reflow inside the panel width and never
+            // overlap, at every width.
+            gallery.settle(&mut ctx, &mut target, 2);
+            let cards = card_rects(&gallery);
+            for (i, r) in cards.iter().enumerate() {
+                assert!(
+                    r.w > 0.0 && r.h > 0.0 && r.x >= 0.0 && r.x + r.w <= width,
+                    "{width}: preset {i} {r:?}"
+                );
+            }
+            for i in 0..3 {
+                for j in i + 1..3 {
+                    let (a, b) = (cards[i], cards[j]);
+                    let overlap = a.x < b.x + b.w
+                        && b.x < a.x + a.w
+                        && a.y < b.y + b.h
+                        && b.y < a.y + a.h;
+                    assert!(!overlap, "{width}pt: cards {i}/{j} overlap {a:?} {b:?}");
+                }
+            }
+
+            // Selection is a visual state: the clicked card's pixels
+            // change (accent border), a non-target card's do not, and
+            // unrelated catalog state is untouched.
+            gallery.reveal(&mut ctx, &mut target, "catalog_preset_2");
+            let card = gallery.rect("catalog_preset_2");
+            let other = gallery.rect("catalog_preset_0");
+            let before_selected = gallery.region_pixels(&target, card);
+            let before_other = gallery.region_pixels(&target, other);
+            let (fit, op, clicks) = (gallery.0.fit, gallery.0.op, gallery.0.clicks);
+            gallery.click(&mut ctx, &mut target, "catalog_preset_2");
+            assert_eq!(gallery.0.preset, Some(2), "{width}pt");
+            assert_eq!(
+                (gallery.0.fit, gallery.0.op, gallery.0.clicks),
+                (fit, op, clicks),
+                "{width}pt: preset click touched unrelated state"
+            );
+            assert_ne!(
+                before_selected,
+                gallery.region_pixels(&target, card),
+                "{width}pt: selected card must paint a different border"
+            );
+            assert_eq!(
+                before_other,
+                gallery.region_pixels(&target, other),
+                "{width}pt: non-target card must not repaint"
+            );
+
+            // Clicking the selected card again deselects it; another
+            // card takes the selection instead of adding to it.
+            gallery.click(&mut ctx, &mut target, "catalog_preset_2");
+            assert_eq!(gallery.0.preset, None, "{width}pt: deselect");
+            gallery.reveal(&mut ctx, &mut target, "catalog_preset_1");
+            gallery.click(&mut ctx, &mut target, "catalog_preset_1");
+            assert_eq!(gallery.0.preset, Some(1), "{width}pt: reselect");
+
+            // A click in the gap below a card — outside every card rect
+            // but inside the viewport — changes nothing.
+            gallery.settle(&mut ctx, &mut target, 2);
+            let cards = card_rects(&gallery);
+            let height = target.snapshot().height as f32;
+            let gap_point = cards.iter().find_map(|r| {
+                let (x, y) = (r.x + r.w / 2.0, r.y + r.h + 2.0);
+                let inside_card = cards
+                    .iter()
+                    .any(|c| x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h);
+                (y > 0.0 && y < height && !inside_card).then_some((x, y))
+            });
+            let Some((gx, gy)) = gap_point else {
+                continue;
+            };
+            ctx.input.pointer = Some((gx, gy));
+            ctx.input.down = true;
+            ctx.input.pressed = true;
+            ctx.frame(&mut target, &mut gallery);
+            ctx.input.down = false;
+            ctx.input.released = true;
+            ctx.frame(&mut target, &mut gallery);
+            gallery.settle(&mut ctx, &mut target, 2);
+            assert_eq!(
+                gallery.0.preset,
+                Some(1),
+                "{width}pt: gap click at ({gx},{gy}) changed selection"
+            );
         }
     }
 
