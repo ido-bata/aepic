@@ -477,7 +477,10 @@ impl PanelApp {
             }
         });
 
-        // Per-layer rows: name, current label, lock marker.
+        // Per-layer rows: name, current label, lock marker. The section
+        // keeps its heading and row alignment in the empty state too —
+        // an empty selection is a state to display, not a missing block.
+        section_heading(ui, "Selected layers");
         if !self.ae.layers.is_empty() {
             ui.scroll()
                 .max_h(140.0)
@@ -498,6 +501,10 @@ impl PanelApp {
                         });
                     }
                 });
+        } else {
+            list_row(ui, self.host_settings.snapshot(), true, |ui| {
+                ui.text("No layers selected").text_sm().muted().w_fill();
+            });
         }
 
         // Label chips: click applies to the whole selection in one

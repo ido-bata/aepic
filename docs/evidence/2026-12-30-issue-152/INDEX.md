@@ -97,6 +97,42 @@
   既定値を変えると全パネルの行高・文字・余白が一括で変わる。#149 で
   複数パネルの同一差分を確認してから適用するのが安全。
 
+## Starter テンプレートへの反映
+
+作例で確立した構成を `crates/aepic-cli/template/` へ反映した。
+
+- **Components（`src/catalog.rs`）**: 「Operations」セクションを追加。
+  関連操作を 1 枚の `ui.card` にまとめ、各操作は独立した
+  `ghost_button`（AE パネルの操作群クラスタと同じ配置）。
+  「Preset cards」セクションを追加。`ui.grid` の自動段組みに
+  `ui.card`＋`ui.image`（同梱 `sample.png`）＋キャプションを並べ、
+  カード全体（画像含む）が 1 つのクリック対象になる
+  （`children_with_response` の response 矩形=描画矩形）。
+- **Labels（`src/ui.rs`）**: レイヤー一覧に `Selected layers`
+  セクション見出しを追加し、空状態でも `list_row` の整列行
+  （「No layers selected」）を表示。見出しと行の整列が
+  充填時と同じになる。
+- ホストのドック枠・スクロールバーはテンプレート側で描画していない
+  （CPUI/ホスト側の領域）ため重複なし。絶対寸法の換算は #149 で保留。
+
+### 3幅での実操作確認
+
+`catalog::tests::operation_group_and_preset_cards_work_at_three_widths`
+が 230/360/640 px の 3 幅で、スクロール後の操作群ボタンとプリセット
+カードの実クリック（response 矩形→状態遷移）を確認する。
+既存の `fit_modes_...` 試験はコンテンツ増加で固定スクロール量が
+合わなくなったため、矩形が viewport に入るまでスクロールする
+`reveal` ヘルパへ置き換えた。`aepic new` で生成した実プロジェクトで
+`cargo test` 23 件全て合格、`cargo clippy --all-targets` 合格。
+
+反映後の Components ビュー（画面外レンダ、上端/下端）:
+
+| 幅 | 上端 | 下端（Operations＋Preset cards） |
+| --- | --- | --- |
+| 230 | ![c230t](assets/starter/components-top-230.webp) | ![c230b](assets/starter/components-bottom-230.webp) |
+| 360 | ![c360t](assets/starter/components-top-360.webp) | ![c360b](assets/starter/components-bottom-360.webp) |
+| 640 | ![c640t](assets/starter/components-top-640.webp) | ![c640b](assets/starter/components-bottom-640.webp) |
+
 ## 残る視覚差・未着手
 
 - 文字グリフはフォント制約により完全一致しない（上記）。
