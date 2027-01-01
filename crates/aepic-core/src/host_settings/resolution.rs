@@ -143,7 +143,7 @@ impl ThemeSnapshot {
                 font_size_small: 11,
                 font_size_large: 15,
                 control_heights: [24, 32, 40],
-                row_height: 24,
+                row_height: 20,
                 radii: [2, 4, 4],
                 spacing: 8,
                 panel_padding: 12,
