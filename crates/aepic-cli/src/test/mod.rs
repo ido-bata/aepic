@@ -49,6 +49,7 @@ use crate::project::ProjectConfig;
 mod app_states;
 mod child;
 mod crash_evidence;
+mod modal;
 mod ready;
 mod session_lock;
 use ready::wait_ready;
@@ -71,6 +72,12 @@ disappearance within grace, and a quiet 10s crash-artifact watch);
 2 means smoke passed but the exit stayed unproven (quit request or
 TERM disappearance only); 1 is failure, KILL, or unconfirmed exit.
 Invalid arguments also return 2 and print usage, without running E2E.
+
+Startup modals: before launch and while waiting, the run sweeps
+UserNotificationCenter for After Effects alerts and dismisses their
+OK buttons (best effort; other apps' notifications are untouched),
+and watches the AE stderr log for CFUserNotificationDisplayAlert.
+Actions are recorded in <run>/modal-watch.log.
 ";
 
 /// How long to wait for AE launch + plugin load + panel creation.
@@ -309,6 +316,11 @@ fn run_e2e_session(
         return true;
     }
 
+    // Pending AE notification alerts block the next launch's main
+    // thread (`CFUserNotificationDisplayAlert`); sweep once now and
+    // keep watching the run's stderr log for the alert line.
+    modal::start(log_path.to_path_buf(), session.run_dir.clone(), until);
+
     // Launch requesting background placement (`open -g` does not
     // guarantee no focus steal). `--env` grants the run channel;
     // `--stderr` captures AE's own diagnostics AND binds ownership —
@@ -387,11 +399,20 @@ fn run_e2e_session(
     session.grant = Some(grant);
     let ready_until = phase_until(until, ready_budget);
     if let Err(e) = wait_ready(ready, &cfg.id, &expected_build, pid, remaining(ready_until)) {
-        record_work_error(&session.run_dir, &e);
+        record_work_error(
+            &session.run_dir,
+            &format!("{}\n{}", e, stderr_tail_context(log_path)),
+        );
         return true;
     }
     if Instant::now() >= ready_until {
-        record_work_error(&session.run_dir, "E2E ready deadline expired");
+        record_work_error(
+            &session.run_dir,
+            &format!(
+                "E2E ready deadline expired\n{}",
+                stderr_tail_context(log_path)
+            ),
+        );
         return true;
     }
     eprintln!(
@@ -439,10 +460,32 @@ fn run_e2e_session(
     ) {
         Ok(passed) => !passed,
         Err(e) => {
-            record_work_error(&session.run_dir, &e);
+            record_work_error(
+                &session.run_dir,
+                &format!("{}\n{}", e, stderr_tail_context(log_path)),
+            );
             true
         }
     }
+}
+
+/// Last lines of the run's AE stderr log appended to timeout errors —
+/// a `CFUserNotificationDisplayAlert` or BirthPrefs stall is visible
+/// there long before the generic "startup dialog" hint.
+fn stderr_tail_context(log: &Path) -> String {
+    let Ok(text) = std::fs::read_to_string(log) else {
+        return String::new();
+    };
+    let tail: Vec<&str> = text.lines().rev().take(8).collect();
+    if tail.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("       ae-stderr.log tail:");
+    for line in tail.into_iter().rev() {
+        out.push_str("\n         ");
+        out.push_str(line);
+    }
+    out
 }
 
 fn remaining(until: Instant) -> Duration {
