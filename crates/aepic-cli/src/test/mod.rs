@@ -825,30 +825,59 @@ fn single_ae_instance(ae: &AeCandidate, until: Instant) -> bool {
     matches!(ae_pids(until), Ok(pids) if pids == [ae.pid])
 }
 
-/// One OS-mediated polite quit request: `tell application "<bundle>"
-/// to quit`, the same Apple Event ae-a8n's terminate path uses,
-/// addressed to the recorded `.app` rather than a name that could
-/// resolve to a different install. Sent at most once per run — a
+/// One OS-mediated polite quit request addressed to the verified
+/// process generation, not a bundle name: JXA resolves
+/// `NSRunningApplication` by pid and re-checks the bundle and
+/// executable paths inside the same script that calls `terminate()`,
+/// so a pid reused by a different install is refused at delivery
+/// rather than resolved by name. Sent at most once per run — a
 /// stalled quit (modal prompt, slow teardown) escalates to signals
 /// instead of being re-requested. AE may still raise its own dialogs;
-/// nothing here confirms them.
+/// nothing here confirms them, and a sent request plus observed
+/// disappearance is never proof of a normal exit.
 fn request_graceful_quit(ae: &AeCandidate, until: Instant) -> bool {
-    let app = ae.app.to_string_lossy().replace('"', "\\\"");
+    let script = quit_request_script(ae.pid, &ae.app, &ae.expected_exe);
     Instant::now() < until
-        && child::status(
-            Command::new("osascript")
-                .arg("-e")
-                .arg(format!("tell application \"{app}\" to quit")),
+        && child::output(
+            Command::new("osascript").args(["-l", "JavaScript", "-e", &script]),
             phase_until(until, PROBE_TIMEOUT),
         )
-        .map(|status| status.success())
+        .map(|out| out.status.success() && out.stdout.ends_with(b"sent\n"))
         .unwrap_or(false)
 }
 
+/// The delivery script binds the quit request to the verified
+/// generation at send time: it resolves the recorded pid, then
+/// requires the running app's bundle and executable to equal the
+/// recorded `.app` paths before calling `terminate()`. A reused pid
+/// belonging to any other install is refused inside the script.
+fn quit_request_script(pid: u32, bundle: &Path, exe: &Path) -> String {
+    let js = |p: &Path| {
+        p.to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('\'', "\\'")
+    };
+    format!(
+        "ObjC.import('AppKit');\
+         var r = $.NSRunningApplication.runningApplicationWithProcessIdentifier({pid});\
+         if (r.isNil()) {{ 'refused' }} else {{\
+         var b = r.bundleURL, e = r.executableURL;\
+         if (b.isNil() || e.isNil()) {{ 'refused' }} else {{\
+         (b.path.js == '{}' && e.path.js == '{}')\
+         ? (r.terminate() ? 'sent' : 'refused') : 'refused';\
+         }} }}",
+        js(bundle),
+        js(exe)
+    )
+}
+
 /// Requests a graceful quit first, then `SIGTERM`/`SIGKILL` escalation.
-/// The Apple Event is sent only while ownership and the single-instance
-/// census both hold, exactly once; every signal still requires fresh
-/// ownership proof, and an uncertain exit observation never escalates.
+/// The quit request is sent only while ownership and the single-instance
+/// census both hold and is addressed to the verified pid, bundle, and
+/// executable inside the delivery script itself; it is sent exactly
+/// once. Every signal still requires fresh ownership proof, and an
+/// uncertain exit observation never escalates. Disappearance after a
+/// quit request does not prove a normal exit, so it never yields `0`.
 fn quit_ae(ae: &AeCandidate, until: Instant) -> QuitOutcome {
     quit_with(
         || ae.still_owned(until),
@@ -859,7 +888,7 @@ fn quit_ae(ae: &AeCandidate, until: Instant) -> QuitOutcome {
     )
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QuitOutcome {
     /// Exited after the graceful quit Apple Event, before any signal.
     Graceful,
@@ -918,8 +947,12 @@ struct E2eSession {
 
 fn completion_code(failed: bool, quit: Option<QuitOutcome>) -> ExitCode {
     match (failed, quit) {
-        (false, None) | (false, Some(QuitOutcome::Graceful)) => ExitCode::SUCCESS,
-        (false, Some(QuitOutcome::GoneAfterTerm)) => ExitCode::from(2),
+        // No current path proves a normal exit: quit-request and TERM
+        // disappearance are both "gone, exit reason unproven" and take
+        // the same non-success tier. `0` stays reserved for a proven
+        // normal termination, which no eligible contract provides yet.
+        (false, None) => ExitCode::SUCCESS,
+        (false, Some(QuitOutcome::Graceful | QuitOutcome::GoneAfterTerm)) => ExitCode::from(2),
         _ => ExitCode::FAILURE,
     }
 }
@@ -952,7 +985,7 @@ impl E2eSession {
         };
         let quit_label = match quit {
             None => "not needed",
-            Some(QuitOutcome::Graceful) => "gone after graceful quit",
+            Some(QuitOutcome::Graceful) => "gone after quit request; exit reason unproven",
             Some(QuitOutcome::GoneAfterTerm) => "gone after TERM; clean shutdown not verified",
             Some(QuitOutcome::GoneAfterKill) => "gone after KILL",
             Some(QuitOutcome::Unconfirmed) => "unconfirmed",
@@ -1252,14 +1285,13 @@ mod tests {
     #[test]
     fn term_is_a_distinct_non_success_outcome() {
         assert_eq!(completion_code(false, None), ExitCode::SUCCESS);
-        assert_eq!(
-            completion_code(false, Some(QuitOutcome::Graceful)),
-            ExitCode::SUCCESS
-        );
-        assert_eq!(
-            completion_code(false, Some(QuitOutcome::GoneAfterTerm)),
-            ExitCode::from(2)
-        );
+        // Disappearance after a quit request or TERM is "gone, exit
+        // reason unproven" — never a normal-termination proof, so it
+        // takes the same non-success tier and can never yield `0`.
+        for outcome in [QuitOutcome::Graceful, QuitOutcome::GoneAfterTerm] {
+            assert_eq!(completion_code(false, Some(outcome)), ExitCode::from(2));
+            assert_eq!(completion_code(true, Some(outcome)), ExitCode::FAILURE);
+        }
         assert_eq!(
             completion_code(true, Some(QuitOutcome::GoneAfterTerm)),
             ExitCode::FAILURE
@@ -1272,6 +1304,48 @@ mod tests {
             completion_code(false, Some(QuitOutcome::Unconfirmed)),
             ExitCode::FAILURE
         );
+    }
+
+    /// #150 audit: quit-accept plus disappearance — including a crash
+    /// or signal death after the request was accepted — is
+    /// indistinguishable from a normal exit, so no quit outcome may
+    /// ever produce `0`. Only "no AE launch" does.
+    #[test]
+    fn no_quit_outcome_is_a_normal_exit_proof() {
+        for outcome in [
+            QuitOutcome::Graceful,
+            QuitOutcome::GoneAfterTerm,
+            QuitOutcome::GoneAfterKill,
+            QuitOutcome::Unconfirmed,
+        ] {
+            assert_ne!(completion_code(false, Some(outcome)), ExitCode::SUCCESS);
+        }
+    }
+
+    /// The quit delivery script is bound to the verified generation:
+    /// it resolves the recorded pid and requires the running app's
+    /// bundle and executable to equal the recorded paths before
+    /// `terminate()` — a reused pid on another install is refused
+    /// inside the script, not resolved by name.
+    #[test]
+    fn quit_request_script_binds_pid_bundle_and_executable() {
+        let script = quit_request_script(
+            4321,
+            Path::new("/Applications/AE Test.app"),
+            Path::new("/Applications/AE Test.app/Contents/MacOS/After Effects"),
+        );
+        assert!(script.contains("runningApplicationWithProcessIdentifier(4321)"));
+        assert!(script.contains("b.path.js == '/Applications/AE Test.app'"));
+        assert!(script
+            .contains("e.path.js == '/Applications/AE Test.app/Contents/MacOS/After Effects'"));
+        assert!(script.contains("r.terminate()"));
+        // Paths are JS-escaped, not shell- or AppleScript-quoted.
+        let quoted = quit_request_script(
+            7,
+            Path::new("/Apps/it's \\ here.app"),
+            Path::new("/Apps/it's \\ here.app/Contents/MacOS/After Effects"),
+        );
+        assert!(quoted.contains("'/Apps/it\\'s \\\\ here.app'"));
     }
 
     #[test]
@@ -1377,10 +1451,13 @@ mod tests {
             &[],
             QuitOutcome::Unconfirmed,
         );
-        // Graceful request accepted and the process exits in grace.
+        // Graceful request accepted and the process exits in grace —
+        // but quit-accept plus disappearance is not normal-termination
+        // proof (a crash after accept looks identical), so this is the
+        // non-success tier, never `0`.
         let (n, r) = check(&[true], true, true, &[true], &[], QuitOutcome::Graceful);
         assert_eq!(n, 1);
-        assert_eq!(completion_code(false, Some(r)), ExitCode::SUCCESS);
+        assert_eq!(completion_code(false, Some(r)), ExitCode::from(2));
         // A sibling AE instance defeats the census: the Apple Event is
         // never addressed and termination falls back to signals.
         let (n, _) = check(
@@ -1392,7 +1469,9 @@ mod tests {
             QuitOutcome::GoneAfterTerm,
         );
         assert_eq!(n, 0);
-        // The quit request itself failing to send also falls back.
+        // Quit delivery refused — including the in-script generation
+        // binding rejecting a swapped pid/bundle after the census —
+        // falls back to signals with zero quit requests delivered.
         check(
             &[true, true],
             true,
