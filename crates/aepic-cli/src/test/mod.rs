@@ -46,7 +46,9 @@ use crate::placement::InstallGuard;
 use crate::process_generation::Generation;
 use crate::project::ProjectConfig;
 
+mod app_states;
 mod child;
+mod crash_evidence;
 mod ready;
 mod session_lock;
 use ready::wait_ready;
@@ -63,8 +65,11 @@ Environment:
                         (default 120; startup dialogs surface as a
                         timeout, not an extended wait)
 
-E2E exit codes: 0 reserved for proven clean success; 2 smoke passed
-but AE disappeared after TERM (not a clean quit); 1 failure.
+E2E exit codes: 0 requires smoke, placement restore, and a proven
+clean AE exit (quit request delivered to the verified generation,
+disappearance within grace, and a quiet 10s crash-artifact watch);
+2 means smoke passed but the exit stayed unproven (quit request or
+TERM disappearance only); 1 is failure, KILL, or unconfirmed exit.
 Invalid arguments also return 2 and print usage, without running E2E.
 ";
 
@@ -151,6 +156,26 @@ fn e2e(cfg: &ProjectConfig) -> ExitCode {
     if let Err(e) = require_idle_ae(Instant::now() + PROBE_TIMEOUT) {
         eprintln!("error: {e}");
         return ExitCode::FAILURE;
+    }
+
+    // 1b. Sweep stale `AppStates` records before launch. With no AE
+    //     running every recorded session is dead, and each surviving
+    //     entry re-arms the BirthPrefs crash-repair modal on startup —
+    //     the loop that repeatedly blocked this command. Best-effort:
+    //     an unreadable census or registry skips the sweep rather than
+    //     touching prefs it cannot prove stale.
+    match ae_pids(Instant::now() + PROBE_TIMEOUT) {
+        Ok(pids) => {
+            let live: std::collections::BTreeSet<u32> = pids.into_iter().collect();
+            match app_states::sweep_stale(&live, Instant::now() + PROBE_TIMEOUT) {
+                Ok(app_states::Edit::Edited(n)) => {
+                    eprintln!("e2e: swept {n} stale AE AppStates record(s)")
+                }
+                Ok(app_states::Edit::Absent) => {}
+                Err(e) => eprintln!("e2e: AppStates sweep skipped: {e}"),
+            }
+        }
+        Err(e) => eprintln!("e2e: AppStates sweep skipped: AE census unreadable: {e}"),
     }
 
     // 2. Build + assemble the e2e-featured plugin WITHOUT installing.
@@ -922,20 +947,41 @@ fn quit_request_script(pid: u32, bundle: &Path, exe: &Path, launch_epoch: f64) -
 /// executable, and launch date inside the delivery script itself;
 /// it is sent exactly once. Every signal still requires fresh
 /// ownership proof, and an uncertain exit observation never
-/// escalates. Disappearance after a
-/// quit request does not prove a normal exit, so it never yields `0`.
+/// escalates. Disappearance after a quit request proves only
+/// disappearance — `CleanExit` additionally requires the crash-artifact
+/// watch to come back quiet, and anything less stays unproven.
 fn quit_ae(ae: &AeCandidate, until: Instant) -> QuitOutcome {
-    quit_with(
+    // The crash-evidence baseline must precede the quit request: an
+    // artifact written during teardown is what the watch looks for.
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let baseline = home.as_deref().and_then(crash_evidence::snapshot);
+    let outcome = quit_with(
         || ae.still_owned(until),
         || single_ae_instance(ae, until),
         || request_graceful_quit(ae, until),
         |sig| signal_ae(ae, sig, until),
         |timeout| wait_pid_exit(ae.pid, phase_until(until, timeout)),
-    )
+    );
+    if outcome == QuitOutcome::GoneAfterQuitRequest {
+        let proven = home
+            .as_deref()
+            .zip(baseline.as_ref())
+            .is_some_and(|(home, baseline)| crash_evidence::observe_clean(home, baseline, until));
+        return if proven {
+            QuitOutcome::CleanExit
+        } else {
+            QuitOutcome::GoneAfterQuitRequest
+        };
+    }
+    outcome
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QuitOutcome {
+    /// Exited after the graceful quit Apple Event was accepted, before
+    /// any signal, with the post-exit crash-artifact watch quiet — the
+    /// only outcome that proves a normal termination.
+    CleanExit,
     /// Exited after the graceful quit Apple Event was accepted,
     /// before any signal — disappearance only, exit reason unproven.
     GoneAfterQuitRequest,
@@ -994,11 +1040,12 @@ struct E2eSession {
 
 fn completion_code(failed: bool, quit: Option<QuitOutcome>) -> ExitCode {
     match (failed, quit) {
-        // No current path proves a normal exit: quit-request and TERM
-        // disappearance are both "gone, exit reason unproven" and take
-        // the same non-success tier. `0` stays reserved for a proven
-        // normal termination, which no eligible contract provides yet.
+        // `0` requires a proven normal termination: the quit request
+        // was delivered to the verified generation, the process
+        // disappeared within grace, and the crash-artifact watch stayed
+        // quiet. Every weaker observation takes the non-success tier.
         (false, None) => ExitCode::SUCCESS,
+        (false, Some(QuitOutcome::CleanExit)) => ExitCode::SUCCESS,
         (false, Some(QuitOutcome::GoneAfterQuitRequest | QuitOutcome::GoneAfterTerm)) => {
             ExitCode::from(2)
         }
@@ -1034,12 +1081,29 @@ impl E2eSession {
         };
         let quit_label = match quit {
             None => "not needed",
+            Some(QuitOutcome::CleanExit) => "clean exit proven",
             Some(QuitOutcome::GoneAfterQuitRequest) => {
                 "gone after quit request; exit reason unproven"
             }
             Some(QuitOutcome::GoneAfterTerm) => "gone after TERM; clean shutdown not verified",
             Some(QuitOutcome::GoneAfterKill) => "gone after KILL",
             Some(QuitOutcome::Unconfirmed) => "unconfirmed",
+        };
+
+        // Once the run's AE is proven gone, scrub the `AppStates`
+        // entries it wrote — the same post-terminate hygiene ae-a8n
+        // applies (#466). A surviving record re-arms the BirthPrefs
+        // crash-repair modal on the next launch. Best-effort like
+        // upstream: the outcome is reported, never a cleanup failure.
+        let appstates = match (&self.ae, quit) {
+            (Some(ae), Some(outcome)) if outcome != QuitOutcome::Unconfirmed => {
+                match app_states::scrub_pid(ae.pid, until) {
+                    Ok(app_states::Edit::Edited(n)) => format!("scrubbed {n} record(s)"),
+                    Ok(app_states::Edit::Absent) => "absent".to_string(),
+                    Err(e) => format!("failed: {e}"),
+                }
+            }
+            _ => "not needed".to_string(),
         };
 
         let restoration = if let Some(guard) = self.install.take() {
@@ -1058,7 +1122,7 @@ impl E2eSession {
             errors.push("E2E cleanup deadline expired".into());
         }
         let summary = format!(
-            "e2e: launch={launch}; smoke={}; quit={quit_label}; placement={restoration}",
+            "e2e: launch={launch}; smoke={}; quit={quit_label}; appstates={appstates}; placement={restoration}",
             self.smoke
         );
         eprintln!("{summary}");
@@ -1337,6 +1401,16 @@ mod tests {
     #[test]
     fn term_is_a_distinct_non_success_outcome() {
         assert_eq!(completion_code(false, None), ExitCode::SUCCESS);
+        // Only the crash-artifact-backed CleanExit proves a normal
+        // termination strongly enough for `0`.
+        assert_eq!(
+            completion_code(false, Some(QuitOutcome::CleanExit)),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            completion_code(true, Some(QuitOutcome::CleanExit)),
+            ExitCode::FAILURE
+        );
         // Disappearance after a quit request or TERM is "gone, exit
         // reason unproven" — never a normal-termination proof, so it
         // takes the same non-success tier and can never yield `0`.
@@ -1363,10 +1437,11 @@ mod tests {
 
     /// #150 audit: quit-accept plus disappearance — including a crash
     /// or signal death after the request was accepted — is
-    /// indistinguishable from a normal exit, so no quit outcome may
-    /// ever produce `0`. Only "no AE launch" does.
+    /// indistinguishable from a normal exit unless the crash-artifact
+    /// watch stays quiet. Every outcome short of `CleanExit` is
+    /// unproven and may never produce `0`.
     #[test]
-    fn no_quit_outcome_is_a_normal_exit_proof() {
+    fn only_clean_exit_is_a_normal_exit_proof() {
         for outcome in [
             QuitOutcome::GoneAfterQuitRequest,
             QuitOutcome::GoneAfterTerm,
@@ -1375,6 +1450,10 @@ mod tests {
         ] {
             assert_ne!(completion_code(false, Some(outcome)), ExitCode::SUCCESS);
         }
+        assert_eq!(
+            completion_code(false, Some(QuitOutcome::CleanExit)),
+            ExitCode::SUCCESS
+        );
     }
 
     /// The quit delivery script is bound to the verified generation:

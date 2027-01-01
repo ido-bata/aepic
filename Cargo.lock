@@ -149,6 +149,7 @@ dependencies = [
  "aepic-core",
  "aepic-sys",
  "include_dir",
+ "serde_json",
  "toml",
 ]
 
