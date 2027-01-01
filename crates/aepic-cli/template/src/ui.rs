@@ -21,11 +21,13 @@ use std::time::Duration;
 use aepic_core::plugin::PluginState;
 use aepic_core::{AeContext, Comp, EditingTarget, LabelId, Layer, LayerSelection};
 use aepic_panel::host_settings::HostSettings;
-use aepic_panel::ui::{ghost_button, label_chip, list_row, screen_heading, section_heading, tabs_underline};
+use aepic_panel::ui::{
+    ghost_button, label_chip, list_row, screen_heading, section_heading, tabs_underline,
+};
 use aepic_sys::AEGP_GlobalRefcon;
-use cpui::{App, IconName, Theme, Ui, Waker};
 #[cfg(feature = "e2e")]
 use cpui::Rect;
+use cpui::{App, IconName, Theme, Ui, Waker};
 
 use crate::actions;
 use crate::catalog::{self, CatalogState};
@@ -123,6 +125,101 @@ enum SelectionState {
     Failed { cause: String },
 }
 
+/// Actionable widgets whose clicks are bound to the snapshot
+/// generation that presented them. Read-only controls (the script
+/// demo) are not edit targets and stay unbound.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PressTarget {
+    Label(LabelId),
+    CreateNull,
+}
+
+/// A press in progress, captured at the generation that presented it.
+struct PendingPress<O> {
+    target: PressTarget,
+    /// The observed selection at press time — the operation's target
+    /// identity carried from input to dispatch.
+    observed: Option<O>,
+    /// Snapshot generation presented when the press began.
+    gen: u64,
+}
+
+/// Binds press→release→dispatch to one presented snapshot generation.
+///
+/// `ui()` adopts the poller's latest snapshot at frame start; without
+/// binding, a click released after a snapshot swap would dispatch
+/// against the *new* target the user never saw pressed. The tracker
+/// records which widget was pressed, at which generation, and with
+/// which observed selection; a click only dispatches when widget,
+/// generation and press identity still match. Any ambiguity — widget
+/// mismatch, generation change, stale press — rejects with zero
+/// writes. Keyboard/assistive activation and press+release inside one
+/// frame have no pending press and dispatch against the presented
+/// snapshot directly.
+struct PressTracker<O> {
+    pending: Option<PendingPress<O>>,
+    /// Whether any tracked widget reported the button held this frame.
+    seen: bool,
+}
+
+impl<O> Default for PressTracker<O> {
+    fn default() -> Self {
+        Self {
+            pending: None,
+            seen: false,
+        }
+    }
+}
+
+impl<O: Clone> PressTracker<O> {
+    /// Start a frame: forget last frame's held state.
+    fn begin_frame(&mut self) {
+        self.seen = false;
+    }
+
+    /// A tracked widget reports the primary button held this frame.
+    /// The first held frame fixes the press's generation and target.
+    fn pressed(&mut self, target: PressTarget, observed: Option<O>, gen: u64) {
+        self.seen = true;
+        if self.pending.is_none() {
+            self.pending = Some(PendingPress {
+                target,
+                observed,
+                gen,
+            });
+        }
+    }
+
+    /// A tracked widget completed a click this frame. `Ok` carries the
+    /// observed selection the dispatch must use; `Err` rejects the
+    /// click (status text is the caller's job) after clearing the
+    /// stale press.
+    fn clicked(
+        &mut self,
+        target: PressTarget,
+        gen: u64,
+        current: Option<&O>,
+    ) -> Result<Option<O>, ()> {
+        match self.pending.take() {
+            Some(p) if p.target == target && p.gen == gen => {
+                Ok(p.observed.or_else(|| current.cloned()))
+            }
+            Some(_) => Err(()),
+            // No pending press: same-frame or keyboard activation —
+            // press and release both happened under `gen`.
+            None => Ok(current.cloned()),
+        }
+    }
+
+    /// End of frame: a press nobody held is stale (released off-widget
+    /// or cancelled) and must not bind a later click.
+    fn end_frame(&mut self) {
+        if !self.seen {
+            self.pending = None;
+        }
+    }
+}
+
 /// What the panel currently knows about AE. Refreshed by [`AePoller`]
 /// on a worker thread; `ui()` only reads the latest snapshot.
 #[derive(Clone, Default, PartialEq)]
@@ -151,8 +248,13 @@ impl AeSnapshot {
     }
 
     fn can_create(&self) -> bool {
-        matches!(self.target, TargetState::Comp { active_item: true, .. })
-            && matches!(self.selection, SelectionState::Ready)
+        matches!(
+            self.target,
+            TargetState::Comp {
+                active_item: true,
+                ..
+            }
+        ) && matches!(self.selection, SelectionState::Ready)
     }
 }
 
@@ -220,7 +322,11 @@ fn poller_run(ctx: AeContext, inner: Arc<PollerInner>) {
             }
         };
         if changed {
-            let waker = inner.waker.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let waker = inner
+                .waker
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             if let Some(waker) = waker {
                 waker.wake();
             }
@@ -306,6 +412,12 @@ pub struct PanelApp {
     /// AE snapshot cache for the current frame; refreshed from
     /// [`Self::poller`] at the top of every `ui()` pass.
     ae: AeSnapshot,
+    /// Generation of `ae` — bumped each time a *different* snapshot is
+    /// adopted, so presses can be bound to the generation that
+    /// presented them. See [`PressTracker`].
+    ae_gen: u64,
+    /// In-progress edit press bound to `ae_gen`; see [`PressTracker`].
+    press: PressTracker<LayerSelection>,
     /// Active screen; see [`View`].
     view: View,
     /// Catalog widget state; see [`catalog`].
@@ -337,6 +449,8 @@ impl PanelApp {
             layer_name: String::new(),
             status: String::new(),
             ae: AeSnapshot::default(),
+            ae_gen: 0,
+            press: PressTracker::default(),
             view: View::Labels,
             catalog: CatalogState::default(),
             poller,
@@ -365,15 +479,15 @@ impl PanelApp {
         unsafe { PluginState::from_global_refcon(self.refcon) }
     }
 
-    /// Apply `label` to the observed selection and report the outcome.
-    /// `self.ae` is the last *rendered* snapshot — the target the user
-    /// actually saw — even if the poller has already published a newer
-    /// one. The edit runs only while AE's editing target still matches
-    /// that snapshot inside the dispatch; a changed selection,
+    /// Apply `label` to `observed` — the selection captured when the
+    /// click's press began (or the presented snapshot for same-frame
+    /// activation), never whatever the poller published most recently.
+    /// The edit runs only while AE's editing target still matches
+    /// that selection inside the dispatch; a changed selection,
     /// swapped project/comp, or lost active item is rejected instead
     /// of touching unrelated layers.
-    fn apply_label(&mut self, label: LabelId) {
-        let Some(observed) = self.ae.observed.clone() else {
+    fn apply_label(&mut self, label: LabelId, observed: Option<LayerSelection>) {
+        let Some(observed) = observed else {
             self.status = "Failed: no current layer selection".to_string();
             return;
         };
@@ -484,8 +598,8 @@ impl PanelApp {
                     .text_sm()
                     .muted();
             }
-            let all_locked = !self.ae.layers.is_empty()
-                && self.ae.layers.iter().all(|row| row.locked);
+            let all_locked =
+                !self.ae.layers.is_empty() && self.ae.layers.iter().all(|row| row.locked);
             if all_locked {
                 ui.text("All selected layers are locked; unlock one to edit labels.")
                     .text_sm()
@@ -500,25 +614,22 @@ impl PanelApp {
         // themselves above).
         section_heading(ui, "Selected layers");
         if !self.ae.layers.is_empty() {
-            ui.scroll()
-                .max_h(140.0)
-                .gap(1)
-                .children(|ui| {
-                    for row in &self.ae.layers {
-                        list_row(ui, self.host_settings.snapshot(), true, |ui| {
-                            let name = row.name.clone();
-                            ui.text(name).text_sm().w_fill().truncate();
-                            let label_text = row
-                                .label
-                                .map(logic::label_name)
-                                .unwrap_or_else(|| "?".to_string());
-                            ui.text(format!("Label: {label_text}")).text_sm().muted();
-                            if row.locked {
-                                ui.text("locked").text_sm().muted();
-                            }
-                        });
-                    }
-                });
+            ui.scroll().max_h(140.0).gap(1).children(|ui| {
+                for row in &self.ae.layers {
+                    list_row(ui, self.host_settings.snapshot(), true, |ui| {
+                        let name = row.name.clone();
+                        ui.text(name).text_sm().w_fill().truncate();
+                        let label_text = row
+                            .label
+                            .map(logic::label_name)
+                            .unwrap_or_else(|| "?".to_string());
+                        ui.text(format!("Label: {label_text}")).text_sm().muted();
+                        if row.locked {
+                            ui.text("locked").text_sm().muted();
+                        }
+                    });
+                }
+            });
         } else if matches!(self.ae.selection, SelectionState::Ready) {
             let snapshot = self.host_settings.snapshot();
             ui.row()
@@ -538,23 +649,35 @@ impl PanelApp {
         // the selection can be edited.
         section_heading(ui, "Apply label");
         let mut action = None;
-        ui.row()
-            .flex_wrap()
-            .gap(4)
-            .children(|ui| {
-                for id in LabelId::ALL {
-                    let active = uniform == Some(id);
-                    let response = label_chip(ui, self.host_settings.snapshot(), id, active, !editable);
-                    #[cfg(feature = "e2e")]
-                    self.widget_rects
-                        .push((format!("label_{}", id.raw()), response.rect()));
-                    if response.clicked() && editable {
-                        action = Some(id);
+        let mut rejected = false;
+        ui.row().flex_wrap().gap(4).children(|ui| {
+            for id in LabelId::ALL {
+                let active = uniform == Some(id);
+                let response = label_chip(ui, self.host_settings.snapshot(), id, active, !editable);
+                #[cfg(feature = "e2e")]
+                self.widget_rects
+                    .push((format!("label_{}", id.raw()), response.rect()));
+                let target = PressTarget::Label(id);
+                if response.pressed() {
+                    self.press
+                        .pressed(target, self.ae.observed.clone(), self.ae_gen);
+                }
+                if response.clicked() && editable {
+                    match self
+                        .press
+                        .clicked(target, self.ae_gen, self.ae.observed.as_ref())
+                    {
+                        Ok(observed) => action = Some((id, observed)),
+                        Err(()) => rejected = true,
                     }
                 }
-            });
-        if let Some(id) = action {
-            self.apply_label(id);
+            }
+        });
+        if rejected {
+            self.status = "Target changed during the click; nothing was applied".to_string();
+        }
+        if let Some((id, observed)) = action {
+            self.apply_label(id, observed);
         }
         ui.text("Match labels by number. AE colors may differ.")
             .text_sm()
@@ -563,9 +686,11 @@ impl PanelApp {
 
     /// Top-level screen switcher shared with the Components example.
     fn render_nav(&mut self, ui: &mut Ui<'_>) {
-        let _tabs = tabs_underline(ui, &mut self.view, [
-            (View::Labels, "Labels"), (View::Components, "Components"),
-        ]);
+        let _tabs = tabs_underline(
+            ui,
+            &mut self.view,
+            [(View::Labels, "Labels"), (View::Components, "Components")],
+        );
         #[cfg(feature = "e2e")]
         for (key, tab) in ["nav_labels", "nav_components"].into_iter().zip(_tabs) {
             self.widget_rects.push((key.to_owned(), tab.rect()));
@@ -589,13 +714,42 @@ impl PanelApp {
                 .primary()
                 .disabled(observed.is_none())
                 .response();
-            if let (true, Some(shown)) = (create_button.clicked(), observed) {
-                self.status = match actions::create_null_to_observed(self.state(), shown, &self.layer_name) {
-                    Ok(Some(())) => format!("Created '{}'", logic::layer_name_or_default(&self.layer_name)),
-                    Ok(None) => "Selection changed before the edit; nothing was created".to_string(),
-                    Err(e) => format!("Failed: {e}"),
-                };
-                self.poller.kick();
+            if create_button.pressed() {
+                self.press.pressed(
+                    PressTarget::CreateNull,
+                    self.ae.observed.clone(),
+                    self.ae_gen,
+                );
+            }
+            if create_button.clicked() {
+                match self.press.clicked(
+                    PressTarget::CreateNull,
+                    self.ae_gen,
+                    self.ae.observed.as_ref(),
+                ) {
+                    Ok(Some(shown)) if self.ae.can_create() => {
+                        self.status = match actions::create_null_to_observed(
+                            self.state(),
+                            &shown,
+                            &self.layer_name,
+                        ) {
+                            Ok(Some(())) => format!(
+                                "Created '{}'",
+                                logic::layer_name_or_default(&self.layer_name)
+                            ),
+                            Ok(None) => {
+                                "Selection changed before the edit; nothing was created".to_string()
+                            }
+                            Err(e) => format!("Failed: {e}"),
+                        };
+                        self.poller.kick();
+                    }
+                    Ok(_) => {}
+                    Err(()) => {
+                        self.status =
+                            "Target changed during the click; nothing was created".to_string();
+                    }
+                }
             }
             let script_button = ghost_button(ui, "Show AE version", None, false);
             if script_button.clicked() {
@@ -607,18 +761,12 @@ impl PanelApp {
             #[cfg(feature = "e2e")]
             {
                 self.name_input_focused = name_input.focused();
-                self.widget_rects.push((
-                    "name_input".to_string(),
-                    name_input.rect(),
-                ));
-                self.widget_rects.push((
-                    "create_button".to_string(),
-                    create_button.rect(),
-                ));
-                self.widget_rects.push((
-                    "script_button".to_string(),
-                    script_button.rect(),
-                ));
+                self.widget_rects
+                    .push(("name_input".to_string(), name_input.rect()));
+                self.widget_rects
+                    .push(("create_button".to_string(), create_button.rect()));
+                self.widget_rects
+                    .push(("script_button".to_string(), script_button.rect()));
             }
             #[cfg(not(feature = "e2e"))]
             let _ = (name_input, create_button, script_button);
@@ -632,7 +780,12 @@ impl App for PanelApp {
         // AE state it last read. `ui()` itself must not touch AEGP —
         // project/item/comp reads only work inside AEGP callbacks.
         self.poller.set_waker(ui.waker());
-        self.ae = self.poller.snapshot();
+        let snapshot = self.poller.snapshot();
+        if snapshot != self.ae {
+            self.ae_gen += 1;
+            self.ae = snapshot;
+        }
+        self.press.begin_frame();
 
         #[cfg(feature = "e2e")]
         {
@@ -652,7 +805,9 @@ impl App for PanelApp {
                     self.render_routes(ui);
                 });
             }
-            View::Components => catalog::render(ui, &mut self.catalog, self.host_settings.snapshot()),
+            View::Components => {
+                catalog::render(ui, &mut self.catalog, self.host_settings.snapshot())
+            }
         }
 
         #[cfg(feature = "e2e")]
@@ -665,6 +820,7 @@ impl App for PanelApp {
             &self.widget_rects,
             &self.catalog,
         );
+        self.press.end_frame();
     }
 }
 
@@ -679,10 +835,7 @@ fn read_comp_name(ctx: &AeContext, comp: &Comp) -> (Option<String>, Option<Strin
 
 /// Read a non-active comp's selection for display only. The result is
 /// `(selection state, rows)`; a failed read yields no rows.
-fn read_selection_rows(
-    ctx: &AeContext,
-    comp: &Comp,
-) -> (SelectionState, Vec<LayerRow>) {
+fn read_selection_rows(ctx: &AeContext, comp: &Comp) -> (SelectionState, Vec<LayerRow>) {
     match comp.selected_layers(ctx) {
         Ok(layers) => (SelectionState::Ready, layer_rows(ctx, &layers)),
         Err(e) => (
@@ -740,7 +893,10 @@ mod harness {
     static FIXTURE: Mutex<StarterFixture> = Mutex::new(Fixture::Idle);
 
     fn fixture_snapshot() -> Result<StarterFixture, String> {
-        FIXTURE.lock().map(|fixture| fixture.clone()).map_err(|_| "E2E fixture lock poisoned".into())
+        FIXTURE
+            .lock()
+            .map(|fixture| fixture.clone())
+            .map_err(|_| "E2E fixture lock poisoned".into())
     }
 
     fn observe_fixture(ctx: &AeContext) -> Result<(Project, Option<Comp>), String> {
@@ -750,7 +906,10 @@ mod harness {
         }
         let project = projects.remove(0);
         let mut comp = None;
-        for item in ctx.project_items(project.clone()).map_err(|e| e.to_string())? {
+        for item in ctx
+            .project_items(project.clone())
+            .map_err(|e| e.to_string())?
+        {
             if item.kind(ctx).map_err(|e| e.to_string())? == ItemKind::Comp {
                 if comp.is_some() {
                     return Err("E2E fixture contains more than one composition".into());
@@ -761,7 +920,10 @@ mod harness {
         Ok((project, comp))
     }
 
-    fn observe_empty_fixture(ctx: &AeContext, script: &ScriptContext) -> Result<(Project, Option<Comp>), String> {
+    fn observe_empty_fixture(
+        ctx: &AeContext,
+        script: &ScriptContext,
+    ) -> Result<(Project, Option<Comp>), String> {
         if !scripts::is_unsaved_project(script).map_err(|e| e.to_string())? {
             return Err("E2E fixture requires an unsaved project".into());
         }
@@ -784,13 +946,20 @@ mod harness {
             observed = true;
             with_plugin_state(|state| {
                 let ctx = state.context();
-                if !scripts::is_unsaved_project(&ScriptContext::new(state.ae())).map_err(|e| e.to_string())? {
+                if !scripts::is_unsaved_project(&ScriptContext::new(state.ae()))
+                    .map_err(|e| e.to_string())?
+                {
                     return Err("E2E fixture requires an unsaved project".into());
                 }
                 let (project, comp) = observe_fixture(ctx)?;
                 if command == Command::Edit {
-                    let expected = comp.as_ref().ok_or("E2E fixture composition was not observed")?;
-                    let (target, recent, has_active_item) = match ctx.editing_target().map_err(|e| e.to_string())? {
+                    let expected = comp
+                        .as_ref()
+                        .ok_or("E2E fixture composition was not observed")?;
+                    let (target, recent, has_active_item) = match ctx
+                        .editing_target()
+                        .map_err(|e| e.to_string())?
+                    {
                         EditingTarget::Active(selection) => (selection.comp().clone(), false, true),
                         EditingTarget::Recent(comp) => (
                             comp,
@@ -803,7 +972,13 @@ mod harness {
                     };
                     let dom = scripts::active_item_info(&ScriptContext::new(state.ae()))
                         .map_err(|e| e.to_string())?;
-                    check_target(expected, &target, recent, has_active_item, dom.as_ref().map(|i| i.r#type.as_str()))?;
+                    check_target(
+                        expected,
+                        &target,
+                        recent,
+                        has_active_item,
+                        dom.as_ref().map(|i| i.r#type.as_str()),
+                    )?;
                 }
                 Ok((project, comp))
             })
@@ -824,7 +999,11 @@ mod harness {
     }
 
     fn fixture_transition(
-        apply: impl FnOnce(StarterFixture, &AeContext, &ScriptContext) -> Result<(StarterFixture, Value), String>,
+        apply: impl FnOnce(
+            StarterFixture,
+            &AeContext,
+            &ScriptContext,
+        ) -> Result<(StarterFixture, Value), String>,
     ) -> Result<Value, String> {
         let fixture = {
             let mut fixture = FIXTURE.lock().map_err(|_| "E2E fixture lock poisoned")?;
@@ -877,7 +1056,11 @@ mod harness {
             fixture_transition(|fixture, ctx, script| {
                 let empty = matches!(&fixture, Fixture::Empty(_));
                 let next = fixture.finish(|| {
-                    if empty { observe_empty_fixture(ctx, script) } else { observe_fixture(ctx) }
+                    if empty {
+                        observe_empty_fixture(ctx, script)
+                    } else {
+                        observe_fixture(ctx)
+                    }
                 })?;
                 let closed = scripts::session_end(script).map_err(|e| e.to_string())?;
                 Ok((next, json!({ "closed": closed })))
@@ -899,12 +1082,11 @@ mod harness {
         boundary::register_invoker("comp_info", |_| {
             with_script_ctx(|ctx| {
                 scripts::comp_info(ctx).and_then(|c| {
-                    serde_json::to_value(c)
-                        .map_err(|e| aepic_core::script::ScriptError {
-                            aegp_code: 0,
-                            script_error: None,
-                            message: format!("encode comp_info: {e}"),
-                        })
+                    serde_json::to_value(c).map_err(|e| aepic_core::script::ScriptError {
+                        aegp_code: 0,
+                        script_error: None,
+                        message: format!("encode comp_info: {e}"),
+                    })
                 })
             })
         });
@@ -928,8 +1110,9 @@ mod harness {
                 Err(e) => json!({ "error": e }),
             };
             let es_item = match with_script_ctx(|ctx| scripts::active_item_info(ctx)) {
-                Ok(Some(v)) => serde_json::to_value(&v)
-                    .unwrap_or_else(|e| json!({ "error": format!("encode active_item_info: {e}") })),
+                Ok(Some(v)) => serde_json::to_value(&v).unwrap_or_else(
+                    |e| json!({ "error": format!("encode active_item_info: {e}") }),
+                ),
                 Ok(None) => Value::Null,
                 Err(e) => json!({ "error": e }),
             };
@@ -1065,7 +1248,10 @@ mod harness {
                     return Err("E2E fixture composition was not created".into());
                 }
                 let (project, comp) = observe_fixture(ctx)?;
-                Ok((fixture.bind(project, comp)?, json!({ "created_comp": true, "name": name })))
+                Ok((
+                    fixture.bind(project, comp)?,
+                    json!({ "created_comp": true, "name": name }),
+                ))
             })
         });
         boundary::register_invoker("create_null", |args| {
@@ -1074,7 +1260,11 @@ mod harness {
                 .and_then(Value::as_str)
                 .unwrap_or("E2E Null");
             with_plugin_state(|state| {
-                let EditingTarget::Active(selection) = state.context().editing_target().map_err(|e| e.to_string())? else {
+                let EditingTarget::Active(selection) = state
+                    .context()
+                    .editing_target()
+                    .map_err(|e| e.to_string())?
+                else {
                     return Err("no active composition".into());
                 };
                 let Fixture::Ready(_, expected) = fixture_snapshot()? else {
@@ -1174,10 +1364,7 @@ mod harness {
 
     /// Replace the active comp's layer selection with the layers named
     /// in `names` (matched against display names). Returns the count.
-    fn select_layers_by_name(
-        state: &PluginState,
-        names: &[String],
-    ) -> Result<Value, String> {
+    fn select_layers_by_name(state: &PluginState, names: &[String]) -> Result<Value, String> {
         let ctx = state.context().clone();
         let comp = ctx.active_comp().map_err(|e| e.to_string())?;
         let all = ctx.layers(comp.clone()).map_err(|e| e.to_string())?;
@@ -1199,9 +1386,7 @@ mod harness {
 
     /// Runs `f` with a `ScriptContext` built from the stored refcon.
     fn with_script_ctx<T>(
-        f: impl FnOnce(
-            &aepic_core::script::ScriptContext,
-        ) -> Result<T, aepic_core::script::ScriptError>,
+        f: impl FnOnce(&aepic_core::script::ScriptContext) -> Result<T, aepic_core::script::ScriptError>,
     ) -> Result<T, String> {
         let refcon = REFCON.lock().ok().and_then(|s| *s);
         let Some(refcon) = refcon else {
@@ -1420,5 +1605,89 @@ mod tests {
         assert!(!failed.can_create());
         let recovered = snapshot(comp(true), SelectionState::Ready, vec![row(false)]);
         assert!(recovered.editable());
+    }
+
+    /// `u32` stands in for the observed selection: the tracker only
+    /// needs Clone + equality of the captured identity.
+    #[test]
+    fn click_within_one_generation_dispatches_the_pressed_target() {
+        let mut press = PressTracker::<u32>::default();
+        press.begin_frame();
+        press.pressed(PressTarget::Label(LabelId::new(1).unwrap()), Some(7), 3);
+        press.end_frame();
+        press.begin_frame();
+        // Same generation, same widget: dispatch the press's own
+        // observed selection even though `current` moved on.
+        assert_eq!(
+            press
+                .clicked(PressTarget::Label(LabelId::new(1).unwrap()), 3, Some(&9))
+                .unwrap(),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn generation_change_between_press_and_click_rejects() {
+        let mut press = PressTracker::<u32>::default();
+        press.begin_frame();
+        press.pressed(PressTarget::Label(LabelId::new(1).unwrap()), Some(7), 3);
+        press.end_frame();
+        // Snapshot swapped (A→B selection) before release.
+        press.begin_frame();
+        assert!(press
+            .clicked(PressTarget::Label(LabelId::new(1).unwrap()), 4, Some(&9))
+            .is_err());
+        // The stale press is consumed; nothing dispatched.
+        press.begin_frame();
+        assert!(press
+            .clicked(PressTarget::Label(LabelId::new(1).unwrap()), 4, Some(&9))
+            .is_ok());
+    }
+
+    #[test]
+    fn press_on_one_widget_cannot_release_on_another() {
+        let mut press = PressTracker::<u32>::default();
+        press.begin_frame();
+        press.pressed(PressTarget::Label(LabelId::new(1).unwrap()), Some(7), 3);
+        press.end_frame();
+        press.begin_frame();
+        assert!(press.clicked(PressTarget::CreateNull, 3, Some(&9)).is_err());
+    }
+
+    #[test]
+    fn released_off_widget_leaves_no_pending_press() {
+        let mut press = PressTracker::<u32>::default();
+        press.begin_frame();
+        press.pressed(PressTarget::CreateNull, Some(7), 3);
+        press.end_frame(); // still held: pending kept
+        press.begin_frame();
+        press.end_frame(); // released off-widget: no pressed() this frame
+        press.begin_frame();
+        // A later keyboard-style click has no pending press and uses
+        // the currently presented snapshot.
+        assert_eq!(
+            press.clicked(PressTarget::CreateNull, 3, Some(&9)).unwrap(),
+            Some(9)
+        );
+    }
+
+    #[test]
+    fn held_press_survives_frames_until_release() {
+        let mut press = PressTracker::<u32>::default();
+        press.begin_frame();
+        press.pressed(PressTarget::Label(LabelId::new(2).unwrap()), Some(7), 3);
+        press.end_frame(); // still held: pressed() was seen, pending kept
+        press.begin_frame();
+        press.pressed(PressTarget::Label(LabelId::new(2).unwrap()), Some(8), 3);
+        press.end_frame();
+        press.begin_frame();
+        // pending keeps the FIRST press's identity (gen 3, observed 7)
+        // even though a later frame offered a different observed value.
+        assert_eq!(
+            press
+                .clicked(PressTarget::Label(LabelId::new(2).unwrap()), 3, Some(&8))
+                .unwrap(),
+            Some(7)
+        );
     }
 }
