@@ -74,7 +74,10 @@ fn process_identity(pid: u32) -> Option<(u64, bool)> {
     use std::ffi::c_void;
 
     const PROC_PIDTBSDINFO: i32 = 3;
-    // `pbi_status` values from <sys/proc_info.h>.
+    // `pbi_status` values from <sys/proc_info.h>. SZOMB is the only
+    // terminal state proc_pidinfo reports: a fully reaped process
+    // fails the size check above instead, so every other status —
+    // including stopped (SSTOP) — is a live generation.
     const SZOMB: u32 = 5;
     // `struct proc_bsdinfo`: twelve u32 head fields (pbi_status is
     // index 1), 16-byte comm, 32-byte name, six u32 tail fields, then
