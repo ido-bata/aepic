@@ -489,7 +489,7 @@ mod tests {
         let base = HostSettings::default().snapshot().clone();
         let mut taller = base.clone();
         taller.metrics.row_height = 40;
-        for (snapshot, expected) in [(&base, 24.0f32), (&taller, 40.0)] {
+        for (snapshot, expected) in [(&base, 20.0f32), (&taller, 40.0)] {
             let mut app = RowPair {
                 snapshot: snapshot.clone(),
                 rects: [Rect::default(); 2],

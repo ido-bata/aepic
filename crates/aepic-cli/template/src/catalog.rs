@@ -449,7 +449,8 @@ fn widgets_section(ui: &mut Ui<'_>, s: &mut CatalogState) {
             1 => ui.text("Details tab content.").text_sm(),
             _ => ui.text("Overview tab content.").text_sm(),
         };
-        ui.list(3).row_height(24).h(72).show(|ui, row| {
+        let row_h = ui.theme().row_height;
+        ui.list(3).row_height(row_h).h(row_h * 3.0).show(|ui, row| {
             ui.text(format!("List row {}", row + 1)).text_sm();
         });
         let columns = [
