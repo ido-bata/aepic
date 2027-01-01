@@ -506,6 +506,12 @@ struct AeCandidate {
     /// `ps -o lstart` captured at confirmation; a reused pid reports a
     /// different start time and fails re-verification.
     started: String,
+    /// `NSRunningApplication.launchDate` captured at confirmation,
+    /// embedded in the quit script so a same-bundle pid reuse (an
+    /// instant relaunch of the same `.app`) is refused at delivery —
+    /// bundle and executable paths alone cannot tell the generations
+    /// apart.
+    launch_epoch: Option<f64>,
     log: PathBuf,
     ownership_lost: Cell<bool>,
 }
@@ -518,6 +524,7 @@ impl AeCandidate {
             app: ae_app.to_path_buf(),
             expected_exe: ae_app.join("Contents/MacOS/After Effects"),
             started: process_started(pid, until).unwrap_or_default(),
+            launch_epoch: ae_launch_epoch(pid, until),
             log: log.to_path_buf(),
             ownership_lost: Cell::new(false),
         }
@@ -609,6 +616,35 @@ fn process_started(pid: u32, until: Instant) -> Option<String> {
     }
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!s.is_empty()).then_some(s)
+}
+
+/// `NSRunningApplication.launchDate` of `pid` as epoch seconds —
+/// the in-script half of the quit binding: the delivery script
+/// re-reads the same property at send time, so a pid reused by a
+/// relaunch of the *same* `.app` (identical bundle and executable
+/// paths) is still refused.
+#[cfg(target_os = "macos")]
+fn ae_launch_epoch(pid: u32, until: Instant) -> Option<f64> {
+    let script = format!(
+        "ObjC.import('AppKit');\
+         var r = $.NSRunningApplication.runningApplicationWithProcessIdentifier({pid});\
+         (r.isNil() || r.launchDate.isNil()) ? '' : r.launchDate.timeIntervalSince1970"
+    );
+    let out = child::output(
+        Command::new("osascript").args(["-l", "JavaScript", "-e", &script]),
+        phase_until(until, PROBE_TIMEOUT),
+    )
+    .ok()?;
+    if !out.status.success() || !out.stdout.ends_with(b"\n") || !out.stderr.is_empty() {
+        return None;
+    }
+    let epoch: f64 = std::str::from_utf8(&out.stdout).ok()?.trim().parse().ok()?;
+    epoch.is_finite().then_some(epoch)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn ae_launch_epoch(_: u32, _: Instant) -> Option<f64> {
+    None
 }
 
 /// PIDs with `path` open for writing on stderr. Partial `lsof` results
@@ -827,43 +863,52 @@ fn single_ae_instance(ae: &AeCandidate, until: Instant) -> bool {
 
 /// One OS-mediated polite quit request addressed to the verified
 /// process generation, not a bundle name: JXA resolves
-/// `NSRunningApplication` by pid and re-checks the bundle and
-/// executable paths inside the same script that calls `terminate()`,
-/// so a pid reused by a different install is refused at delivery
-/// rather than resolved by name. Sent at most once per run — a
-/// stalled quit (modal prompt, slow teardown) escalates to signals
-/// instead of being re-requested. AE may still raise its own dialogs;
-/// nothing here confirms them, and a sent request plus observed
-/// disappearance is never proof of a normal exit.
+/// `NSRunningApplication` by pid and re-checks the bundle,
+/// executable, and launch date inside the same script that calls
+/// `terminate()`, so a pid reused by a different install — or by an
+/// instant relaunch of the same `.app`, which shares bundle and
+/// executable paths — is refused at delivery rather than resolved
+/// by name. Sent at most once per run — a stalled quit (modal
+/// prompt, slow teardown) escalates to signals instead of being
+/// re-requested. AE may still raise its own dialogs; nothing here
+/// confirms them, and a sent request plus observed disappearance is
+/// never proof of a normal exit.
 fn request_graceful_quit(ae: &AeCandidate, until: Instant) -> bool {
-    let script = quit_request_script(ae.pid, &ae.app, &ae.expected_exe);
+    let Some(epoch) = ae.launch_epoch else {
+        return false;
+    };
+    let script = quit_request_script(ae.pid, &ae.app, &ae.expected_exe, epoch);
     Instant::now() < until
         && child::output(
             Command::new("osascript").args(["-l", "JavaScript", "-e", &script]),
             phase_until(until, PROBE_TIMEOUT),
         )
-        .map(|out| out.status.success() && out.stdout.ends_with(b"sent\n"))
+        .map(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "sent")
         .unwrap_or(false)
 }
 
 /// The delivery script binds the quit request to the verified
 /// generation at send time: it resolves the recorded pid, then
-/// requires the running app's bundle and executable to equal the
-/// recorded `.app` paths before calling `terminate()`. A reused pid
-/// belonging to any other install is refused inside the script.
-fn quit_request_script(pid: u32, bundle: &Path, exe: &Path) -> String {
+/// requires the running app's bundle, executable, and launch date
+/// to equal the recorded values before calling `terminate()`. A
+/// reused pid — on another install or on a relaunch of the same
+/// `.app` — is refused inside the script, closing the gap between
+/// the Rust-side ownership check and the Apple Event delivery.
+fn quit_request_script(pid: u32, bundle: &Path, exe: &Path, launch_epoch: f64) -> String {
     let js = |p: &Path| {
         p.to_string_lossy()
             .replace('\\', "\\\\")
             .replace('\'', "\\'")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
     };
     format!(
         "ObjC.import('AppKit');\
          var r = $.NSRunningApplication.runningApplicationWithProcessIdentifier({pid});\
          if (r.isNil()) {{ 'refused' }} else {{\
-         var b = r.bundleURL, e = r.executableURL;\
-         if (b.isNil() || e.isNil()) {{ 'refused' }} else {{\
-         (b.path.js == '{}' && e.path.js == '{}')\
+         var b = r.bundleURL, e = r.executableURL, d = r.launchDate;\
+         if (b.isNil() || e.isNil() || d.isNil()) {{ 'refused' }} else {{\
+         (b.path.js == '{}' && e.path.js == '{}' && Math.abs(d.timeIntervalSince1970 - {launch_epoch}) < 0.001)\
          ? (r.terminate() ? 'sent' : 'refused') : 'refused';\
          }} }}",
         js(bundle),
@@ -873,10 +918,11 @@ fn quit_request_script(pid: u32, bundle: &Path, exe: &Path) -> String {
 
 /// Requests a graceful quit first, then `SIGTERM`/`SIGKILL` escalation.
 /// The quit request is sent only while ownership and the single-instance
-/// census both hold and is addressed to the verified pid, bundle, and
-/// executable inside the delivery script itself; it is sent exactly
-/// once. Every signal still requires fresh ownership proof, and an
-/// uncertain exit observation never escalates. Disappearance after a
+/// census both hold and is addressed to the verified pid, bundle,
+/// executable, and launch date inside the delivery script itself;
+/// it is sent exactly once. Every signal still requires fresh
+/// ownership proof, and an uncertain exit observation never
+/// escalates. Disappearance after a
 /// quit request does not prove a normal exit, so it never yields `0`.
 fn quit_ae(ae: &AeCandidate, until: Instant) -> QuitOutcome {
     quit_with(
@@ -890,8 +936,9 @@ fn quit_ae(ae: &AeCandidate, until: Instant) -> QuitOutcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QuitOutcome {
-    /// Exited after the graceful quit Apple Event, before any signal.
-    Graceful,
+    /// Exited after the graceful quit Apple Event was accepted,
+    /// before any signal — disappearance only, exit reason unproven.
+    GoneAfterQuitRequest,
     GoneAfterTerm,
     GoneAfterKill,
     Unconfirmed,
@@ -907,7 +954,7 @@ fn quit_with(
 ) -> QuitOutcome {
     if owned() && single() && graceful() {
         match exited(QUIT_GRACE) {
-            Some(true) => return QuitOutcome::Graceful,
+            Some(true) => return QuitOutcome::GoneAfterQuitRequest,
             None => return QuitOutcome::Unconfirmed,
             Some(false) => {}
         }
@@ -952,7 +999,9 @@ fn completion_code(failed: bool, quit: Option<QuitOutcome>) -> ExitCode {
         // the same non-success tier. `0` stays reserved for a proven
         // normal termination, which no eligible contract provides yet.
         (false, None) => ExitCode::SUCCESS,
-        (false, Some(QuitOutcome::Graceful | QuitOutcome::GoneAfterTerm)) => ExitCode::from(2),
+        (false, Some(QuitOutcome::GoneAfterQuitRequest | QuitOutcome::GoneAfterTerm)) => {
+            ExitCode::from(2)
+        }
         _ => ExitCode::FAILURE,
     }
 }
@@ -985,7 +1034,9 @@ impl E2eSession {
         };
         let quit_label = match quit {
             None => "not needed",
-            Some(QuitOutcome::Graceful) => "gone after quit request; exit reason unproven",
+            Some(QuitOutcome::GoneAfterQuitRequest) => {
+                "gone after quit request; exit reason unproven"
+            }
             Some(QuitOutcome::GoneAfterTerm) => "gone after TERM; clean shutdown not verified",
             Some(QuitOutcome::GoneAfterKill) => "gone after KILL",
             Some(QuitOutcome::Unconfirmed) => "unconfirmed",
@@ -1240,6 +1291,7 @@ mod tests {
             app: PathBuf::from("/Applications/AE.app"),
             expected_exe: PathBuf::from("/Applications/AE.app/Contents/MacOS/After Effects"),
             started: started.to_string(),
+            launch_epoch: Some(1_700_000_000.0),
             log: PathBuf::from("/nonexistent/run/ae-stderr.log"),
             ownership_lost: Cell::new(false),
         }
@@ -1288,7 +1340,10 @@ mod tests {
         // Disappearance after a quit request or TERM is "gone, exit
         // reason unproven" — never a normal-termination proof, so it
         // takes the same non-success tier and can never yield `0`.
-        for outcome in [QuitOutcome::Graceful, QuitOutcome::GoneAfterTerm] {
+        for outcome in [
+            QuitOutcome::GoneAfterQuitRequest,
+            QuitOutcome::GoneAfterTerm,
+        ] {
             assert_eq!(completion_code(false, Some(outcome)), ExitCode::from(2));
             assert_eq!(completion_code(true, Some(outcome)), ExitCode::FAILURE);
         }
@@ -1313,7 +1368,7 @@ mod tests {
     #[test]
     fn no_quit_outcome_is_a_normal_exit_proof() {
         for outcome in [
-            QuitOutcome::Graceful,
+            QuitOutcome::GoneAfterQuitRequest,
             QuitOutcome::GoneAfterTerm,
             QuitOutcome::GoneAfterKill,
             QuitOutcome::Unconfirmed,
@@ -1324,28 +1379,45 @@ mod tests {
 
     /// The quit delivery script is bound to the verified generation:
     /// it resolves the recorded pid and requires the running app's
-    /// bundle and executable to equal the recorded paths before
-    /// `terminate()` — a reused pid on another install is refused
-    /// inside the script, not resolved by name.
+    /// bundle, executable, and launch date to equal the recorded
+    /// values before `terminate()` — a reused pid on another install
+    /// *or an instant relaunch of the same `.app`* is refused inside
+    /// the script, not resolved by name.
     #[test]
-    fn quit_request_script_binds_pid_bundle_and_executable() {
+    fn quit_request_script_binds_pid_bundle_executable_and_launch() {
         let script = quit_request_script(
             4321,
             Path::new("/Applications/AE Test.app"),
             Path::new("/Applications/AE Test.app/Contents/MacOS/After Effects"),
+            1_700_000_000.5,
         );
         assert!(script.contains("runningApplicationWithProcessIdentifier(4321)"));
         assert!(script.contains("b.path.js == '/Applications/AE Test.app'"));
         assert!(script
             .contains("e.path.js == '/Applications/AE Test.app/Contents/MacOS/After Effects'"));
+        assert!(script.contains("d = r.launchDate"));
+        assert!(script.contains("Math.abs(d.timeIntervalSince1970 - 1700000000.5) < 0.001"));
         assert!(script.contains("r.terminate()"));
         // Paths are JS-escaped, not shell- or AppleScript-quoted.
         let quoted = quit_request_script(
             7,
             Path::new("/Apps/it's \\ here.app"),
             Path::new("/Apps/it's \\ here.app/Contents/MacOS/After Effects"),
+            1.0,
         );
         assert!(quoted.contains("'/Apps/it\\'s \\\\ here.app'"));
+    }
+
+    /// A candidate whose launch date could not be captured cannot
+    /// receive the quit request — the in-script generation binding
+    /// would have nothing to compare against, so delivery fails
+    /// closed to the signal path (which still requires the audit
+    /// token generation).
+    #[test]
+    fn quit_request_requires_launch_epoch() {
+        let mut ae = candidate_without_generation("generation");
+        ae.launch_epoch = None;
+        assert!(!request_graceful_quit(&ae, Instant::now() + PROBE_TIMEOUT));
     }
 
     #[test]
@@ -1455,7 +1527,14 @@ mod tests {
         // but quit-accept plus disappearance is not normal-termination
         // proof (a crash after accept looks identical), so this is the
         // non-success tier, never `0`.
-        let (n, r) = check(&[true], true, true, &[true], &[], QuitOutcome::Graceful);
+        let (n, r) = check(
+            &[true],
+            true,
+            true,
+            &[true],
+            &[],
+            QuitOutcome::GoneAfterQuitRequest,
+        );
         assert_eq!(n, 1);
         assert_eq!(completion_code(false, Some(r)), ExitCode::from(2));
         // A sibling AE instance defeats the census: the Apple Event is
