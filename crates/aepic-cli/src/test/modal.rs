@@ -15,10 +15,13 @@
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
 use super::child;
+#[cfg(target_os = "macos")]
 use super::{phase_until, PROBE_TIMEOUT};
 
 /// stderr marker AE prints when its main thread enters
