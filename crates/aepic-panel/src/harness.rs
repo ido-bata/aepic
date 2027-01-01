@@ -697,6 +697,109 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// #153 audit: the issuer exits but stays unreaped (zombie) — its
+    /// start token still matches, so only the liveness read in the same
+    /// observation keeps queued commands undelivered. The child is never
+    /// waited on until after the assertions, guaranteeing the zombie
+    /// window; the live-issuer control still delivers.
+    #[test]
+    fn zombie_cli_issuer_leaves_commands_undelivered() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::time::{Duration, Instant};
+
+        let _guard = ENV_LOCK.lock().unwrap();
+        let id = "com.example.zombiecli";
+        identify(id, "0.0.0");
+        let key = trigger_env_key(id, &own_build_hash());
+        let dir = test_dir("zombiecli");
+        let trigger = dir.join("com.example.zombiecli.trigger");
+        let ready = dir.join("com.example.zombiecli.trigger.ready");
+        let result = dir.join("com.example.zombiecli.trigger.result");
+        std::env::set_var(&key, &trigger);
+        std::fs::write(&trigger, "invoke ping\ninvoke ping\n").unwrap();
+
+        let calls = Rc::new(Cell::new(0));
+        let executor_calls = Rc::clone(&calls);
+        set_executor(Box::new(move |line| {
+            executor_calls.set(executor_calls.get() + 1);
+            format!("ok {line}")
+        }));
+
+        let mut cli = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let token = host_binding::current_token().unwrap();
+        let grant = host_binding::grant_until_issuer(
+            &trigger,
+            &key,
+            token,
+            Instant::now() + Duration::from_secs(60),
+            cli.id(),
+        )
+        .unwrap();
+        assert!(host_binding::permits(&trigger, &key, token));
+
+        // Exit without reaping: kill only, no wait — the child remains
+        // a zombie and keeps its recorded start token.
+        cli.kill().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while host_binding::permits(&trigger, &key, token) {
+            assert!(
+                Instant::now() < deadline,
+                "zombie issuer still permitted after exit"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Owner record, host generation, and deadline are all intact —
+        // only the issuer's liveness refuses the grant.
+        assert!(host_binding::grant_path(&trigger).is_file());
+
+        poll_ready();
+        poll();
+        poll();
+        assert_eq!(calls.get(), 0, "zombie issuer must not dispatch");
+        assert!(!ready.exists());
+        assert!(!result.exists());
+        assert_eq!(
+            std::fs::read_to_string(&trigger).unwrap(),
+            "invoke ping\ninvoke ping\n"
+        );
+
+        // Control: a live issuer on a fresh grant still delivers.
+        grant.revoke().unwrap();
+        let mut live = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let live_grant = host_binding::grant_until_issuer(
+            &trigger,
+            &key,
+            token,
+            Instant::now() + Duration::from_secs(60),
+            live.id(),
+        )
+        .unwrap();
+        assert!(host_binding::permits(&trigger, &key, token));
+        poll();
+        assert_eq!(calls.get(), 2);
+        assert_eq!(
+            std::fs::read_to_string(&result).unwrap(),
+            "ok invoke ping\nok invoke ping\n"
+        );
+        assert!(!trigger.exists());
+
+        live_grant.revoke().unwrap();
+        live.kill().unwrap();
+        live.wait().unwrap();
+        cli.wait().unwrap();
+        EXECUTOR.with(|slot| *slot.borrow_mut() = None);
+        std::env::remove_var(&key);
+        reset_identity();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// #153: issuer death between commands of one batch stops the rest.
     /// The trigger file is already drained when the first command runs,
     /// so the per-command re-check is what keeps the second command

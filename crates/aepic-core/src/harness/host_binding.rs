@@ -63,21 +63,25 @@ fn uptime_ns() -> io::Result<u64> {
     ))
 }
 
-/// Start-time token identifying one OS process generation. Two
-/// processes never share `(pid, start)` while both could be observed,
-/// so a matching token proves the recorded issuer is still the same
-/// process — a reused pid reports a different start.
+/// `(start token, alive)` of one process generation. The start token
+/// alone cannot distinguish a live process from an exited one that is
+/// still unreaped: a zombie keeps its start time, so liveness must be
+/// read from the same observation. `None` means the generation cannot
+/// be proven at all; `alive == false` means the generation is proven
+/// but already exited (zombie/dead), which must not authorize.
 #[cfg(target_os = "macos")]
-fn process_start_token(pid: u32) -> Option<u64> {
+fn process_identity(pid: u32) -> Option<(u64, bool)> {
     use std::ffi::c_void;
 
     const PROC_PIDTBSDINFO: i32 = 3;
-    // `struct proc_bsdinfo` from <sys/proc_info.h>: twelve u32 head
-    // fields, 16-byte comm, 32-byte name, six u32 tail fields, then
+    // `pbi_status` values from <sys/proc_info.h>.
+    const SZOMB: u32 = 5;
+    // `struct proc_bsdinfo`: twelve u32 head fields (pbi_status is
+    // index 1), 16-byte comm, 32-byte name, six u32 tail fields, then
     // the two u64 start-time fields at offsets 120/128.
     #[repr(C)]
     struct ProcBsdInfo {
-        _head: [u32; 12],
+        head: [u32; 12],
         _comm: [u8; 16],
         _name: [u8; 32],
         _fields: [u32; 6],
@@ -88,7 +92,7 @@ fn process_start_token(pid: u32) -> Option<u64> {
         fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut c_void, size: i32) -> i32;
     }
     let mut info = ProcBsdInfo {
-        _head: [0; 12],
+        head: [0; 12],
         _comm: [0; 16],
         _name: [0; 32],
         _fields: [0; 6],
@@ -109,26 +113,33 @@ fn process_start_token(pid: u32) -> Option<u64> {
     if written < std::mem::size_of::<ProcBsdInfo>() as i32 {
         return None;
     }
-    Some(info.start_sec * 1_000_000 + info.start_usec)
+    let start = info.start_sec * 1_000_000 + info.start_usec;
+    Some((start, info.head[1] != SZOMB))
 }
 
-/// Linux: field 22 of `/proc/<pid>/stat` is the process start time in
-/// clock ticks since boot — stable per process and independent of the
-/// wall clock.
+/// Linux: one read of `/proc/<pid>/stat` yields both the start time
+/// (field 22, clock ticks since boot — stable per process and
+/// independent of the wall clock) and the state (field 3). A zombie
+/// or dead entry keeps the start time, so the state must be checked in
+/// the same observation.
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-fn process_start_token(pid: u32) -> Option<u64> {
+fn process_identity(pid: u32) -> Option<(u64, bool)> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // comm (field 2) may contain spaces and parens; everything after
-    // the last ')' is fields 3.., so starttime (field 22) is index 19.
-    let rest = stat.rsplit_once(')')?.1;
-    rest.split_whitespace().nth(19)?.parse().ok()
+    // the last ')' is fields 3.., so state is index 0 and starttime
+    // (field 22) is index 19.
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    let state = fields.first()?;
+    let alive = !matches!(*state, "Z" | "X" | "x");
+    let start = fields.get(19)?.parse().ok()?;
+    Some((start, alive))
 }
 
 #[cfg(not(any(
     target_os = "macos",
     all(target_os = "linux", target_pointer_width = "64")
 )))]
-fn process_start_token(_pid: u32) -> Option<u64> {
+fn process_identity(_pid: u32) -> Option<(u64, bool)> {
     None
 }
 
@@ -136,12 +147,18 @@ fn process_start_token(_pid: u32) -> Option<u64> {
 /// recorded in every v3 grant.
 fn own_issuer() -> io::Result<(u32, u64)> {
     let pid = std::process::id();
-    let start = process_start_token(pid).ok_or_else(|| {
+    let (start, alive) = process_identity(pid).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::Unsupported,
             "cannot prove issuer process generation on this platform",
         )
     })?;
+    if !alive {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "issuer process is not alive",
+        ));
+    }
     Ok((pid, start))
 }
 
@@ -217,12 +234,18 @@ pub fn grant_until_issuer(
     issuer_pid: u32,
 ) -> io::Result<Grant> {
     let expiry = grant_expiry(until)?;
-    let start = process_start_token(issuer_pid).ok_or_else(|| {
+    let (start, alive) = process_identity(issuer_pid).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             "issuer process generation cannot be proven",
         )
     })?;
+    if !alive {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "issuer process is not alive",
+        ));
+    }
     write_grant_v3(trigger, key, token, expiry, (issuer_pid, start))
 }
 
@@ -322,7 +345,9 @@ pub fn permits(trigger: &Path, key: &str, token: [u32; 8]) -> bool {
     }
     let issuer_pid = u32::from_le_bytes(suffix[8..12].try_into().unwrap());
     let issuer_start = u64::from_le_bytes(suffix[12..20].try_into().unwrap());
-    process_start_token(issuer_pid) == Some(issuer_start)
+    // Same generation AND still alive: an exited-but-unreaped issuer
+    // keeps its start token, so the token match alone is not proof.
+    process_identity(issuer_pid) == Some((issuer_start, true))
 }
 
 /// Returns the audit token of the process running the panel.
@@ -528,6 +553,64 @@ mod tests {
             u32::MAX,
         )
         .is_err());
+        drop(owner);
+    }
+
+    /// #153 audit counterexample: an issuer that exited but has not
+    /// been reaped yet is a zombie. It keeps its start token, so the
+    /// generation match alone would still permit — the liveness read
+    /// in the same observation is what refuses it. The child is never
+    /// waited on until after the assertion, so it stays zombie.
+    #[cfg(all(
+        unix,
+        any(
+            target_os = "macos",
+            all(target_os = "linux", target_pointer_width = "64")
+        )
+    ))]
+    #[test]
+    fn zombie_issuer_cannot_permit() {
+        let f = Fixture::new();
+        let trigger = f.0.join("zombie.trigger");
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let owner = grant_until_issuer(
+            &trigger,
+            KEY,
+            TOKEN,
+            Instant::now() + std::time::Duration::from_secs(30),
+            pid,
+        )
+        .unwrap();
+        assert!(permits(&trigger, KEY, TOKEN), "live issuer permits");
+
+        child.kill().unwrap();
+        // No wait(): the exit is real but unreaped — the zombie window
+        // the audit identified. Poll until the OS reports it dead.
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while process_identity(pid).is_some_and(|(_, alive)| alive) {
+            assert!(
+                Instant::now() < deadline,
+                "killed child never reached an exited state"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // Exited-unreaped must never read as a live generation:
+        // platforms either report the zombie explicitly (alive=false)
+        // or the process is already unobservable (None). Both refuse.
+        assert!(
+            !matches!(process_identity(pid), Some((_, true))),
+            "exited issuer must not read as a live generation"
+        );
+        assert!(
+            !permits(&trigger, KEY, TOKEN),
+            "zombie issuer must not permit"
+        );
+
+        child.wait().unwrap();
         drop(owner);
     }
 
