@@ -347,6 +347,10 @@ pub fn permits(trigger: &Path, key: &str, token: [u32; 8]) -> bool {
     let issuer_start = u64::from_le_bytes(suffix[12..20].try_into().unwrap());
     // Same generation AND still alive: an exited-but-unreaped issuer
     // keeps its start token, so the token match alone is not proof.
+    // Guarantee limit: liveness is proven at this instant only — the
+    // issuer may exit immediately afterwards, so a permit bounds
+    // exposure to the check, not to issuer lifetime. Commands already
+    // dispatched cannot be recalled.
     process_identity(issuer_pid) == Some((issuer_start, true))
 }
 
