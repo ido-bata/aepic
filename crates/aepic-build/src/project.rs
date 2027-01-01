@@ -217,6 +217,41 @@ pub fn write_config(project_dir: &Path, cfg: &ProjectFile) -> Result<PathBuf, St
         rust_bytes(&match_z),
     );
     std::fs::write(&out, src).map_err(|e| format!("write {}: {e}", out.display()))?;
+
+    // `panel_view.rs` gives this plugin a unique Objective-C class name:
+    // every bundle links its own `aepic-panel` copy, and a shared
+    // `AepicPanelView` name collides at runtime when two aepic plugins
+    // load into one AE process (issue #167). The name is derived from
+    // the plugin name plus a hash of the canonical project path, so it
+    // is stable across rebuilds and distinct across projects.
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&dir, &mut hasher);
+    std::hash::Hash::hash(&cfg.plugin_name, &mut hasher);
+    let hash = std::hash::Hasher::finish(&hasher);
+    let sanitized: String = cfg
+        .plugin_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(32)
+        .collect();
+    let objc_name = format!("AepicPanelView_{}_{:016x}", sanitized, hash);
+    let view_out = out_dir.join("panel_view.rs");
+    let view_src = format!(
+        "//! Generated from `aepic.toml` by aepic-build — do not edit.\n\
+         //! Regenerated on every build; the class name keeps this plugin's\n\
+         //! `NSView` subclass distinct inside a shared AE process.\n\n\
+         aepic_panel::define_panel_view!({});\n",
+        rust_str(&objc_name),
+    );
+    std::fs::write(&view_out, view_src)
+        .map_err(|e| format!("write {}: {e}", view_out.display()))?;
+
     Ok(out)
 }
 

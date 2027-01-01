@@ -54,7 +54,7 @@ ae_plugins_dir = "auto"
 | `scripts.target` | ExtendScript ターゲット | v0.1.0 は `"es3"` のみ受理 |
 | `dev.ae_plugins_dir` | `--install` 先の上書き | `"auto"` またはパス（project 相対は project dir 基準） |
 
-`build.rs` は `aepic.toml` を検証して `src/generated/config.rs` を生成する。`aepic.toml` を変更して `cargo build` / `aepic build` すれば identity・panel 設定・bundle metadata がまとめて更新される。
+`build.rs` は `aepic.toml` を検証して `src/generated/config.rs` を生成する。`aepic.toml` を変更して `cargo build` / `aepic build` すれば identity・panel 設定・bundle metadata がまとめて更新される。あわせて `src/generated/panel_view.rs` を生成し、`aepic_panel::define_panel_view!` でパネルの `NSView` サブクラスをプラグインごとに一意な Objective-C クラス名で登録する。各プラグインは `aepic-panel` を個別にリンクするため、クラス名が共通だと複数の aepic 製バンドルが同一 AE プロセスにロードされた際に ivar 配置が衝突してホストが abort し得る（#167）。一意名はプラグイン名とプロジェクトパスの hash から決定的に導出される。
 
 Starter の「Create Null Layer」は、コンポジションがアクティブで、レイヤー選択を取得できた場合だけ有効になる。未選択や全選択レイヤーがロック中の場合でも作成できるが、作成直前の再確認でコンポジションや選択が変わっていれば何も作成しない。直近のコンポジションが表示されていても、アクティブでなければ作成先にはしない。
 

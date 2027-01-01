@@ -109,21 +109,25 @@ impl PanelRequest {
 // strong generation reference; a pending request can never revive it.
 #[cfg(any(target_os = "macos", test))]
 #[derive(Default)]
-pub(crate) struct Display {
+#[doc(hidden)]
+pub struct Display {
     generation: RefCell<Option<Arc<()>>>,
 }
 
 #[cfg(any(target_os = "macos", test))]
 impl Display {
-    pub(crate) fn hide(&self) {
+    #[doc(hidden)]
+    pub fn hide(&self) {
         self.generation.replace(None);
     }
 
-    pub(crate) fn show(&self) {
+    #[doc(hidden)]
+    pub fn show(&self) {
         self.generation.replace(Some(Arc::new(())));
     }
 
-    pub(crate) fn frame<R>(&self, visible: bool, render: impl FnOnce() -> R) -> R {
+    #[doc(hidden)]
+    pub fn frame<R>(&self, visible: bool, render: impl FnOnce() -> R) -> R {
         struct EndFrame;
         impl Drop for EndFrame {
             fn drop(&mut self) {

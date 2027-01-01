@@ -19,6 +19,7 @@
 //!     width: PANEL_DEFAULT_WIDTH,
 //!     height: PANEL_DEFAULT_HEIGHT,
 //!     commands: &[],
+//!     panel_view: generated::panel_view,
 //! }
 //! ```
 //!
@@ -26,6 +27,10 @@
 //! `refcon: AEGP_GlobalRefcon`, implementing `cpui::App`. The `*_z`
 //! arguments are NUL-terminated `&'static [u8]` constants (UTF-8).
 //! `commands` is a `&'static [aepic_core::plugin::PanelCommand]`.
+//! `panel_view` is the module path holding the `define_panel_view!`
+//! expansion (generated `src/generated/panel_view.rs`); its
+//! `install_panel` hosts the CPUI view and its unique ObjC class name
+//! keeps co-installed aepic plugins from colliding (issue #167).
 //! An optional `init: path::to::fn` adds a `PluginContext` init callback.
 
 /// See module docs.
@@ -39,7 +44,8 @@ macro_rules! plugin {
         title: $title:expr,
         width: $width:expr,
         height: $height:expr,
-        commands: $commands:expr
+        commands: $commands:expr,
+        panel_view: $($pv:ident)::+
         $(, init: $init:expr)?
         $(, theme: ($initial:path, $prepare:path))?
         $(,)?
@@ -53,6 +59,7 @@ macro_rules! plugin {
             width: $width,
             height: $height,
             commands: $commands,
+            panel_view: $($pv)::+,
             $(init: $init,)?
             $(theme: ($initial, $prepare),)?
         );
@@ -65,7 +72,8 @@ macro_rules! plugin {
         title: $title:expr,
         width: $width:expr,
         height: $height:expr,
-        commands: $commands:expr
+        commands: $commands:expr,
+        panel_view: $($pv:ident)::+
         $(, init: $init:expr)?
         $(, theme: ($initial:path, $prepare:path))?
         $(,)?
@@ -342,7 +350,7 @@ macro_rules! plugin {
                     return Err(aepic_core::AeError::local("cpui host init failed"));
                 }
             };
-            $crate::panel_view::install_panel(container_view, mtm, backend);
+            $($pv)::+::install_panel(container_view, mtm, backend);
 
             if out_function_table.is_null() || out_refcon.is_null() {
                 return Err(aepic_core::AeError::local("null panel out-params"));

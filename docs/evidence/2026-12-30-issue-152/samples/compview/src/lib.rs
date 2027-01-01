@@ -14,6 +14,7 @@ mod ui;
 
 pub mod generated {
     pub mod config;
+    pub mod panel_view;
     pub mod scripts;
 }
 
@@ -37,5 +38,6 @@ aepic_panel::plugin! {
     width: PANEL_DEFAULT_WIDTH,
     height: PANEL_DEFAULT_HEIGHT,
     commands: &[],
+    panel_view: generated::panel_view,
     theme: (ui::PanelApp::initial_theme, ui::PanelApp::prepare_theme),
 }

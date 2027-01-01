@@ -26,9 +26,12 @@ pub mod host_settings;
 #[cfg(target_os = "macos")]
 pub mod panel_view;
 #[cfg(target_os = "macos")]
+mod panel_view_macro;
+#[cfg(target_os = "macos")]
 mod plugin_macro;
 #[cfg(target_os = "macos")]
-pub(crate) mod presentation;
+#[doc(hidden)]
+pub mod presentation;
 #[cfg(target_os = "macos")]
 pub mod ui;
 
@@ -38,3 +41,11 @@ pub mod ui;
 pub use objc2;
 #[cfg(target_os = "macos")]
 pub use objc2_app_kit;
+#[cfg(target_os = "macos")]
+pub use objc2_core_foundation;
+#[cfg(target_os = "macos")]
+pub use objc2_core_graphics;
+#[cfg(target_os = "macos")]
+pub use objc2_foundation;
+#[cfg(target_os = "macos")]
+pub use objc2_quartz_core;
