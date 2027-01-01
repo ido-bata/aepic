@@ -15,4 +15,5 @@ aepic-build = { path = "../aepic-build", version = "0.5.0" }
 aepic-core = { path = "../aepic-core", version = "0.5.0", features = ["e2e"] }
 aepic-sys = { path = "../aepic-sys", version = "0.5.0" }
 include_dir = "0.7"
+serde_json = "1"
 toml = "0.8"
