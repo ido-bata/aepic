@@ -1,0 +1,17 @@
+[plugin]
+name = "Preview Sample"
+match_name = "AEpic_PreviewSample"
+identifier = "com.aepic.preview-sample"
+version = "0.1.0"
+
+[panel]
+title = "Preview Sample"
+menu = "Window"
+default_size = [360, 260]
+
+[scripts]
+entry = "scripts/ae.ts"
+target = "es3"
+
+[dev]
+ae_plugins_dir = "auto"

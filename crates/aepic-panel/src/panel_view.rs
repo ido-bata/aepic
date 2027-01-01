@@ -1,5 +1,9 @@
-//! `AepicPanelView`: the `NSView` subclass AE's create-panel hook installs,
-//! hosting a [`PanelBackend`] — today the CPUI adapter — inside the panel.
+//! Shared pieces of the panel view: the [`PanelBackend`] contract the
+//! CPUI host implements, plus the AppKit-event → backend-input
+//! translation helpers. The `NSView` subclass itself is emitted per
+//! plugin by [`crate::define_panel_view!`] (see `panel_view_macro`),
+//! which is where `install_panel` lives — the ObjC class name must be
+//! unique per plugin bundle (issue #167).
 //!
 //! Responsibilities kept here, out of the CPUI host:
 //!
@@ -14,28 +18,15 @@
 //! - On-demand rendering only: frames run on input events, geometry
 //!   changes and scheduled wakes — never on a display link.
 
-use std::cell::{Cell, RefCell};
 use std::sync::Arc;
-use std::time::Instant;
 
-use aepic_core::ffi;
 use cpui::{App, Key, KeyCode, Mods, Shortcut};
-use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{
-    define_class, msg_send, sel, AnyThread, ClassType, DefinedClass, MainThreadMarker,
-    MainThreadOnly,
-};
-use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSEvent, NSEventModifierFlags, NSResponder, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
-};
+use objc2_app_kit::{NSEvent, NSEventModifierFlags};
 use objc2_core_foundation::{CFData, CFRetained};
 use objc2_core_graphics::{
     CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage, CGImageAlphaInfo,
     CGImageByteOrderInfo,
 };
-use objc2_foundation::{NSObjectNSThreadPerformAdditions, NSObjectProtocol};
 
 use crate::cpui_host::{CpuiHost, FrameImage, FrameOutcome, KeyInput};
 
@@ -52,6 +43,11 @@ pub trait PanelBackend: 'static {
     fn modifiers(&mut self, shift: bool, command: bool);
     fn frame(&mut self) -> FrameOutcome;
     fn ime_active(&self) -> bool;
+    /// Opaque sRGB beneath the transparent frame, or `None` for legacy behavior.
+    fn theme_background(&self) -> Option<(f64, f64, f64)> {
+        None
+    }
+    fn retry_image(&mut self) {}
     /// Installs the callback a CPUI `ui.waker()` invokes from any thread;
     /// the view answers it by scheduling a frame on the main thread.
     /// Backends without a waker concept ignore it.
@@ -89,643 +85,14 @@ impl<A: App> PanelBackend for CpuiHost<A> {
     fn ime_active(&self) -> bool {
         CpuiHost::ime_active(self)
     }
+    fn theme_background(&self) -> Option<(f64, f64, f64)> {
+        CpuiHost::theme_background(self)
+    }
+    fn retry_image(&mut self) {
+        CpuiHost::retry_image(self);
+    }
     fn set_wake_sink(&mut self, sink: Arc<dyn Fn() + Send + Sync>) {
         CpuiHost::set_wake_sink(self, sink);
-    }
-}
-
-struct PanelViewIvars {
-    backend: RefCell<Option<Box<dyn PanelBackend>>>,
-    /// First responder to restore when text focus ends.
-    saved_first_responder: RefCell<Option<Retained<NSResponder>>>,
-    /// Whether the view currently holds first responder for text input.
-    text_focus: Cell<bool>,
-    /// Earliest scheduled timed redraw.
-    wake_deadline: Cell<Option<Instant>>,
-    /// Last geometry pushed to the backend: (width, height, scale).
-    geometry: Cell<(f32, f32, f32)>,
-}
-
-define_class!(
-    // SAFETY: NSView subclassing has no extra requirements here; all AE and
-    // CPUI objects are touched on the main thread only, and `ivars` holds
-    // Rust-owned values that outlive the view.
-    #[unsafe(super = NSView)]
-    #[thread_kind = MainThreadOnly]
-    #[ivars = PanelViewIvars]
-    struct AepicPanelView;
-
-    // SAFETY: NSObjectProtocol has no safety requirements.
-    unsafe impl NSObjectProtocol for AepicPanelView {}
-
-    impl AepicPanelView {
-        #[unsafe(method(acceptsFirstResponder))]
-        fn accepts_first_responder(&self) -> bool {
-            true
-        }
-
-        #[unsafe(method(acceptsFirstMouse:))]
-        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
-            true
-        }
-
-        #[unsafe(method(layout))]
-        fn layout(&self) {
-            // SAFETY: `layout` has no parameters and always succeeds.
-            let _: () = unsafe { msg_send![super(self), layout] };
-            self.sync_geometry();
-        }
-
-        #[unsafe(method(setFrameSize:))]
-        fn set_frame_size(&self, size: objc2_foundation::NSSize) {
-            // SAFETY: `setFrameSize:` takes an NSSize and returns void.
-            let _: () = unsafe { msg_send![super(self), setFrameSize: size] };
-            self.sync_geometry();
-        }
-
-        #[unsafe(method(viewDidChangeBackingProperties))]
-        fn view_did_change_backing_properties(&self) {
-            // SAFETY: no parameters, returns void.
-            let _: () = unsafe { msg_send![super(self), viewDidChangeBackingProperties] };
-            self.sync_geometry();
-        }
-
-        #[unsafe(method(updateTrackingAreas))]
-        fn update_tracking_areas(&self) {
-            // SAFETY: no parameters, returns void.
-            let _: () = unsafe { msg_send![super(self), updateTrackingAreas] };
-            for area in self.trackingAreas().iter() {
-                self.removeTrackingArea(&area);
-            }
-            let options = NSTrackingAreaOptions::MouseEnteredAndExited
-                | NSTrackingAreaOptions::MouseMoved
-                | NSTrackingAreaOptions::ActiveAlways
-                | NSTrackingAreaOptions::InVisibleRect;
-            let area = unsafe {
-                NSTrackingArea::initWithRect_options_owner_userInfo(
-                    NSTrackingArea::alloc(),
-                    self.bounds(),
-                    options,
-                    Some(self.as_any_object()),
-                    None,
-                )
-            };
-            self.addTrackingArea(&area);
-        }
-
-        #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, event: &NSEvent) {
-            self.pointer_event(event);
-            self.with_backend(|b| b.primary_button(true));
-            self.render_frame();
-        }
-
-        #[unsafe(method(mouseUp:))]
-        fn mouse_up(&self, event: &NSEvent) {
-            self.pointer_event(event);
-            self.with_backend(|b| b.primary_button(false));
-            self.render_frame();
-        }
-
-        #[unsafe(method(mouseDragged:))]
-        fn mouse_dragged(&self, event: &NSEvent) {
-            self.pointer_event(event);
-            self.render_frame();
-        }
-
-        #[unsafe(method(mouseMoved:))]
-        fn mouse_moved(&self, event: &NSEvent) {
-            self.pointer_event(event);
-            self.render_frame();
-        }
-
-        #[unsafe(method(mouseEntered:))]
-        fn mouse_entered(&self, event: &NSEvent) {
-            self.pointer_event(event);
-            self.render_frame();
-        }
-
-        #[unsafe(method(mouseExited:))]
-        fn mouse_exited(&self, _event: &NSEvent) {
-            self.with_backend(|b| b.pointer(None));
-            self.render_frame();
-        }
-
-        #[unsafe(method(rightMouseDown:))]
-        fn right_mouse_down(&self, event: &NSEvent) {
-            self.pointer_event(event);
-            self.with_backend(|b| b.secondary_button(true));
-            self.render_frame();
-        }
-
-        #[unsafe(method(rightMouseUp:))]
-        fn right_mouse_up(&self, event: &NSEvent) {
-            self.pointer_event(event);
-            self.with_backend(|b| b.secondary_button(false));
-            self.render_frame();
-        }
-
-        #[unsafe(method(rightMouseDragged:))]
-        fn right_mouse_dragged(&self, event: &NSEvent) {
-            self.pointer_event(event);
-            self.render_frame();
-        }
-
-        #[unsafe(method(otherMouseDown:))]
-        fn other_mouse_down(&self, event: &NSEvent) {
-            self.pointer_event(event);
-            self.with_backend(|b| b.middle_button(true));
-            self.render_frame();
-        }
-
-        #[unsafe(method(otherMouseUp:))]
-        fn other_mouse_up(&self, event: &NSEvent) {
-            self.pointer_event(event);
-            self.with_backend(|b| b.middle_button(false));
-            self.render_frame();
-        }
-
-        #[unsafe(method(otherMouseDragged:))]
-        fn other_mouse_dragged(&self, event: &NSEvent) {
-            self.pointer_event(event);
-            self.render_frame();
-        }
-
-        #[unsafe(method(scrollWheel:))]
-        fn scroll_wheel(&self, event: &NSEvent) {
-            self.sync_modifiers(event);
-            // AppKit reports positive deltas for scroll-up; CPUI wants
-            // positive downwards, so negate both axes.
-            let precise = event.hasPreciseScrollingDeltas();
-            let dx = -event.scrollingDeltaX() as f32;
-            let dy = -event.scrollingDeltaY() as f32;
-            self.with_backend(|b| b.scroll(dx, dy, precise));
-            self.render_frame();
-        }
-
-        #[unsafe(method(keyDown:))]
-        fn key_down(&self, event: &NSEvent) {
-            self.dispatch_key_down(event);
-        }
-
-        #[unsafe(method(keyUp:))]
-        fn key_up(&self, _event: &NSEvent) {
-            // CPUI's Input is press-based; releases carry no state.
-        }
-
-        #[unsafe(method(flagsChanged:))]
-        fn flags_changed(&self, event: &NSEvent) {
-            self.sync_modifiers(event);
-            self.render_frame();
-        }
-
-        #[unsafe(method(performKeyEquivalent:))]
-        fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
-            if !self.backend_ime_active() {
-                // SAFETY: `nextResponder` returns nil or a live responder.
-                return unsafe { self.nextResponder() }
-                    .is_some_and(|next| next.performKeyEquivalent(event))
-                    .into();
-            }
-            self.sync_modifiers(event);
-            if let Some(input) = key_input(event) {
-                self.with_backend(|b| b.key(input));
-                self.render_frame();
-            }
-            true
-        }
-
-        #[unsafe(method(tick:))]
-        fn tick(&self, _timer: &objc2_foundation::NSTimer) {
-            self.render_frame();
-        }
-
-        /// Main-thread entry for backend wake requests (`ui.waker()`);
-        /// delivered via `performSelectorOnMainThread` from any thread.
-        #[unsafe(method(renderFrameFromWake:))]
-        fn render_frame_from_wake(&self, _sender: Option<&AnyObject>) {
-            self.render_frame();
-        }
-
-        /// E2E trigger poll (`e2e` feature only); a no-op selector in
-        /// release builds so the run loop target stays valid either way.
-        #[unsafe(method(pollTrigger:))]
-        fn poll_trigger(&self, _timer: &objc2_foundation::NSTimer) {
-            #[cfg(feature = "e2e")]
-            crate::harness::poll();
-        }
-
-    }
-);
-
-impl AepicPanelView {
-    /// Builds the view around `backend` (a [`CpuiHost`] in practice).
-    pub fn new(mtm: MainThreadMarker, backend: Box<dyn PanelBackend>) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(PanelViewIvars {
-            backend: RefCell::new(Some(backend)),
-            saved_first_responder: RefCell::new(None),
-            text_focus: Cell::new(false),
-            wake_deadline: Cell::new(None),
-            geometry: Cell::new((0.0, 0.0, 1.0)),
-        });
-        // SAFETY: NSView's `init` signature is correct.
-        unsafe { msg_send![super(this), init] }
-    }
-
-    fn with_backend<R>(&self, f: impl FnOnce(&mut dyn PanelBackend) -> R) -> Option<R> {
-        let mut slot = self.ivars().backend.borrow_mut();
-        slot.as_mut().map(|b| f(&mut **b))
-    }
-
-    fn backend_ime_active(&self) -> bool {
-        self.with_backend(|b| b.ime_active()).unwrap_or(false)
-    }
-
-    /// Requests one frame pass from any thread: hops to the main run loop
-    /// and runs [`Self::render_frame`] there. Installed as the backend's
-    /// wake sink so `ui.waker()` works for plugin worker threads.
-    fn request_frame_from_any_thread(&self) {
-        // SAFETY: `performSelectorOnMainThread` is callable from any thread;
-        // `renderFrameFromWake:` takes an optional object we pass as nil.
-        unsafe {
-            self.performSelectorOnMainThread_withObject_waitUntilDone(
-                sel!(renderFrameFromWake:),
-                None,
-                false,
-            );
-        }
-    }
-
-    /// Pushes the view's current bounds and backing scale to the backend.
-    pub(crate) fn sync_geometry(&self) {
-        let bounds = self.bounds();
-        let scale = self.window().map(|w| w.backingScaleFactor()).unwrap_or(1.0) as f32;
-        let geometry = (bounds.size.width as f32, bounds.size.height as f32, scale);
-        if self.ivars().geometry.get() == geometry {
-            return;
-        }
-        self.ivars().geometry.set(geometry);
-        self.with_backend(|b| b.resize(geometry.0, geometry.1, geometry.2));
-        self.render_frame();
-    }
-
-    /// Shared `keyDown:` decision: editing keys go to CPUI, everything
-    /// else is forwarded down the responder chain (spec US3).
-    fn dispatch_key_down(&self, event: &NSEvent) {
-        self.sync_modifiers(event);
-        if !self.backend_ime_active() {
-            self.forward_key(event);
-            return;
-        }
-        if let Some(input) = key_input(event) {
-            self.with_backend(|b| b.key(input));
-            self.render_frame();
-        }
-    }
-
-    /// Runs frames until the outcome settles, applying each result.
-    fn render_frame(&self) {
-        for _ in 0..8 {
-            let Some(outcome) = self.with_backend(|b| b.frame()) else {
-                return;
-            };
-            let repaint = outcome.repaint;
-            self.apply_outcome(outcome);
-            if !repaint {
-                return;
-            }
-        }
-    }
-
-    fn apply_outcome(&self, outcome: FrameOutcome) {
-        if let Some(image) = outcome.image {
-            self.present_image(&image);
-        }
-        self.apply_cursor(outcome.cursor);
-        if let Some(text) = outcome.clipboard {
-            write_clipboard(&text);
-        }
-        self.update_first_responder(outcome.ime_active);
-        match outcome.wake {
-            Some(at) => self.schedule_wake(at),
-            None => self.ivars().wake_deadline.set(None),
-        }
-        if outcome.quit {
-            ffi::log_line("aepic: cpui app requested quit (ignored in panel)");
-        }
-    }
-
-    /// Uploads `0xAARRGGBB` pixels as a `CGImage` into the layer.
-    fn present_image(&self, image: &FrameImage) {
-        let Some(cg_image) = cg_image_from_frame(image) else {
-            return;
-        };
-        if let Some(layer) = self.layer() {
-            // SAFETY: `CGImage` is toll-free bridged; the pointer is a valid
-            // Objective-C object for the duration of the call, and
-            // `setContents` retains it.
-            let object = unsafe { &*(CFRetained::as_ptr(&cg_image).as_ptr() as *const AnyObject) };
-            unsafe { layer.setContents(Some(object)) };
-        }
-    }
-
-    fn apply_cursor(&self, cursor: cpui::CursorIcon) {
-        use cpui::CursorIcon as C;
-        let ns_cursor = match cursor {
-            C::Pointer => Some(objc2_app_kit::NSCursor::pointingHandCursor()),
-            C::Text | C::VerticalText => Some(objc2_app_kit::NSCursor::IBeamCursor()),
-            C::Wait | C::Progress => Some(objc2_app_kit::NSCursor::operationNotAllowedCursor()),
-            _ => None,
-        };
-        if let Some(cursor) = ns_cursor {
-            cursor.set();
-        }
-    }
-
-    /// Hands first responder to this view while a text widget has CPUI
-    /// focus, and restores the previous responder when it lets go — the
-    /// mechanism behind spec US3's shortcut passthrough.
-    fn update_first_responder(&self, ime_active: bool) {
-        if self.ivars().text_focus.replace(ime_active) == ime_active {
-            return;
-        }
-        let Some(window) = self.window() else {
-            return;
-        };
-        if ime_active {
-            let current = window.firstResponder();
-            let is_self = current
-                .as_deref()
-                .is_some_and(|r| std::ptr::eq(r, self.responder()));
-            if !is_self {
-                if self.ivars().saved_first_responder.borrow().is_none() {
-                    *self.ivars().saved_first_responder.borrow_mut() = current;
-                }
-                window.makeFirstResponder(Some(self.responder()));
-            }
-        } else {
-            let saved = self.ivars().saved_first_responder.borrow_mut().take();
-            if let Some(saved) = saved {
-                if !window.makeFirstResponder(Some(&*saved)) {
-                    window.makeFirstResponder(None);
-                }
-            }
-        }
-    }
-
-    /// This view as an `NSResponder` (for first-responder calls).
-    fn responder(&self) -> &NSResponder {
-        self.as_super()
-    }
-
-    /// Executes one protocol line; returns `ok ...` or `err ...`.
-    #[cfg(feature = "e2e")]
-    fn e2e_execute(&self, line: &str) -> String {
-        let mut parts = line.split_whitespace();
-        let Some(verb) = parts.next() else {
-            return "err empty command".into();
-        };
-        match verb {
-            "click" => {
-                let (Some(x), Some(y)) = (parts.next(), parts.next()) else {
-                    return "err click needs <x> <y>".into();
-                };
-                match (x.parse::<f32>(), y.parse::<f32>()) {
-                    (Ok(x), Ok(y)) => {
-                        self.simulate_click(x, y);
-                        "ok".into()
-                    }
-                    _ => "err click coords must be numbers".into(),
-                }
-            }
-            "key" | "key_os" => {
-                let Some(spec) = parts.next() else {
-                    return format!("err {verb} needs a key name");
-                };
-                // Remaining text keeps its spaces; a leading modifier token
-                // (`cmd`, `cmd+shift`, ...) is consumed as modifiers.
-                let rest = line
-                    .splitn(3, char::is_whitespace)
-                    .nth(2)
-                    .unwrap_or("")
-                    .trim();
-                let (mods, text) = split_key_tail(rest);
-                let result = if verb == "key_os" {
-                    // OS-level delivery: CGEventPostToPid reaches
-                    // NSApp.sendEvent, so menu key equivalents (Cmd+Z)
-                    // work — unlike `key`, which stops at the responder
-                    // chain. Text is meaningless at this level.
-                    post_os_key(spec, mods)
-                } else {
-                    self.simulate_key(spec, mods, text)
-                };
-                match result {
-                    Ok(()) => "ok".into(),
-                    Err(e) => format!("err {e}"),
-                }
-            }
-            "state" => match aepic_core::harness::state_json() {
-                Some(json) => format!("ok {json}"),
-                None => "err no state provider registered".into(),
-            },
-            "invoke" => {
-                let Some(name) = parts.next() else {
-                    return "err invoke needs a name".into();
-                };
-                let args = line
-                    .splitn(3, char::is_whitespace)
-                    .nth(2)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("null");
-                match aepic_core::harness::invoke_json(name, args) {
-                    Ok(json) => format!("ok {json}"),
-                    Err(e) => format!("err {e}"),
-                }
-            }
-            other => format!("err unknown command `{other}`"),
-        }
-    }
-
-    /// Primary-button click at logical (top-left origin) panel coords.
-    #[cfg(feature = "e2e")]
-    fn simulate_click(&self, x: f32, y: f32) {
-        self.with_backend(|b| b.pointer(Some((x, y))));
-        self.with_backend(|b| b.primary_button(true));
-        self.render_frame();
-        self.with_backend(|b| b.primary_button(false));
-        self.render_frame();
-    }
-
-    /// Synthetic `keyDown:` routed through [`Self::dispatch_key_down`], so
-    /// the E2E path exercises the same IME/forwarding decision as a real
-    /// key press (spec US3 passthrough stays covered).
-    #[cfg(feature = "e2e")]
-    fn simulate_key(&self, name: &str, mods: &str, text: Option<&str>) -> Result<(), String> {
-        use objc2_app_kit::{NSEventType, NSGraphicsContext};
-        use objc2_foundation::{NSPoint, NSString};
-
-        let (key_code, characters) = key_spec(name, text)?;
-        let flags = modifier_flags(mods);
-        let chars = NSString::from_str(&characters);
-        let uchars = NSString::from_str(&characters.to_lowercase());
-        let window_number = self.window().map(|w| w.windowNumber()).unwrap_or(0);
-        // SAFETY: all arguments are valid for the duration of the call;
-        // a nil graphics context is accepted for synthetic events.
-        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-                NSEventType::KeyDown,
-                NSPoint::new(0.0, 0.0),
-                flags,
-                0.0,
-                window_number,
-                None::<&NSGraphicsContext>,
-                &chars,
-                &uchars,
-                false,
-                key_code,
-            )
-        .ok_or_else(|| "failed to build synthetic key event".to_string())?;
-        self.dispatch_key_down(&event);
-        Ok(())
-    }
-
-    /// This view as `AnyObject` (for APIs typed on the root class).
-    fn as_any_object(&self) -> &AnyObject {
-        // SAFETY: upcasting along the class hierarchy never changes the
-        // object pointer.
-        unsafe { &*(self.as_super() as *const NSView as *const AnyObject) }
-    }
-
-    /// Schedules the one-shot `tick:` that runs the next timed frame.
-    fn schedule_wake(&self, at: Instant) {
-        let deadline = self.ivars().wake_deadline.get();
-        if deadline == Some(at) {
-            return;
-        }
-        self.ivars().wake_deadline.set(Some(at));
-        let delay = at
-            .saturating_duration_since(Instant::now())
-            .as_secs_f64()
-            .max(0.01);
-        unsafe {
-            objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
-                delay,
-                self.as_any_object(),
-                sel!(tick:),
-                None,
-                false,
-            );
-        }
-    }
-
-    /// NSEvent window point → CPUI logical point (top-left origin, y down).
-    fn pointer_event(&self, event: &NSEvent) {
-        self.sync_modifiers(event);
-        let point = event.locationInWindow();
-        // `convertPoint:fromView:` with a nil view converts window
-        // coordinates into this view's (bottom-left origin, points).
-        let local = self.convertPoint_fromView(point, None);
-        let bounds = self.bounds();
-        let cpui_point = (local.x as f32, (bounds.size.height - local.y) as f32);
-        self.with_backend(|b| b.pointer(Some(cpui_point)));
-    }
-
-    /// Forwards a key event down the responder chain when CPUI has no
-    /// text focus — the other half of spec US3.
-    fn forward_key(&self, event: &NSEvent) {
-        // SAFETY: `nextResponder` returns nil or a live responder; calling
-        // `keyDown:` on it is standard responder-chain forwarding.
-        if let Some(next) = unsafe { self.nextResponder() } {
-            next.keyDown(event);
-        }
-    }
-
-    /// Mirrors the event's modifier state into the backend before input.
-    fn sync_modifiers(&self, event: &NSEvent) {
-        let flags = event.modifierFlags();
-        let shift = flags.contains(NSEventModifierFlags::Shift);
-        let command = flags.contains(NSEventModifierFlags::Command);
-        self.with_backend(|b| b.modifiers(shift, command));
-    }
-}
-
-/// `Retained<AepicPanelView>` wrapper for the wake sink: the sink is
-/// `Send + Sync` because it only calls
-/// `performSelectorOnMainThread`, which is documented for any thread and
-/// delivers `renderFrameFromWake:` on the main run loop.
-struct WakeView(Retained<AepicPanelView>);
-unsafe impl Send for WakeView {}
-unsafe impl Sync for WakeView {}
-
-impl WakeView {
-    /// Method receiver keeps closures capturing the whole `WakeView`
-    /// (disjoint capture would otherwise grab the `!Send` `Retained`).
-    fn request_frame(&self) {
-        self.0.request_frame_from_any_thread();
-    }
-}
-
-/// Installs a panel view hosting `backend` into AE's container view and
-/// draws the first frame. Called from the create-panel hook on the AE main
-/// thread; the container retains the view.
-pub fn install_panel(container: &NSView, mtm: MainThreadMarker, backend: Box<dyn PanelBackend>) {
-    let view = AepicPanelView::new(mtm, backend);
-    // `ui.waker()` → main-thread frame request. The sink retains the view,
-    // forming a cycle the framework already accepts: no delete-panel hook
-    // exists, so the view lives until the plugin unloads (process exit),
-    // matching the e2e executor's "plugin lifetime" retention.
-    let wake_view = WakeView(view.clone());
-    view.with_backend(|b| b.set_wake_sink(Arc::new(move || wake_view.request_frame())));
-    let nsview = view.as_super();
-    let bounds = container.bounds();
-    nsview.setFrame(bounds);
-    nsview.setAutoresizingMask(
-        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
-    );
-    // The CPUI frame presents through `layer.contents`; a fallback dark
-    // background covers the gap before the first frame lands.
-    nsview.setWantsLayer(true);
-    if let Some(layer) = nsview.layer() {
-        // Matches `Theme::dark().background` (0x18181b): the CPUI target is
-        // transparent, so this is the color unpainted pixels composite onto.
-        let color = NSColor::colorWithSRGBRed_green_blue_alpha(
-            24.0 / 255.0,
-            24.0 / 255.0,
-            27.0 / 255.0,
-            1.0,
-        );
-        layer.setBackgroundColor(Some(&color.CGColor()));
-    }
-
-    container.addSubview(nsview);
-    // The window (and its backing scale) is known only after the view is
-    // in the hierarchy; push the real geometry and draw the first frame.
-    view.sync_geometry();
-
-    // E2E builds poll the trigger file on the main run loop; the selector
-    // is a no-op without the `e2e` feature. The AEGP idle hook (registered
-    // by the plugin entry point) is the primary driver — this timer is a
-    // fallback for hosts where idle hooks are unavailable.
-    #[cfg(feature = "e2e")]
-    unsafe {
-        objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
-            0.4,
-            view.as_any_object(),
-            sel!(pollTrigger:),
-            None,
-            true,
-        );
-        // The executor keeps the view alive for the plugin's lifetime;
-        // both poll paths serialize inside `harness::poll`.
-        let executor_view = view.clone();
-        crate::harness::set_executor(Box::new(move |line| executor_view.e2e_execute(line)));
-    }
-
-    // Keep the panel reachable on every Space so it stays visible
-    // regardless of which desktop After Effects was launched on.
-    if let Some(window) = nsview.window() {
-        let behavior = window.collectionBehavior() | NSWindowCollectionBehavior::CanJoinAllSpaces;
-        window.setCollectionBehavior(behavior);
     }
 }
 
@@ -733,7 +100,8 @@ pub fn install_panel(container: &NSView, mtm: MainThreadMarker, backend: Box<dyn
 ///
 /// Little-endian memory of `0xAARRGGBB` is `B,G,R,A` bytes, which is
 /// exactly `kCGImageByteOrder32Little | kCGImageAlphaPremultipliedFirst`.
-fn cg_image_from_frame(image: &FrameImage) -> Option<CFRetained<CGImage>> {
+#[doc(hidden)]
+pub fn cg_image_from_frame(image: &FrameImage) -> Option<CFRetained<CGImage>> {
     let len = image.pixels.len().checked_mul(4)?;
     // SAFETY: `pixels` is a live `Vec<u32>`; the byte view covers it exactly.
     let bytes = unsafe { std::slice::from_raw_parts(image.pixels.as_ptr().cast::<u8>(), len) };
@@ -762,7 +130,8 @@ fn cg_image_from_frame(image: &FrameImage) -> Option<CFRetained<CGImage>> {
 }
 
 /// Writes text to the general pasteboard (CPUI copy/cut output).
-fn write_clipboard(text: &str) {
+#[doc(hidden)]
+pub fn write_clipboard(text: &str) {
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
     use objc2_foundation::NSString;
 
@@ -777,7 +146,8 @@ fn write_clipboard(text: &str) {
 /// cpui's own winit `View::key` (which we bypass): every press produces a
 /// `Shortcut` record; plain characters additionally carry their committed
 /// text (the host resolves editing keys and paste chords).
-fn key_input(event: &NSEvent) -> Option<KeyInput> {
+#[doc(hidden)]
+pub fn key_input(event: &NSEvent) -> Option<KeyInput> {
     let flags = event.modifierFlags();
     let mods = Mods {
         cmd: flags.contains(NSEventModifierFlags::Command),
@@ -800,7 +170,8 @@ fn key_input(event: &NSEvent) -> Option<KeyInput> {
 }
 
 /// `NSEvent` virtual keycode → CPUI named key.
-fn named_key(key_code: u16) -> Option<Key> {
+#[doc(hidden)]
+pub fn named_key(key_code: u16) -> Option<Key> {
     Some(match key_code {
         36 | 76 => Key::Enter, // Return, keypad Enter
         48 => Key::Tab,
@@ -834,7 +205,8 @@ fn named_key(key_code: u16) -> Option<Key> {
 
 /// The unmodified character a key stands for, lowercased — used for the
 /// `Shortcut` record (Cmd+Shift+S must still name `s`).
-fn shortcut_char(event: &NSEvent) -> Option<char> {
+#[doc(hidden)]
+pub fn shortcut_char(event: &NSEvent) -> Option<char> {
     let text = event.charactersIgnoringModifiers()?;
     text.to_string()
         .chars()
@@ -844,7 +216,8 @@ fn shortcut_char(event: &NSEvent) -> Option<char> {
 
 /// The committed text for plain character keys (`characters` applies
 /// Shift/Option, so `A` types `A` and Option chords type their glyphs).
-fn event_characters(event: &NSEvent) -> Option<String> {
+#[doc(hidden)]
+pub fn event_characters(event: &NSEvent) -> Option<String> {
     let text = event.characters()?;
     let s = text.to_string();
     if s.chars().any(char::is_control) {
@@ -857,7 +230,8 @@ fn event_characters(event: &NSEvent) -> Option<String> {
 /// made only of modifier names (`cmd`, `cmd+shift`, ...) is the modifier
 /// set; everything after it is literal text to type.
 #[cfg(feature = "e2e")]
-fn split_key_tail(rest: &str) -> (&str, Option<&str>) {
+#[doc(hidden)]
+pub fn split_key_tail(rest: &str) -> (&str, Option<&str>) {
     let rest = rest.trim_start();
     if rest.is_empty() {
         return ("", None);
@@ -874,7 +248,8 @@ fn split_key_tail(rest: &str) -> (&str, Option<&str>) {
 }
 
 #[cfg(feature = "e2e")]
-fn is_modifier_token(token: &str) -> bool {
+#[doc(hidden)]
+pub fn is_modifier_token(token: &str) -> bool {
     !token.is_empty()
         && token.split('+').all(|m| {
             matches!(
@@ -888,7 +263,8 @@ fn is_modifier_token(token: &str) -> bool {
 /// keys. Printable characters return `None`; callers fall back to
 /// character-based (`key`) or ANSI-table (`key_os`) handling.
 #[cfg(feature = "e2e")]
-fn named_key_code(lower: &str) -> Option<u16> {
+#[doc(hidden)]
+pub fn named_key_code(lower: &str) -> Option<u16> {
     Some(match lower {
         "enter" | "return" => 36,
         "tab" => 48,
@@ -924,7 +300,8 @@ fn named_key_code(lower: &str) -> Option<u16> {
 /// single characters use keyCode 0 with the character in `characters`;
 /// `charactersIgnoringModifiers` is derived by lowercasing.
 #[cfg(feature = "e2e")]
-fn key_spec(name: &str, text: Option<&str>) -> Result<(u16, String), String> {
+#[doc(hidden)]
+pub fn key_spec(name: &str, text: Option<&str>) -> Result<(u16, String), String> {
     let lower = name.to_ascii_lowercase();
     let code = match named_key_code(&lower) {
         Some(code) => code,
@@ -942,7 +319,8 @@ fn key_spec(name: &str, text: Option<&str>) -> Result<(u16, String), String> {
 
 /// `cmd+shift`-style modifier list → `NSEventModifierFlags`.
 #[cfg(feature = "e2e")]
-fn modifier_flags(mods: &str) -> NSEventModifierFlags {
+#[doc(hidden)]
+pub fn modifier_flags(mods: &str) -> NSEventModifierFlags {
     let mut flags = NSEventModifierFlags::empty();
     for m in mods.split('+') {
         flags |= match m.trim().to_ascii_lowercase().as_str() {
@@ -962,7 +340,8 @@ fn modifier_flags(mods: &str) -> NSEventModifierFlags {
 /// for a hardware key. This is the injection level `key` cannot reach:
 /// `key` stops at the responder chain, below menu-equivalent dispatch.
 #[cfg(feature = "e2e")]
-fn post_os_key(name: &str, mods: &str) -> Result<(), String> {
+#[doc(hidden)]
+pub fn post_os_key(name: &str, mods: &str) -> Result<(), String> {
     use objc2_core_graphics::{CGEvent, CGEventFlags};
 
     let lower = name.to_ascii_lowercase();
@@ -993,7 +372,8 @@ fn post_os_key(name: &str, mods: &str) -> Result<(), String> {
 /// ANSI virtual keycode for a single printable character (`key_os`
 /// needs real codes; `key` carries text in `characters` instead).
 #[cfg(feature = "e2e")]
-fn ansi_key_code(lower: &str) -> Option<u16> {
+#[doc(hidden)]
+pub fn ansi_key_code(lower: &str) -> Option<u16> {
     let ch = lower.chars().next()?;
     if lower.chars().count() != 1 {
         return None;

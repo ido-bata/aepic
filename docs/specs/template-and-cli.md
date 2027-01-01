@@ -54,13 +54,26 @@ ae_plugins_dir = "auto"
 | `scripts.target` | ExtendScript ターゲット | v0.1.0 は `"es3"` のみ受理 |
 | `dev.ae_plugins_dir` | `--install` 先の上書き | `"auto"` またはパス（project 相対は project dir 基準） |
 
-`build.rs` は `aepic.toml` を検証して `src/generated/config.rs` を生成する。`aepic.toml` を変更して `cargo build` / `aepic build` すれば identity・panel 設定・bundle metadata がまとめて更新される。
+`build.rs` は `aepic.toml` を検証して `src/generated/config.rs` を生成する。`aepic.toml` を変更して `cargo build` / `aepic build` すれば identity・panel 設定・bundle metadata がまとめて更新される。あわせて `src/generated/panel_view.rs` を生成し、`aepic_panel::define_panel_view!` でパネルの `NSView` サブクラスをプラグインごとに一意な Objective-C クラス名で登録する。各プラグインは `aepic-panel` を個別にリンクするため、クラス名が共通だと複数の aepic 製バンドルが同一 AE プロセスにロードされた際に ivar 配置が衝突してホストが abort し得る（#167）。一意名はプラグイン名とプロジェクトパスの hash から決定的に導出される。
+
+Starter の「Create Null Layer」は、コンポジションがアクティブで、レイヤー選択を取得できた場合だけ有効になる。未選択や全選択レイヤーがロック中の場合でも作成できるが、作成直前の再確認でコンポジションや選択が変わっていれば何も作成しない。直近のコンポジションが表示されていても、アクティブでなければ作成先にはしない。
 
 ## E2E / 配布境界の契約（v0.1.0）
 
 - `aepic build --e2e` と `aepic build --release` は排他。e2e feature を付けない build（`--release` を含む配布形態）は `aepic_build::bundle::check_release_boundary` が成果物バイナリに e2e プロトコルの文字列（trigger path・環境変数名）が残っていないことを検査し、混入時は build を失敗させる。
-- `aepic test --e2e` は plugin id ごとの trigger path（`$TMPDIR/aepic-e2e-<id>.trigger`）を使い、ready marker の `ready <plugin id> <version> <build hash>` で対象 build を同定する。別プラグイン・古いビルド・破損 marker は即座に失敗し、誤 PASS しない。AE ホストは `$TMPDIR/aepic-e2e.lock` で排他利用する。
-- プロトコルの注入点は plugin 内 dispatch（CPUI / responder chain）と OS レベル（`CGEventPostToPid`）を区別する。shortcut の実 undo 等、menu equivalent が必要な検証は OS レベル経路を使う。
+- `aepic test --e2e` は run ごとの trigger path（`$TMPDIR/aepic-e2e-run-<run>/<sanitized id>.trigger`）を使う。AE の起動時には継承された trigger 変数を除き、`AE_E2E_TRIGGER_V3_<build>_<hex UTF-8 plugin id>` で対象 panel にパスを渡す。`build` は実行ファイルの fingerprint。CLI は起動した AE の所有を確認してから、trigger の隣に `.owner` レコードを作成してその起動世代と発行した CLI プロセスの世代（pid と開始時刻）に利用を許可し、回収前に許可を取り消す。CLI が異常終了して発行元プロセスが消えた場合は期限内でも許可しない。panel は ID・build・ファイル名に加え、run 固有の `.owner` と自身の audit token が一致するときだけ ready marker の作成・コマンドの実行・結果の書き込みを行う。同一 ID・同一 build の環境変数を継承した別 AE への誤配送は防ぐが、同じ AE プロセス内の重複 panel は区別せず、悪意あるプロセスからの隔離は提供しない。接尾辞のない `AE_E2E_TRIGGER` は Node の `tests/smoke.mjs` にだけ渡す。CLI と panel はこのバインディングに対応する版を揃え、古い panel はビルドし直す。
+- 所有 process は run 固有のログを標準エラー（書き込み可能な FD 2）として保持する唯一の AE と起動時刻で照合する。ready marker（`ready <plugin id> <version> <build hash> <host pid>`）は配送先の照合にのみ使い、単独では終了の根拠にしない。強制終了または回収不明は失敗とし診断を残す。送信直前に起動対象の実行ファイルパスも確認し、PID 一覧が取得できなければ終了とは判定しない。起動世代の照合とシグナル送信には macOS の audit token を使う。候補一覧が不完全な場合や token が取得できない場合は配送・終了を拒否し、PID だけの送信には切り替えない。
+- AE ホストの排他利用には、`TMPDIR` に左右されない Darwin のユーザー別一時ディレクトリにある `aepic-e2e-v3.lock` を使い、実行と回収が完了するまでファイル記述子でロックを保持する。ロックファイルは削除しない。旧 PID ロック `aepic-e2e.lock` が同ディレクトリまたは実行用の一時ディレクトリに残っていれば変更せずに実行を拒否するため、手動で確認すること。旧バージョンとは並行実行しない。ready 待機は `AE_E2E_READY_TIMEOUT` 秒（既定は実測に基づく有限値）で打ち切り、ready marker 確認後・smoke 開始前に no-op `invoke ping` で AEGP idle hook のコマンド経路を検証する。ping の応答は改行で終わる compact JSON の `ok {"pong":true}` 1行だけを受理する。送信前の残留、余分な行、応答の消失や削除失敗では smoke を開始しない。パネルは末尾の改行と trigger の回収を確認してからコマンドを実行する。起動各段階（launch・pid 確定・ready・idle 応答）の単調時計経過を stderr に記録し、startup dialog と command path 停止を区別する。
+- E2E は検証物を専用領域で組み立て、既存配置の保護・公開・復元はいずれも上書き禁止で行う。配置または退避物の識別情報や内容が変わった場合、他者の配置を削除・上書きせず、失敗と保全先を報告する。
+- ビルド完了後、既存バンドルの退避直前、検証用バンドルの公開直前、AE の起動前に、AE が起動していないことを確認する。各確認と操作は不可分ではなく、別経路からの AE 起動と競合する可能性は残る。
+- 共有配置に入る前に単調時計で作業期限を定める。予算は ready 設定（既定 120 秒）に、配置・起動分 30 秒、PID 照合分 60 秒、ping 分 30 秒、smoke 分 300 秒を加えた時間。`open` は最大 30 秒、個別の OS 照会は最大 5 秒、PID・ready・ping は各段階の上限と作業期限の早い方、smoke は作業期限で打ち切る。期限に達した配送や遅れて得た成功は受け付けない。panel の許可レコードも期限切れとなり、実行の直前に再照合する。
+- 回収は作業期限と回収開始時刻の早い方から最大 60 秒を予算とし、シグナル送信前に許可を取り消す。所有照合が一度でも失敗した AE には再送やシグナル送信をしない。期限を過ぎても配置の復元は試みるが成功終了にはしない。外部コマンドの失敗時は未回収の直接の子だけを停止し、回収確認は最大 2 秒待つ。この予算はカーネル I/O や XPC、子孫プロセスの停止を保証しない。
+- 終了要求はまず OS 仲介の正常終了要求を 1 回だけ送る。macOS では `NSRunningApplication` を記録した pid で解決し、配送スクリプト内で bundle・実行ファイルのパスと launch date が確認時の記録と一致することを確認してから `terminate()` を呼ぶため、名前解決で別インストールへは配送せず、同一 `.app` の即時再起動で再利用された pid にも配送しない。送信は所有照合と「AE 本体プロセスがこの run の候補だけ」の国勢調査の両方が成立した時に限り、再送しない。応答待ちの猶予を過ぎても残る場合やモーダルが応答を止めた場合は、確認操作をせず TERM→KILL の既存経路へ進む。配送スクリプト内の照合拒否・国勢調査の不成立・所有喪失では終了要求を一切送らない。終了要求の受理とプロセス消失は正常終了の証明にならない（受理後のクラッシュと区別できない）ため、この経路で消失を確認しても終了理由は未証明として扱う。
+- Starter は macOS の Node（libuv 1.48 以上、メジャーバージョン 1）でのみ CLI が渡す期限を使い、各リクエスト発行前に確認する。Node の時計はスリープ時間を含むため、復帰後は panel の uptime 期限より早く送信を止めることがある。実行可否は panel 側の許可レコードで判定する。
+- 終了コード `0` は smoke・配置復元が成功し、かつ正常終了を独立に確認した場合に限る。現行の経路では quit 要求の受理・プロセス消失・TERM 後の消失はいずれも終了理由を証明しないため、AE を起動した run が `0` を返すことはない（正常終端を証明する公開契約が利用可能になった時点で接続する）。実行後の `2` は smoke 成功かつ終了要求後の消失のみ確認した結果（quit 要求・TERM を区別しない）で、受入の PASS にしない。引数の誤りでも `2` を返すが、その場合は実行せず usage を表示する。`1` は失敗・KILL・終了未確認・回収失敗。起動結果や終了を確認できない場合は再試行せず、保存された診断を調べ、AE と起動側の子プロセスが残っていないこと、バンドルが正しく復元されていることを確認してから再実行する。
+- `key` は通常の plugin 内 dispatch（CPUI / responder chain）を使う。`key_text` はフォーカスのあるパネルのテキスト入力にだけ配送し、フォーカスがなければ拒否して AE の responder chain に転送しない。Starter では Labels ビューの名前欄に限定する。menu equivalent が必要な実 Undo などの検証は OS レベル経路の `key_os`（`CGEventPostToPid`）を使う。Starter のパネルは Undo を含むすべての OS レベルの Z キー入力について、名前欄のフォーカスが外れていることを求める。smoke も Undo の送信前にフォーカスが外れたことを確認する。
+
+Starter の E2E は `session_begin` で空かつ未保存のプロジェクトだけを受け入れ、`new_comp` で作成したコンポジションを同じプロジェクトの項目一覧から特定する。その後の操作と `session_end` は実行時の `Project` / `Comp` の同一性と未保存状態を確認し、プロジェクトが保存された場合や照合に失敗した場合は操作と終了を拒否する。`session_end` は保存せずに閉じ、AE が明示的に成功を返した場合だけ成功とする。再試行はしない。フッテージやフォルダーなどコンポジション以外の項目がアクティブな場合は編集を拒否する。直近のコンポジションを編集対象にできるのは、AEGP と ExtendScript の両方でアクティブ項目がない場合に限る。表示名やパスだけでは判定せず、アドレスや項目 ID を永続化しない。AE が同一性の手掛かりをすべて再利用した場合や、同じコンポジション内のユーザー編集は検出できない。実行中はプロジェクトの切り替えや編集を行わない。
 
 ## CLI 導入と依存解決の契約
 

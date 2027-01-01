@@ -1,0 +1,17 @@
+[plugin]
+name = "Properties Sample"
+match_name = "AEpic_PropertiesSample"
+identifier = "com.aepic.properties-sample"
+version = "0.1.0"
+
+[panel]
+title = "Properties Sample"
+menu = "Window"
+default_size = [360, 260]
+
+[scripts]
+entry = "scripts/ae.ts"
+target = "es3"
+
+[dev]
+ae_plugins_dir = "auto"

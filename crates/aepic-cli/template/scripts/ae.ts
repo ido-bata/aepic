@@ -53,38 +53,33 @@ export function newComp(
 }
 
 /**
- * E2E session guard: refuses to run against a project that already has
- * content so `aepic test --e2e` never modifies a user's project. An
- * absent project is replaced by a fresh untitled one; an open project
- * must have zero items.
+ * Starts an E2E session only in an empty, unsaved project.
+ * Creates a project if none is open.
  */
 export function sessionBegin(): boolean {
+  if (!app.project) app.newProject();
   var project = app.project;
-  if (project && project.numItems > 0) {
-    throw new Error(
-      "unsafe e2e session: project has " +
-        project.numItems +
-        " item(s); close it before running `aepic test --e2e`"
-    );
-  }
-  if (!project) {
-    app.newProject();
-    project = app.project;
+  if (!project || project.file !== null || project.numItems !== 0) {
+    throw new Error("unsafe e2e session: expected an empty unsaved project");
   }
   return true;
 }
 
+/** Reports whether the open project has no associated file. */
+export function isUnsavedProject(): boolean {
+  var project = app.project;
+  return !!project && project.file === null;
+}
+
 /**
- * E2E session cleanup: closes the active project without saving. Safe
- * because `sessionBegin` guarantees every item in it was created by the
- * test; for a previously saved project this discards only the unsaved
- * test additions.
+ * Closes an unsaved project without saving and reports AE's close result.
+ * The caller must verify that the project and any bound comp still
+ * belong to the test fixture before calling this function.
  */
 export function sessionEnd(): boolean {
   var project = app.project;
-  if (!project) return false;
-  project.close(CloseOptions.DO_NOT_SAVE_CHANGES);
-  return true;
+  if (!project || project.file !== null) return false;
+  return project.close(CloseOptions.DO_NOT_SAVE_CHANGES) === true;
 }
 
 /**
@@ -121,6 +116,24 @@ export function compLayerNames(): string {
 }
 
 /**
+ * Active item's name and type, or null when no project/item is active.
+ * The ExtendScript-DOM counterpart to the AEGP comp the panel tracks —
+ * e2e correlates the two because they can diverge (MRU comp vs active
+ * item, multi-project sessions).
+ */
+export function activeItemInfo(): { name: string; type: string } | null {
+  var project = app.project;
+  if (!project) return null;
+  var item = project.activeItem;
+  if (!item) return null;
+  var type = "unknown";
+  if (item instanceof CompItem) type = "comp";
+  else if (item instanceof FootageItem) type = "footage";
+  else if (item instanceof FolderItem) type = "folder";
+  return { name: String(item.name), type: type };
+}
+
+/**
  * Active comp summary, or null when no comp is active. Exercises the
  * bridge's nested-object + nullable return path.
  */
@@ -142,6 +155,22 @@ export function compInfo(): {
     frameRate: item.frameRate,
     layerCount: item.layers.length
   };
+}
+
+/**
+ * `name=label;...` for every layer of the active comp (top to bottom),
+ * or "" when no comp is active. Independent ExtendScript-DOM readback of
+ * the label slots the panel writes through AEGP — used by e2e to verify
+ * `AEGP_SetLayerLabel` results on a different API surface.
+ */
+export function layerLabels(): string {
+  var item = app.project ? app.project.activeItem : null;
+  if (!item || !(item instanceof CompItem)) return "";
+  var parts = [];
+  for (var i = 1; i <= item.layers.length; i++) {
+    parts.push(String(item.layers[i].name) + "=" + String(item.layers[i].label));
+  }
+  return parts.join(";");
 }
 
 /**

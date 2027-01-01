@@ -38,6 +38,41 @@ typedef uint32_t A_u_long;
 typedef double A_FpLong;
 typedef int16_t A_short;
 typedef uint16_t A_u_short;
+
+/* SDK-less stand-ins for the appearance methods used by aepic-core. */
+enum {
+    PF_App_Color_TEXT = 2,
+    PF_App_Color_LABEL_0 = 57,
+    PF_App_Color_LABEL_1,
+    PF_App_Color_LABEL_2,
+    PF_App_Color_LABEL_3,
+    PF_App_Color_LABEL_4,
+    PF_App_Color_LABEL_5,
+    PF_App_Color_LABEL_6,
+    PF_App_Color_LABEL_7,
+    PF_App_Color_LABEL_8,
+    PF_App_Color_LABEL_9,
+    PF_App_Color_LABEL_10,
+    PF_App_Color_LABEL_11,
+    PF_App_Color_LABEL_12,
+    PF_App_Color_LABEL_13,
+    PF_App_Color_LABEL_14,
+    PF_App_Color_LABEL_15,
+    PF_App_Color_LABEL_16,
+    PF_App_Color_PANEL_BACKGROUND = 1000
+};
+enum { PF_FontStyle_APP = 6 };
+typedef A_short PF_App_ColorType;
+typedef A_LegacyEnumType PF_FontStyleSheet;
+typedef struct PF_App_Color { A_u_short red, green, blue; } PF_App_Color;
+typedef struct PF_FontName { A_char font_nameAC[256]; } PF_FontName;
+typedef struct PFAppSuite4 {
+    A_Err (*PF_AppGetBgColor)(PF_App_Color *);
+    A_Err (*PF_AppGetColor)(PF_App_ColorType, PF_App_Color *);
+    A_Err (*PF_GetPersonalInfo)(void);
+    A_Err (*PF_GetFontStyleSheet)(PF_FontStyleSheet, PF_FontName *, A_short *, A_short *, A_short *);
+} PFAppSuite4;
+
 enum
 {
     AEGP_ItemType_NONE = 0,
@@ -171,6 +206,17 @@ struct _AEGP_TextDocument;
 typedef struct _AEGP_TextDocument *AEGP_TextDocumentH;
 
 typedef A_long AEGP_KeyframeIndex;
+typedef A_long AEGP_KeyframeFlags;
+enum
+{
+    AEGP_KeyframeFlag_TEMPORAL_CONTINUOUS = 1,
+    AEGP_KeyframeFlag_TEMPORAL_AUTOBEZIER = 2
+};
+typedef struct
+{
+    A_FpLong speedF;
+    A_FpLong influenceF;
+} AEGP_KeyframeEase;
 typedef A_long AEGP_LayerStream;
 typedef A_long AEGP_StreamType;
 typedef A_long AEGP_StreamFlags;
@@ -178,7 +224,7 @@ typedef A_long AEGP_KeyframeInterpolationType;
 typedef A_long AEGP_KeyInterpolationMask;
 typedef A_long AEGP_LayerFlags;
 typedef A_long AEGP_ObjectType;
-typedef A_long AEGP_LabelID;
+typedef A_char AEGP_LabelID;
 typedef A_long AEGP_LayerIDVal;
 typedef A_long AEGP_MaskIDVal;
 typedef A_long AEGP_ItemFlags;
@@ -292,6 +338,30 @@ enum
     AEGP_LayerFlag_LAYER_IS_3D = 0x00000800,
     AEGP_LayerFlag_LOOK_AT_CAMERA = 0x00001000,
     AEGP_LayerFlag_LOOK_AT_POI = 0x00002000
+};
+
+enum
+{
+    AEGP_Label_NONE = -1, /* undefined sentinel value */
+    AEGP_Label_NO_LABEL = 0,
+    AEGP_Label_1,
+    AEGP_Label_2,
+    AEGP_Label_3,
+    AEGP_Label_4,
+    AEGP_Label_5,
+    AEGP_Label_6,
+    AEGP_Label_7,
+    AEGP_Label_8,
+    AEGP_Label_9,
+    AEGP_Label_10,
+    AEGP_Label_11,
+    AEGP_Label_12,
+    AEGP_Label_13,
+    AEGP_Label_14,
+    AEGP_Label_15,
+    AEGP_Label_16,
+
+    AEGP_Label_NUMTYPES
 };
 
 enum
@@ -475,6 +545,13 @@ typedef A_long AEGP_EffectIndex;
 typedef A_long AEGP_MaskIndex;
 typedef A_long AEGP_VertexIndex;
 typedef A_LegacyEnumType AEGP_StreamCollectionItemType;
+enum {
+    AEGP_StreamCollectionItemType_NONE = 0,
+    AEGP_StreamCollectionItemType_LAYER,
+    AEGP_StreamCollectionItemType_MASK,
+    AEGP_StreamCollectionItemType_EFFECT,
+    AEGP_StreamCollectionItemType_END
+};
 
 typedef struct
 {
@@ -815,8 +892,8 @@ typedef struct AEGP_LayerSuite9
     A_Err (*AEGP_DeleteLayer)(AEGP_LayerH layerH);
     A_Err (*AEGP_DuplicateLayer)(AEGP_LayerH orig_layerH, AEGP_LayerH *duplicate_layerPH);
     A_Err (*AEGP_GetLayerFromLayerID)(AEGP_CompH parent_compH, AEGP_LayerIDVal id, AEGP_LayerH *layerPH);
-    A_Err (*f46)(void);
-    A_Err (*f47)(void);
+    A_Err (*AEGP_GetLayerLabel)(AEGP_LayerH layerH, AEGP_LabelID *labelP);
+    A_Err (*AEGP_SetLayerLabel)(AEGP_LayerH layerH, AEGP_LabelID label);
     A_Err (*f48)(void);
     A_Err (*f49)(void);
     A_Err (*f50)(void);
@@ -855,12 +932,12 @@ typedef struct AEGP_StreamSuite7
     A_Err (*AEGP_GetLayerStreamValue)(AEGP_LayerH layerH, AEGP_LayerStream which_stream,
         AEGP_LTimeMode time_mode, const A_Time *timePT, A_Boolean pre_expressionB,
         AEGP_StreamVal2 *stream_valP, AEGP_StreamType *stream_typeP0);
-    A_Err (*f22)(void);
+    A_Err (*AEGP_GetExpressionState)(AEGP_PluginID plugin, AEGP_StreamRefH stream, A_Boolean *enabled);
     A_Err (*f23)(void);
-    A_Err (*f24)(void);
+    A_Err (*AEGP_GetExpression)(AEGP_PluginID plugin, AEGP_StreamRefH stream, AEGP_MemHandle *text);
     A_Err (*f25)(void);
     A_Err (*f26)(void);
-    A_Err (*f27)(void);
+    A_Err (*AEGP_GetUniqueStreamID)(AEGP_StreamRefH stream, A_long *id);
 } AEGP_StreamSuite7;
 
 /* kAEGPKeyframeSuite / kAEGPKeyframeSuiteVersion5 == 5 (frozen AE 22.5). */
@@ -877,12 +954,15 @@ typedef struct AEGP_KeyframeSuite5
     A_Err (*AEGP_SetKeyframeValue)(AEGP_StreamRefH streamH, AEGP_KeyframeIndex key_index,
         const AEGP_StreamValue2 *valueP);
     A_Err (*f6)(void);
-    A_Err (*f7)(void);
+    A_Err (*AEGP_GetStreamTemporalDimensionality)(AEGP_StreamRefH stream, A_short *dimensions);
     A_Err (*f8)(void);
     A_Err (*f9)(void);
-    A_Err (*f10)(void);
-    A_Err (*f11)(void);
-    A_Err (*f12)(void);
+    A_Err (*AEGP_GetKeyframeTemporalEase)(AEGP_StreamRefH stream, AEGP_KeyframeIndex index,
+        A_long dimension, AEGP_KeyframeEase *incoming, AEGP_KeyframeEase *outgoing);
+    A_Err (*AEGP_SetKeyframeTemporalEase)(AEGP_StreamRefH stream, AEGP_KeyframeIndex index,
+        A_long dimension, const AEGP_KeyframeEase *incoming, const AEGP_KeyframeEase *outgoing);
+    A_Err (*AEGP_GetKeyframeFlags)(AEGP_StreamRefH stream, AEGP_KeyframeIndex index,
+        AEGP_KeyframeFlags *flags);
     A_Err (*f13)(void);
     A_Err (*AEGP_GetKeyframeInterpolation)(AEGP_StreamRefH streamH, AEGP_KeyframeIndex key_index,
         AEGP_KeyframeInterpolationType *in_interpP0, AEGP_KeyframeInterpolationType *out_interpP0);

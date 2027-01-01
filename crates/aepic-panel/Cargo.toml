@@ -1,6 +1,6 @@
 [package]
 name = "aepic-panel"
-version = "0.2.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 # Link the cdylib as a Mach-O bundle for After Effects (`ld -bundle`).
 # Off by default so test binaries stay executables; the packaging flow
 # (`aepic build` / `aepic package`) enables it.
-plugin-bundle = []
+plugin-bundle = ["aepic-sys/sdk-required"]
 # Non-intrusive E2E file protocol + plugin test hooks. Never enabled for
 # release plugins; `aepic build --e2e` / `aepic test` turn it on.
 # CGEvent bindings back the `key_os` OS-level injection command.
@@ -27,8 +27,8 @@ e2e = [
 ]
 
 [dependencies]
-aepic-sys = { path = "../aepic-sys", version = "0.2.0" }
-aepic-core = { path = "../aepic-core", version = "0.2.0" }
+aepic-sys = { path = "../aepic-sys", version = "0.5.0" }
+aepic-core = { path = "../aepic-core", version = "0.5.0" }
 
 # Objective-C runtime crates only compile on Apple platforms; the whole
 # crate is cfg'd to macOS in src/lib.rs so SDK-independent Linux CI keeps

@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 # Links the cdylib as a Mach-O bundle for AE (`ld -bundle`).
-plugin-bundle = []
+plugin-bundle = ["aepic-sys/sdk-required"]
 # Non-intrusive E2E file protocol; never ship this in a release build.
 e2e = ["plugin-bundle", "aepic-panel/e2e"]
 

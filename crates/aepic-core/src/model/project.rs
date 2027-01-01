@@ -12,18 +12,14 @@
 //! Re-resolution makes deletion safe on every path, not only deletes
 //! performed through the safe API: a layer deleted in the AE UI, via
 //! undo, or via ExtendScript simply fails to resolve and yields a clean
-//! [`AeError`] — a stale pointer is never passed to the SDK. Undo of a
-//! deletion restores the same ID ("never changes during the lifetime of
-//! the project"), so the handle correctly refers to the restored object.
+//! [`AeError`] — a stale pointer is never passed to the SDK. Undo can
+//! restore a deleted object with the same ID. The project and item
+//! identity hints must still agree before the handle can be used.
 //!
-//! Residual: `AEGP` exposes no project ID and recycles `AEGP_ProjectH`
-//! slots, so untitled projects (empty path) get a heuristic anchor —
-//! the root folder's `AEGP_ItemH` pointer value, captured at acquisition
-//! and compared (never dereferenced) on every resolution. Empirically
-//! (AE 2027) a closed-then-reopened untitled project gets a different
-//! root-folder pointer while item IDs restart and collide, so held
-//! handles now fail cleanly instead of rebinding. The residual is a
-//! malloc-level pointer reuse coincidence; AEGP offers nothing stronger.
+//! AEGP exposes no unique project instance ID. Compare the project and
+//! root folder address hints even for saved projects, since reopening a
+//! path can reuse item IDs. These hints are never dereferenced. Full
+//! address reuse remains indistinguishable from the original project.
 
 use aepic_sys::*;
 
@@ -34,26 +30,26 @@ use crate::error::{AeError, Result};
 use crate::mem::{MemHandle, Utf16Z};
 use crate::model::layer::Layer;
 
-/// Heuristic anchor for unsaved projects. Pointer *values* captured at
+/// Heuristic anchor for open projects. Pointer *values* captured at
 /// acquisition and compared on resolve — never dereferenced, so they
 /// carry no stale-pointer risk. `AEGP_ProjectH` alone is insufficient
 /// (AE recycles the slot across `AEGP_NewProject`); the root folder's
 /// `AEGP_ItemH` is a fresh per-project allocation that stays stable
 /// while the project is open.
-#[derive(Clone, Copy)]
-struct UntitledAnchor {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ProjectAnchor {
     proj_ptr: usize,
     root_ptr: usize,
 }
 
 /// Identity of an open project: its index plus a snapshot of its file
-/// path (empty for unsaved projects). Untitled projects additionally
-/// carry an [`UntitledAnchor`]. Plain data — `Send + Sync`.
-#[derive(Clone)]
+/// path (empty for unsaved projects) and compare-only lifetime hints.
+/// Equality is for in-process observations, never persisted identity.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Project {
     index: i32,
-    path: String,
-    anchor: Option<UntitledAnchor>,
+    path: std::sync::Arc<str>,
+    anchor: ProjectAnchor,
 }
 
 /// How an [`Item`] re-resolves to an `AEGP_ItemH`.
@@ -62,17 +58,15 @@ enum ItemKey {
     /// The project's root folder — resolved directly via
     /// `AEGP_GetProjectRootFolder`.
     RootFolder,
-    /// `AEGP_GetItemID` value plus the `AEGP_ItemH` pointer observed at
-    /// acquisition. The pointer is a compare-only hint: for untitled
-    /// projects it distinguishes a recycled item-ID slot after a
-    /// project switch; it is never dereferenced.
+    /// Compare the numeric address too, even if a saved project reuses
+    /// the path and the item ID. It is never converted back to a handle.
     Id { id: A_long, ptr: usize },
 }
 
 /// A project item (comp, footage, folder, ...). Identity is the item's
 /// stable `AEGP_GetItemID`; the raw `AEGP_ItemH` exists only inside a
 /// single dispatched call.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Item {
     project: Project,
     key: ItemKey,
@@ -80,9 +74,32 @@ pub struct Item {
 
 /// A composition. A comp *is* a project item, so its identity is that
 /// item's `AEGP_GetItemID` — stored as the backing [`Item`].
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Comp {
     item: Item,
+}
+
+#[cfg(test)]
+pub(crate) fn test_comp(path: &str, root_ptr: usize, id: i32) -> Comp {
+    test_comp_with_item(path, root_ptr, id, 100)
+}
+
+#[cfg(test)]
+pub(crate) fn test_comp_with_item(path: &str, root_ptr: usize, id: i32, item: usize) -> Comp {
+    let project = Project {
+        index: 0,
+        path: path.into(),
+        anchor: ProjectAnchor {
+            proj_ptr: 1,
+            root_ptr,
+        },
+    };
+    Comp {
+        item: Item {
+            project,
+            key: ItemKey::Id { id, ptr: item },
+        },
+    }
 }
 
 /// Item kind as reported by `AEGP_GetItemType`.
@@ -111,7 +128,7 @@ pub(crate) fn project_path(ae: &Ae, project_h: AEGP_ProjectH) -> Result<String> 
 }
 
 /// Root folder's `AEGP_ItemH` as an opaque pointer value (never
-/// dereferenced — compare-only identity hint for untitled projects).
+/// dereferenced — compare-only identity hint).
 fn root_folder_ptr(ae: &Ae, project_h: AEGP_ProjectH) -> Result<usize> {
     let mut h = std::ptr::null_mut();
     let f = ae
@@ -126,29 +143,20 @@ fn root_folder_ptr(ae: &Ae, project_h: AEGP_ProjectH) -> Result<usize> {
 }
 
 impl Project {
-    /// Capture a project identity token. `h` is the live
-    /// `AEGP_ProjectH` for `index`; when the project is unsaved an
-    /// [`UntitledAnchor`] is recorded so later resolutions can detect a
-    /// different untitled project taking over the index.
+    /// Capture the live project at `index`, including its root folder hint.
     pub(crate) fn new(ae: &Ae, index: i32, h: AEGP_ProjectH, path: String) -> Result<Project> {
-        let anchor = if path.is_empty() {
-            Some(UntitledAnchor {
-                proj_ptr: h as usize,
-                root_ptr: root_folder_ptr(ae, h)?,
-            })
-        } else {
-            None
-        };
         Ok(Project {
             index,
-            path,
-            anchor,
+            path: path.into(),
+            anchor: ProjectAnchor {
+                proj_ptr: h as usize,
+                root_ptr: root_folder_ptr(ae, h)?,
+            },
         })
     }
 
-    /// Re-resolve the project handle, verifying file-path identity when
-    /// the project was saved at acquisition time and the untitled
-    /// anchor when it was not.
+    /// Re-resolve with the same project and root folder hints. A project
+    /// already saved at acquisition must also have the same path.
     pub(crate) fn resolve(&self, ae: &Ae) -> Result<AEGP_ProjectH> {
         let mut h = std::ptr::null_mut();
         let f = ae
@@ -159,20 +167,13 @@ impl Project {
         if h.is_null() {
             return Err(AeError::local("project is no longer open"));
         }
-        if !self.path.is_empty() && project_path(ae, h)? != self.path {
+        if h as usize != self.anchor.proj_ptr
+            || root_folder_ptr(ae, h)? != self.anchor.root_ptr
+            || (!self.path.is_empty() && project_path(ae, h)? != self.path.as_ref())
+        {
             return Err(AeError::local(
                 "project was replaced by a different project",
             ));
-        }
-        if let Some(anchor) = self.anchor {
-            // `AEGP_ProjectH` is slot-recycled across project switches,
-            // so the pointer alone proves nothing; the root folder's
-            // item pointer is the discriminating signal.
-            if h as usize != anchor.proj_ptr || root_folder_ptr(ae, h)? != anchor.root_ptr {
-                return Err(AeError::local(
-                    "project was replaced by a different project",
-                ));
-            }
         }
         Ok(h)
     }
@@ -289,11 +290,7 @@ impl Item {
         else {
             unreachable!()
         };
-        // Untitled projects have no path identity; item IDs restart per
-        // project, so a matching ID alone can belong to a different
-        // project. The acquisition-time pointer hint (compare-only)
-        // rejects that rebind.
-        let untitled = self.project.anchor.is_some();
+        // An ID can be recycled even when the project path is unchanged.
         let mut cur: AEGP_ItemH = std::ptr::null_mut();
         let first = ae
             .item()
@@ -308,7 +305,7 @@ impl Item {
                 .ok_or_else(|| missing("AEGP_GetItemID"))?;
             unsafe { check(ae, "AEGP_GetItemID", get_id(cur, &mut id))? };
             if id == want {
-                if untitled && cur as usize != want_ptr {
+                if cur as usize != want_ptr {
                     return Err(AeError::local("project item no longer exists"));
                 }
                 return Ok(cur);
@@ -327,26 +324,27 @@ impl Item {
     /// Item kind.
     pub fn kind(&self, ctx: &crate::context::AeContext) -> Result<ItemKind> {
         let this = self.clone();
-        ctx.call(move |ae| {
-            let h = this.resolve(ae)?;
-            let mut t: AEGP_ItemType = 0;
-            let f = ae
-                .item()
-                .AEGP_GetItemType
-                .ok_or_else(|| missing("AEGP_GetItemType"))?;
-            unsafe { check(ae, "AEGP_GetItemType", f(h, &mut t))? };
-            let t = t as i64;
-            Ok(if t == AEGP_ItemType_NONE as i64 {
-                ItemKind::None
-            } else if t == AEGP_ItemType_FOLDER as i64 {
-                ItemKind::Folder
-            } else if t == AEGP_ItemType_COMP as i64 {
-                ItemKind::Comp
-            } else if t == AEGP_ItemType_FOOTAGE as i64 {
-                ItemKind::Footage
-            } else {
-                ItemKind::Other(t as i16)
-            })
+        ctx.call(move |ae| Self::kind_from_raw(ae, this.resolve(ae)?))
+    }
+
+    fn kind_from_raw(ae: &Ae, h: AEGP_ItemH) -> Result<ItemKind> {
+        let mut t: AEGP_ItemType = 0;
+        let f = ae
+            .item()
+            .AEGP_GetItemType
+            .ok_or_else(|| missing("AEGP_GetItemType"))?;
+        unsafe { check(ae, "AEGP_GetItemType", f(h, &mut t))? };
+        let t = t as i64;
+        Ok(if t == AEGP_ItemType_NONE as i64 {
+            ItemKind::None
+        } else if t == AEGP_ItemType_FOLDER as i64 {
+            ItemKind::Folder
+        } else if t == AEGP_ItemType_COMP as i64 {
+            ItemKind::Comp
+        } else if t == AEGP_ItemType_FOOTAGE as i64 {
+            ItemKind::Footage
+        } else {
+            ItemKind::Other(t as i16)
         })
     }
 
@@ -482,6 +480,30 @@ impl Item {
 }
 
 impl Comp {
+    /// The open project observed with this comp. No AE call is made.
+    pub fn project(&self) -> &Project {
+        &self.item.project
+    }
+
+    /// Read only the active project item if it is a composition.
+    pub(crate) fn active_item(ae: &Ae, project: &Project) -> Result<Option<Comp>> {
+        let mut item_h = std::ptr::null_mut();
+        let active = ae
+            .item()
+            .AEGP_GetActiveItem
+            .ok_or_else(|| missing("AEGP_GetActiveItem"))?;
+        unsafe { check(ae, "AEGP_GetActiveItem", active(&mut item_h))? };
+        if item_h.is_null() {
+            return Ok(None);
+        }
+        if Item::kind_from_raw(ae, item_h)? != ItemKind::Comp {
+            return Ok(None);
+        }
+        Ok(Some(Comp {
+            item: Item::from_raw(ae, project, item_h)?,
+        }))
+    }
+
     /// Wrap a live `AEGP_CompH`, capturing its item's stable ID.
     pub(crate) fn from_raw(ae: &Ae, project: &Project, comp_h: AEGP_CompH) -> Result<Comp> {
         let mut item_h = std::ptr::null_mut();
@@ -649,7 +671,7 @@ impl Comp {
             if h.is_null() {
                 return Ok(None);
             }
-            let ItemKey::Id { id: want_item, .. } = this.item.key else {
+            let ItemKey::Id { id: want_item, ptr } = this.item.key else {
                 return Ok(None);
             };
             let mut parent_comp = std::ptr::null_mut();
@@ -682,7 +704,7 @@ impl Comp {
                 .AEGP_GetItemID
                 .ok_or_else(|| missing("AEGP_GetItemID"))?;
             unsafe { check(ae, "AEGP_GetItemID", get_id(item_h, &mut item_id))? };
-            if item_id != want_item {
+            if item_id != want_item || item_h as usize != ptr {
                 return Ok(None);
             }
             Layer::from_raw(ae, &this, h).map(Some)
@@ -723,67 +745,80 @@ impl Comp {
         let this = self.clone();
         ctx.call(move |ae| {
             let comp_h = this.resolve(ae)?;
-            let mut coll: AEGP_Collection2H = std::ptr::null_mut();
-            let get = ae
-                .comp()
-                .AEGP_GetNewCollectionFromCompSelection
-                .ok_or_else(|| missing("AEGP_GetNewCollectionFromCompSelection"))?;
+            Ok(this
+                .read_selection(ae, comp_h)?
+                .map(|(layers, _)| layers)
+                .unwrap_or_default())
+        })
+    }
+
+    /// Preserve absence separately from an empty collection. Only explicit layer
+    /// entries count; a selected stream does not imply its parent is selected.
+    pub(crate) fn read_selection(
+        &self,
+        ae: &Ae,
+        comp_h: AEGP_CompH,
+    ) -> Result<Option<(Vec<Layer>, bool)>> {
+        let dispose = ae
+            .collection()
+            .AEGP_DisposeCollection
+            .ok_or_else(|| missing("AEGP_DisposeCollection"))?;
+        let mut coll: AEGP_Collection2H = std::ptr::null_mut();
+        let get = ae
+            .comp()
+            .AEGP_GetNewCollectionFromCompSelection
+            .ok_or_else(|| missing("AEGP_GetNewCollectionFromCompSelection"))?;
+        unsafe {
+            check(
+                ae,
+                "AEGP_GetNewCollectionFromCompSelection",
+                get(ae.plugin_id(), comp_h, &mut coll),
+            )?
+        };
+        if coll.is_null() {
+            return Ok(None);
+        }
+        let result = (|| {
+            let suite = ae.collection();
+            let num_items = suite
+                .AEGP_GetCollectionNumItems
+                .ok_or_else(|| missing("AEGP_GetCollectionNumItems"))?;
+            let get_item = suite
+                .AEGP_GetCollectionItemByIndex
+                .ok_or_else(|| missing("AEGP_GetCollectionItemByIndex"))?;
+            let mut count: A_u_long = 0;
             unsafe {
                 check(
                     ae,
-                    "AEGP_GetNewCollectionFromCompSelection",
-                    get(ae.plugin_id(), comp_h, &mut coll),
+                    "AEGP_GetCollectionNumItems",
+                    num_items(coll, &mut count),
                 )?
             };
-            if coll.is_null() {
-                return Ok(Vec::new());
-            }
-            let result = (|| {
-                let suite = ae.collection();
-                let num_items = suite
-                    .AEGP_GetCollectionNumItems
-                    .ok_or_else(|| missing("AEGP_GetCollectionNumItems"))?;
-                let get_item = suite
-                    .AEGP_GetCollectionItemByIndex
-                    .ok_or_else(|| missing("AEGP_GetCollectionItemByIndex"))?;
-                let mut count: A_u_long = 0;
+            let mut out = Vec::with_capacity(count.min(4096) as usize);
+            let mut mixed = false;
+            for i in 0..count {
+                let mut item: AEGP_CollectionItemV2 = unsafe { std::mem::zeroed() };
                 unsafe {
                     check(
                         ae,
-                        "AEGP_GetCollectionNumItems",
-                        num_items(coll, &mut count),
+                        "AEGP_GetCollectionItemByIndex",
+                        get_item(coll, i, &mut item),
                     )?
                 };
-                let mut out = Vec::with_capacity(count.min(4096) as usize);
-                for i in 0..count {
-                    let mut item: AEGP_CollectionItemV2 = unsafe { std::mem::zeroed() };
-                    unsafe {
-                        check(
-                            ae,
-                            "AEGP_GetCollectionItemByIndex",
-                            get_item(coll, i, &mut item),
-                        )?
-                    };
-                    if item.type_ == AEGP_CollectionItemType_LAYER as i8 {
-                        let layer_h = unsafe { item.u.layer.layerH };
-                        if !layer_h.is_null() {
-                            out.push(Layer::from_raw(ae, &this, layer_h)?);
-                        }
+                if item.type_ == AEGP_CollectionItemType_LAYER as i8 {
+                    let layer_h = unsafe { item.u.layer.layerH };
+                    if layer_h.is_null() {
+                        return Err(AeError::local("selection contains a null layer"));
                     }
-                }
-                Ok(out)
-            })();
-            let dispose = ae
-                .collection()
-                .AEGP_DisposeCollection
-                .ok_or_else(|| missing("AEGP_DisposeCollection"));
-            if let Ok(d) = dispose {
-                unsafe {
-                    let _ = d(coll);
+                    out.push(Layer::from_raw(ae, self, layer_h)?);
+                } else {
+                    mixed = true;
                 }
             }
-            result
-        })
+            Ok(Some((out, mixed)))
+        })();
+        unsafe { check(ae, "AEGP_DisposeCollection", dispose(coll))? };
+        result
     }
 
     /// Replace this comp's layer selection with `layers`.
@@ -804,7 +839,9 @@ impl Comp {
         ctx.call(move |ae| {
             let comp_h = this.resolve(ae)?;
             for l in &layers {
-                if l.comp.item.key != this.item.key {
+                // A first save may add a path to the same live project.
+                // Compare both freshly resolved comps in that case.
+                if l.comp != this && l.comp.resolve(ae)? != comp_h {
                     return Err(AeError::local("layer belongs to a different comp"));
                 }
             }

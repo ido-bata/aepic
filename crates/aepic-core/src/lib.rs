@@ -29,16 +29,20 @@ pub mod error;
 pub mod ffi;
 #[cfg(feature = "e2e")]
 pub mod harness;
+pub mod host_settings;
 mod mem;
 pub mod model;
 pub mod plugin;
 pub mod script;
+pub mod selection;
 
 pub use ae::{Ae, UndoGroup};
 pub use context::AeContext;
 pub use error::{AeError, Result};
+pub use model::layer::LayerId;
 pub use model::{
-    Comp, Interpolation, Item, ItemKind, Keyframe, Layer, Project, Property, StreamValue,
+    Comp, Interpolation, Item, ItemKind, Keyframe, LabelId, Layer, Project, Property, StreamValue,
 };
 pub use plugin::{entry_point, PanelCommand, PanelSpec, PluginContext, PluginState};
 pub use script::{execute_script, ScriptContext, ScriptError};
+pub use selection::{EditingTarget, LayerSelection, SelectionSubscription};

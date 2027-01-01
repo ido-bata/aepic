@@ -19,6 +19,7 @@
 //!     width: PANEL_DEFAULT_WIDTH,
 //!     height: PANEL_DEFAULT_HEIGHT,
 //!     commands: &[],
+//!     panel_view: generated::panel_view,
 //! }
 //! ```
 //!
@@ -26,6 +27,10 @@
 //! `refcon: AEGP_GlobalRefcon`, implementing `cpui::App`. The `*_z`
 //! arguments are NUL-terminated `&'static [u8]` constants (UTF-8).
 //! `commands` is a `&'static [aepic_core::plugin::PanelCommand]`.
+//! `panel_view` is the module path holding the `define_panel_view!`
+//! expansion (generated `src/generated/panel_view.rs`); its
+//! `install_panel` hosts the CPUI view and its unique ObjC class name
+//! keeps co-installed aepic plugins from colliding (issue #167).
 //! An optional `init: path::to::fn` adds a `PluginContext` init callback.
 
 /// See module docs.
@@ -39,8 +44,10 @@ macro_rules! plugin {
         title: $title:expr,
         width: $width:expr,
         height: $height:expr,
-        commands: $commands:expr
+        commands: $commands:expr,
+        panel_view: $($pv:ident)::+
         $(, init: $init:expr)?
+        $(, theme: ($initial:path, $prepare:path))?
         $(,)?
     ) => {
         $crate::plugin!(@inner
@@ -52,7 +59,9 @@ macro_rules! plugin {
             width: $width,
             height: $height,
             commands: $commands,
+            panel_view: $($pv)::+,
             $(init: $init,)?
+            $(theme: ($initial, $prepare),)?
         );
     };
     (@inner
@@ -63,8 +72,10 @@ macro_rules! plugin {
         title: $title:expr,
         width: $width:expr,
         height: $height:expr,
-        commands: $commands:expr
+        commands: $commands:expr,
+        panel_view: $($pv:ident)::+
         $(, init: $init:expr)?
+        $(, theme: ($initial:path, $prepare:path))?
         $(,)?
     ) => {
         const PLUGIN_CATEGORY_Z: &[u8] = b"General Plugin\0";
@@ -321,11 +332,13 @@ macro_rules! plugin {
                 },
             );
 
-            let backend = match $crate::cpui_host::CpuiHost::new(
-                <$app>::new(refcon_p as aepic_sys::AEGP_GlobalRefcon),
+            let refcon = refcon_p as aepic_sys::AEGP_GlobalRefcon;
+            let backend = match $crate::plugin!(@host
+                $app,
+                refcon,
                 width,
-                height,
-                1.0,
+                height
+                $(, $initial, $prepare)?
             ) {
                 Ok(host) => Box::new(host)
                     as Box<dyn $crate::panel_view::PanelBackend>,
@@ -337,7 +350,7 @@ macro_rules! plugin {
                     return Err(aepic_core::AeError::local("cpui host init failed"));
                 }
             };
-            $crate::panel_view::install_panel(container_view, mtm, backend);
+            $($pv)::+::install_panel(container_view, mtm, backend);
 
             if out_function_table.is_null() || out_refcon.is_null() {
                 return Err(aepic_core::AeError::local("null panel out-params"));
@@ -399,4 +412,16 @@ macro_rules! plugin {
     (@init) => {
         None
     };
+    (@host $app:path, $refcon:expr, $width:expr, $height:expr) => {
+        $crate::cpui_host::CpuiHost::new(<$app>::new($refcon), $width, $height, 1.0)
+    };
+    (@host $app:path, $refcon:expr, $width:expr, $height:expr, $initial:path, $prepare:path) => {{
+        let state = unsafe { aepic_core::plugin::PluginState::from_global_refcon($refcon) };
+        let alive = state.lifetime_check();
+        let app = <$app>::new($refcon);
+        let initial = $initial(&app);
+        $crate::cpui_host::CpuiHost::new_themed(app, $width, $height, 1.0, initial, move |app| {
+            alive().then(|| $prepare(app))
+        })
+    }};
 }

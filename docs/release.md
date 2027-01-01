@@ -2,11 +2,16 @@
 
 ## 現在の release
 
-- **v0.2.0** — macOS Apple Silicon 優先の PoC + crates.io 公開。統合線は `release-0-2-0`。
-- release PR: `release-0-2-0 -> main`（Draft PR #42）。`main` への merge には explicit user authorization が必要。
-- GitHub Milestone `v0.2.0` が release に含める Issue の portfolio view。freeze SHA は PR #42 body を参照。
+- **v0.3.0（RC 統合中）** — Starter Experience: `aepic new` が実用 layer-label App と動作する Components catalog を生成。統合線は `release-0-3-0`。正本 spec は [specs/starter-experience.md](specs/starter-experience.md)。
+- release PR: `release-0-3-0 -> main`（Draft PR #59）。`main` への merge と crates.io 公開には explicit user authorization が必要。
+- GitHub Milestone `v0.3.0` が release に含める Issue の portfolio view（#54 親、#55/#56/#57 子、関連 #52）。scope と候補 SHA の freeze は release PR body に記録する。
+- 公開済みの release: **v0.2.0**（crates.io 公開 + tag + GitHub Release）、**v0.1.0**（git tag のみ）。tag と GitHub Release は不変参照であり、内容を変更しない。
 
-## スコープ（PoC 完成条件）
+### 前回 release（v0.2.0、公開済み）
+
+- macOS Apple Silicon 優先の PoC + crates.io 公開。統合線は `release-0-2-0`、release PR #42。crates は crates.io に公開済みで、version pin の生成 `Cargo.toml` が利用者環境でそのまま解決される。
+
+## スコープ（PoC 完了条件、v0.1.0〜v0.2.0）
 
 元設計書 §8 の到達点をそのまま維持する:
 
@@ -15,7 +20,7 @@
 3. **Spike C** — TS ブリッジ + 自動 E2E（3 導線の貫通）
 4. **テンプレート & CLI** — `aepic new` → `aepic build --install` → `aepic test` の再現
 
-依存関係と受入条件は各 Issue / [docs/specs/](specs/) が正本。Issue dependency graph が canonical であり、本書は計画の概観を保持する。
+v0.3.0 の追加 scope は Milestone `v0.3.0` の Issue が正本。依存関係と受入条件は各 Issue / [docs/specs/](specs/) が正本であり、Issue dependency graph が canonical で、本書は計画の概観を保持する。
 
 ## 公開成果物と導入方式
 
@@ -44,22 +49,37 @@ issue #35 により、v0.2.0 から framework crates を crates.io に公開す�
 ## リリース手順（release candidate）
 
 1. scope と current SHA を freeze し、候補外 ticket の landing を保留する。
-2. 対象 SHA で `mise run validate:release` と、該当する実機検証（AE 実機 E2E、署名・配置確認）を実行する。未実施項目は成功扱いせず記録する。
-3. release PR（`release-0-2-0 -> main`）を Ready にし、explicit user authorization を得て merge commit で merge する。
-4. publication invariant: version tag / GitHub Release 等「何が存在すれば released か」を project-local contract として定義し、provider から再取得して検証する。merge 成功をもって release 完了としない。
-5. crates.io 公開する release（v0.2.0 以降）では、tag・GitHub Release に加えて以下を実施する。実公開は explicit user authorization まで留保する。
+2. `git diff --name-status main...release-x-y-z` で差分を棚卸しし、一時検証 script・生 log・作業中 screenshot が混入していないことを確認する。恒久保持する証跡だけを残し、保持理由と owner を記録する（[証跡 lifecycle](development.md#一時-artifact-と証跡の-lifecycle)）。
+3. 対象 SHA で `mise run validate:release` と、該当する実機検証（AE 実機 E2E、署名・配置確認、v0.3.0 では生成物の実画面証跡）を実行する。未実施項目は成功扱いせず `NOT_RUN` として記録する。GUI を伴う受入は、認定済みの非干渉経路がある場合だけ agent が実行し、無い場合はヒトが実施する（[AGENTS.md](../AGENTS.md#gui-を伴うデバッグ動作確認)）。
+4. release PR（`release-0-3-0 -> main`）を Ready にし、`main` へ向く PR の review は default branch の [REVIEW.md](../REVIEW.md) を基準に行う。explicit user authorization を得て merge commit で merge する。
+5. publication invariant: version tag / GitHub Release 等「何が存在すれば released か」を project-local contract として定義し、provider から再取得して検証する。merge 成功をもって release 完了としない。
+6. crates.io 公開する release（v0.2.0 以降）では、tag・GitHub Release に加えて以下を実施する。実公開は explicit user authorization まで留保する。
    - 全 crate の `version` を tag の `vX.Y.Z` と一致させる。
    - `cargo publish` を依存順（`aepic-sys` → `aepic-build` → `aepic-core` → `aepic-panel` → `aepic-cli`）で実行する。各 crate の publish 検証 build は上流 crate が registry に存在してから通る。
    - publish 後、隔離環境で `cargo install aepic-cli` → `aepic new` → `aepic test` を再現し、生成 project が crates.io 版 framework で build/test できることを確認する。
+
+### Starter の監督下受入
+
+`bun scripts/check/starter-acceptance.mts normal` と `bun scripts/check/starter-acceptance.mts e2e` は別々に判定する。どちらも [#68](https://github.com/ido-bata/aepic/issues/68) の上流接続前は配置せず `BLOCKED`（終了値 2）を返す。`mise run validate:release` に含む fake 試験は操作順と失敗時の復元だけを検証し、実機の合格には数えない。
+
+| 対象 | 配置前に必要な許可と確認 |
+| --- | --- |
+| 共通 | 候補 SHA・署名済み bundle・専有対象の一致、配置、起動、読込確認、テスト開始・fixture 作成、DOM 観測、終了、所有物の復元 |
+| 通常版 | 対象限定撮影、パネル入力、スクロール、リサイズ、Timeline 観測、Undo。各幅の実画像と操作前後・Undo 後の全層を #54 で照合 |
+| E2E 版 | 専用の一時ファイル、ready の識別子と build hash の一致、プロトコル入力、`key_os` の個別承認。通常版の画面証拠には使わない |
+
+上流の [実行境界](https://github.com/ido-bata/ae-a8n/issues/636) と [公開入口](https://github.com/ido-bata/ae-a8n/issues/675) が専有ディレクトリと操作権限を保証し、対象変化や応答不明時は再送せず停止する。終了・プロトコルファイル回収を確認してから配置を戻す。確認不能なら `CLEANUP_PENDING` として上流で隔離し、再利用しない。設定変更は許可対象外。
+
+開発用 `aepic test --e2e` は代替入口ではない。同名配置の置換後にも起動拒否があり、App Nap の設定は変更せず、`open -g` と OS 入力を使う。AE の終了や配置の復元は保証しない。
 
 ### registry 依存構成の freeze 前検証（隔離 local registry）
 
 template が crates.io `version` pin を生成する以上、公開前に「publish 済み manifest が正しく解決されるか」を crates.io 抜きで証明する必要がある。以下の手順で local registry を組み、手動 repin 無しの install→new→build/test を再現する（v0.2.0 で実施済み）:
 
 1. `cargo package --workspace` で 5 crate の `.crate` を生成する。
-2. local registry ディレクトリを構成する: 直下に全 `.crate`（transitive deps を含む）を置き、`index/` に remote index と同形式の JSON 行を shard 配置する（`config.json` は local-registry source では不要）。transitive deps の index 行は cargo の sparse index cache（`~/.cargo/registry/index/*/. cache/`）から該当 version の行を抽出して使うと publish 時と同一の metadata になる。aepic-* 5 crate 分は packaged `Cargo.toml` から生成する（`dep:` 構文を含む feature は `features2` へ）。
-3. 検証用 `CARGO_HOME`（例: `/tmp/aepic-proof-cargo`）の `config.toml` に `[source.crates-io] replace-with = "local"` + `[source.local] local-registry = "<dir>"` を書き、隔離環境を作る。
-4. 隔離 `CARGO_HOME` で `cargo install aepic-cli`（local registry 経由で .crate を解決・build）→ `aepic new <dir>` → 生成 project は無修正のまま `cargo build` / `aepic test` が local registry の `aepic-*: 0.2.0` で解決・build できることを確認する。
+2. local registry ディレクトリを構成する: 直下に全 `.crate`（transitive deps を含む）を置き、`index/` に remote index と同形式の JSON 行を shard 配置する（`config.json` は local-registry source では不要）。transitive deps の index 行は cargo の sparse index cache（`~/.cargo/registry/index/*/.cache/`）から該当 version の行を抽出して使うと publish 時と同一の metadata になる。aepic-* 5 crate 分は packaged `Cargo.toml` から生成する（`dep:` 構文を含む feature は `features2` へ）。
+3. 検証用 `CARGO_HOME`（例: `.tmp/runs/<attempt-id>/cargo-home`）の `config.toml` に `[source.crates-io] replace-with = "local"` + `[source.local] local-registry = "<dir>"` を書き、隔離環境を作る。
+4. 隔離 `CARGO_HOME` で `cargo install aepic-cli`（local registry 経由で .crate を解決・build）→ `aepic new <dir>` → 生成 project は無修正のまま `cargo build` / `aepic test` が local registry の `aepic-*: <CLI version>` で解決・build できることを確認する。
 
 ## Planning tooling の deviation
 
