@@ -144,18 +144,26 @@ struct PendingPress<O> {
     gen: u64,
 }
 
-/// Binds press→release→dispatch to one presented snapshot generation.
+/// Binds press→release→dispatch to one *displayed* snapshot
+/// generation.
 ///
-/// `ui()` adopts the poller's latest snapshot at frame start; without
-/// binding, a click released after a snapshot swap would dispatch
-/// against the *new* target the user never saw pressed. The tracker
-/// records which widget was pressed, at which generation, and with
-/// which observed selection; a click only dispatches when widget,
-/// generation and press identity still match. Any ambiguity — widget
-/// mismatch, generation change, stale press — rejects with zero
-/// writes. Keyboard/assistive activation and press+release inside one
-/// frame have no pending press and dispatch against the presented
-/// snapshot directly.
+/// Input events are processed during `ui()` before the frame is
+/// painted, so the visuals an event was made against are always the
+/// *previous* frame's adopted snapshot — never the one adopted at
+/// this frame's start. The tracker therefore records presses against
+/// `presented` (last displayed) values: which widget was pressed, at
+/// which displayed generation, and with which observed selection. A
+/// click dispatches only when widget, displayed generation and press
+/// identity still match; any ambiguity — widget mismatch, a snapshot
+/// swap between the press's and release's displayed frames, a stale
+/// press — rejects with zero writes.
+///
+/// Undetectable range: a selection change between two poller reads is
+/// invisible until the next snapshot, so it can only be caught by the
+/// dispatch-side `with_current` revalidation inside the undo group,
+/// not by this tracker. Keyboard/assistive and press-less activation
+/// carry no press interval and dispatch against the last displayed
+/// snapshot.
 struct PressTracker<O> {
     pending: Option<PendingPress<O>>,
     /// Whether any tracked widget reported the button held this frame.
@@ -178,7 +186,8 @@ impl<O: Clone> PressTracker<O> {
     }
 
     /// A tracked widget reports the primary button held this frame.
-    /// The first held frame fixes the press's generation and target.
+    /// The first held frame fixes the press's displayed generation and
+    /// target — the snapshot the user actually saw when pressing.
     fn pressed(&mut self, target: PressTarget, observed: Option<O>, gen: u64) {
         self.seen = true;
         if self.pending.is_none() {
@@ -190,24 +199,25 @@ impl<O: Clone> PressTracker<O> {
         }
     }
 
-    /// A tracked widget completed a click this frame. `Ok` carries the
-    /// observed selection the dispatch must use; `Err` rejects the
-    /// click (status text is the caller's job) after clearing the
-    /// stale press.
+    /// A tracked widget completed a click this frame. `presented` is
+    /// the snapshot displayed during the release's input interval —
+    /// the frame before this one. `Ok` carries the observed selection
+    /// the dispatch must use; `Err` rejects the click (status text is
+    /// the caller's job) after clearing the stale press.
     fn clicked(
         &mut self,
         target: PressTarget,
-        gen: u64,
-        current: Option<&O>,
+        presented_gen: u64,
+        presented: Option<&O>,
     ) -> Result<Option<O>, ()> {
         match self.pending.take() {
-            Some(p) if p.target == target && p.gen == gen => {
-                Ok(p.observed.or_else(|| current.cloned()))
+            Some(p) if p.target == target && p.gen == presented_gen => {
+                Ok(p.observed.or_else(|| presented.cloned()))
             }
             Some(_) => Err(()),
             // No pending press: same-frame or keyboard activation —
-            // press and release both happened under `gen`.
-            None => Ok(current.cloned()),
+            // the whole gesture happened under `presented`.
+            None => Ok(presented.cloned()),
         }
     }
 
@@ -416,7 +426,13 @@ pub struct PanelApp {
     /// adopted, so presses can be bound to the generation that
     /// presented them. See [`PressTracker`].
     ae_gen: u64,
-    /// In-progress edit press bound to `ae_gen`; see [`PressTracker`].
+    /// The snapshot last *displayed* to the user — this frame's
+    /// pre-adoption values. Input events processed during `ui()` were
+    /// made against these, not against the snapshot adopted below.
+    presented_gen: u64,
+    presented_observed: Option<LayerSelection>,
+    /// In-progress edit press bound to the displayed generation; see
+    /// [`PressTracker`].
     press: PressTracker<LayerSelection>,
     /// Active screen; see [`View`].
     view: View,
@@ -450,6 +466,8 @@ impl PanelApp {
             status: String::new(),
             ae: AeSnapshot::default(),
             ae_gen: 0,
+            presented_gen: 0,
+            presented_observed: None,
             press: PressTracker::default(),
             view: View::Labels,
             catalog: CatalogState::default(),
@@ -479,9 +497,10 @@ impl PanelApp {
         unsafe { PluginState::from_global_refcon(self.refcon) }
     }
 
-    /// Apply `label` to `observed` — the selection captured when the
-    /// click's press began (or the presented snapshot for same-frame
-    /// activation), never whatever the poller published most recently.
+    /// Apply `label` to `observed` — the selection captured from the
+    /// snapshot last *displayed* when the click's press began (or for
+    /// press-less activation), never whatever the poller published
+    /// most recently.
     /// The edit runs only while AE's editing target still matches
     /// that selection inside the dispatch; a changed selection,
     /// swapped project/comp, or lost active item is rejected instead
@@ -660,13 +679,14 @@ impl PanelApp {
                 let target = PressTarget::Label(id);
                 if response.pressed() {
                     self.press
-                        .pressed(target, self.ae.observed.clone(), self.ae_gen);
+                        .pressed(target, self.presented_observed.clone(), self.presented_gen);
                 }
                 if response.clicked() && editable {
-                    match self
-                        .press
-                        .clicked(target, self.ae_gen, self.ae.observed.as_ref())
-                    {
+                    match self.press.clicked(
+                        target,
+                        self.presented_gen,
+                        self.presented_observed.as_ref(),
+                    ) {
                         Ok(observed) => action = Some((id, observed)),
                         Err(()) => rejected = true,
                     }
@@ -717,15 +737,15 @@ impl PanelApp {
             if create_button.pressed() {
                 self.press.pressed(
                     PressTarget::CreateNull,
-                    self.ae.observed.clone(),
-                    self.ae_gen,
+                    self.presented_observed.clone(),
+                    self.presented_gen,
                 );
             }
             if create_button.clicked() {
                 match self.press.clicked(
                     PressTarget::CreateNull,
-                    self.ae_gen,
-                    self.ae.observed.as_ref(),
+                    self.presented_gen,
+                    self.presented_observed.as_ref(),
                 ) {
                     Ok(Some(shown)) if self.ae.can_create() => {
                         self.status = match actions::create_null_to_observed(
@@ -780,6 +800,10 @@ impl App for PanelApp {
         // AE state it last read. `ui()` itself must not touch AEGP —
         // project/item/comp reads only work inside AEGP callbacks.
         self.poller.set_waker(ui.waker());
+        // Input events this frame were made against the last displayed
+        // frame — capture it before adopting a newer snapshot.
+        self.presented_gen = self.ae_gen;
+        self.presented_observed = self.ae.observed.clone();
         let snapshot = self.poller.snapshot();
         if snapshot != self.ae {
             self.ae_gen += 1;
@@ -1500,6 +1524,8 @@ mod harness {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aepic_panel::host_settings::HostSettings;
+    use cpui::{App, Context, Offscreen, Rect};
 
     fn row(locked: bool) -> LayerRow {
         LayerRow {
@@ -1609,6 +1635,10 @@ mod tests {
 
     /// `u32` stands in for the observed selection: the tracker only
     /// needs Clone + equality of the captured identity.
+    ///
+    /// The generation arguments model *displayed* generations: `pressed`
+    /// receives the generation shown during the press interval and
+    /// `clicked` the one shown during the release interval.
     #[test]
     fn click_within_one_generation_dispatches_the_pressed_target() {
         let mut press = PressTracker::<u32>::default();
@@ -1689,5 +1719,219 @@ mod tests {
                 .unwrap(),
             Some(7)
         );
+    }
+
+    /// #151 audit fixture: the real `label_chip` widgets and create
+    /// button driven by real CPUI pointer input, with a controllable
+    /// snapshot source and a dispatch recorder standing in for
+    /// `apply_label`/`create_null_to_observed` writes. The wiring
+    /// mirrors [`PanelApp::ui`] — presented (last displayed) values
+    /// feed `pressed`/`clicked`, never the just-adopted snapshot.
+    struct LabelsGate {
+        host: HostSettings,
+        /// Selection the test publishes on the next frame.
+        inject: Option<u32>,
+        observed: Option<u32>,
+        gen: u64,
+        presented_gen: u64,
+        presented_observed: Option<u32>,
+        press: PressTracker<u32>,
+        rects: Vec<(String, Rect)>,
+        dispatches: Vec<u32>,
+        rejects: usize,
+    }
+
+    impl LabelsGate {
+        fn new() -> Self {
+            Self {
+                host: HostSettings::with_label_samples(),
+                inject: None,
+                observed: None,
+                gen: 0,
+                presented_gen: 0,
+                presented_observed: None,
+                press: PressTracker::default(),
+                rects: Vec::new(),
+                dispatches: Vec::new(),
+                rejects: 0,
+            }
+        }
+
+        fn rect(&self, id: &str) -> Rect {
+            self.rects
+                .iter()
+                .find(|(name, _)| name == id)
+                .unwrap_or_else(|| panic!("{id} not rendered"))
+                .1
+        }
+
+        fn settle(&mut self, ctx: &mut Context, target: &mut Offscreen, frames: usize) {
+            for _ in 0..frames {
+                ctx.frame(target, self);
+            }
+        }
+
+        fn pointer(
+            &mut self,
+            ctx: &mut Context,
+            target: &mut Offscreen,
+            x: f32,
+            y: f32,
+            down: bool,
+        ) {
+            ctx.input.pointer = Some((x, y));
+            ctx.input.down = down;
+            ctx.input.pressed = down;
+            ctx.input.released = !down;
+            ctx.frame(target, self);
+        }
+
+        fn click(&mut self, ctx: &mut Context, target: &mut Offscreen, id: &str) {
+            let rect = self.rect(id);
+            let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+            self.pointer(ctx, target, x, y, true);
+            self.pointer(ctx, target, x, y, false);
+        }
+    }
+
+    impl App for LabelsGate {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.presented_gen = self.gen;
+            self.presented_observed = self.observed;
+            if let Some(v) = self.inject.take() {
+                self.observed = Some(v);
+                self.gen += 1;
+            }
+            self.press.begin_frame();
+            self.rects.clear();
+            ui.row().children(|ui| {
+                for raw in 1..=3i8 {
+                    let id = LabelId::new(raw).unwrap();
+                    let response = label_chip(ui, self.host.snapshot(), id, false, false);
+                    self.rects.push((format!("label_{raw}"), response.rect()));
+                    let target = PressTarget::Label(id);
+                    if response.pressed() {
+                        self.press
+                            .pressed(target, self.presented_observed, self.presented_gen);
+                    }
+                    if response.clicked() {
+                        match self.press.clicked(
+                            target,
+                            self.presented_gen,
+                            self.presented_observed.as_ref(),
+                        ) {
+                            Ok(obs) => self.dispatches.push(obs.unwrap_or(0)),
+                            Err(()) => self.rejects += 1,
+                        }
+                    }
+                }
+                let create = ui
+                    .button("Create Null")
+                    .disabled(self.observed.is_none())
+                    .response();
+                self.rects.push(("create".to_string(), create.rect()));
+                if create.pressed() {
+                    self.press.pressed(
+                        PressTarget::CreateNull,
+                        self.presented_observed,
+                        self.presented_gen,
+                    );
+                }
+                if create.clicked() {
+                    match self.press.clicked(
+                        PressTarget::CreateNull,
+                        self.presented_gen,
+                        self.presented_observed.as_ref(),
+                    ) {
+                        Ok(obs) => self.dispatches.push(obs.unwrap_or(0)),
+                        Err(()) => self.rejects += 1,
+                    }
+                }
+            });
+            self.press.end_frame();
+        }
+    }
+
+    fn gate_ctx() -> (Context, Offscreen) {
+        let host = HostSettings::with_label_samples();
+        let ctx = Context::new(host.cpui_theme());
+        let target = Offscreen::new_transparent(360.0, 200.0, 1.0).unwrap();
+        (ctx, target)
+    }
+
+    #[test]
+    fn real_click_dispatches_the_displayed_selection() {
+        let mut gate = LabelsGate::new();
+        gate.inject = Some(10);
+        let (mut ctx, mut target) = gate_ctx();
+        gate.settle(&mut ctx, &mut target, 4);
+        gate.click(&mut ctx, &mut target, "label_1");
+        gate.click(&mut ctx, &mut target, "create");
+        assert_eq!(gate.dispatches, vec![10, 10]);
+        assert_eq!(gate.rejects, 0);
+    }
+
+    #[test]
+    fn snapshot_swap_between_press_and_release_writes_nothing() {
+        let mut gate = LabelsGate::new();
+        gate.inject = Some(10);
+        let (mut ctx, mut target) = gate_ctx();
+        gate.settle(&mut ctx, &mut target, 4);
+        // Press under selection A, then B is published and displayed
+        // before release: the displayed generation changed mid-gesture.
+        let rect = gate.rect("label_2");
+        let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        gate.pointer(&mut ctx, &mut target, x, y, true);
+        gate.inject = Some(20);
+        gate.settle(&mut ctx, &mut target, 2);
+        gate.pointer(&mut ctx, &mut target, x, y, false);
+        gate.settle(&mut ctx, &mut target, 2);
+        assert!(gate.dispatches.is_empty(), "{:?}", gate.dispatches);
+        assert_eq!(gate.rejects, 1);
+        // The same mid-gesture swap on the create button is refused.
+        let rect = gate.rect("create");
+        let (x, y) = (rect.x + 4.0, rect.y + rect.h / 2.0);
+        gate.pointer(&mut ctx, &mut target, x, y, true);
+        gate.inject = Some(30);
+        gate.settle(&mut ctx, &mut target, 2);
+        gate.pointer(&mut ctx, &mut target, x, y, false);
+        gate.settle(&mut ctx, &mut target, 2);
+        assert!(gate.dispatches.is_empty());
+        assert_eq!(gate.rejects, 2);
+    }
+
+    #[test]
+    fn swap_after_draw_before_input_binds_the_displayed_target() {
+        let mut gate = LabelsGate::new();
+        gate.inject = Some(10);
+        let (mut ctx, mut target) = gate_ctx();
+        gate.settle(&mut ctx, &mut target, 4);
+        // Press under displayed selection A. B is published before the
+        // release frame, but the release interval still showed A —
+        // B is adopted during that frame's render, not yet displayed.
+        let rect = gate.rect("label_1");
+        let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        gate.pointer(&mut ctx, &mut target, x, y, true);
+        gate.inject = Some(20);
+        gate.pointer(&mut ctx, &mut target, x, y, false);
+        gate.settle(&mut ctx, &mut target, 2);
+        // Dispatch goes to the last displayed selection (10), never
+        // the just-adopted 20 the user could not have seen pressed.
+        assert_eq!(gate.dispatches, vec![10]);
+        assert_eq!(gate.rejects, 0);
+    }
+
+    #[test]
+    fn panel_width_does_not_retarget_a_click() {
+        for width in [230.0, 640.0] {
+            let mut gate = LabelsGate::new();
+            gate.inject = Some(10);
+            let host = HostSettings::with_label_samples();
+            let mut ctx = Context::new(host.cpui_theme());
+            let mut target = Offscreen::new_transparent(width, 200.0, 1.0).unwrap();
+            gate.settle(&mut ctx, &mut target, 4);
+            gate.click(&mut ctx, &mut target, "label_3");
+            assert_eq!(gate.dispatches, vec![10], "width {width}");
+        }
     }
 }
